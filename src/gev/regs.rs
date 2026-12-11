@@ -176,6 +176,9 @@ pub struct SourceRegs {
     pub gain: f64,
     pub exposure_auto: bool,
     pub exposure_range: (f64, f64),
+    /// The exposure values that the camera can set, lowest first. A write moves to the nearest
+    /// one, and a read gives the value in use. Empty: any value in the range.
+    pub exposure_steps: Vec<f64>,
     pub gain_range: (f64, f64),
     pub pixel_format: u32,
     pub payload_size: u32,
@@ -206,6 +209,7 @@ impl SourceRegs {
             gain,
             exposure_auto: false,
             exposure_range,
+            exposure_steps: Vec::new(),
             gain_range,
             pixel_format,
             payload_size: 0,
@@ -935,7 +939,7 @@ fn set_source_f64(s: &mut SourceRegs, src: usize, base: u32, value: f64) -> RegR
             if value < s.exposure_range.0 || value > s.exposure_range.1 {
                 return Err(status::INVALID_PARAMETER);
             }
-            s.exposure_us = value;
+            s.exposure_us = crate::camera::snap_to_steps(&s.exposure_steps, value);
             Ok(vec![Effect::ApplyControls(src)])
         }
         _ => {
@@ -1127,6 +1131,20 @@ pub(crate) mod tests {
         let e = s.release_control();
         assert!(e.contains(&Effect::StopAcquisition(0)));
         assert!(!s.sources[0].acquiring);
+    }
+
+    #[test]
+    fn exposure_moves_to_the_nearest_step_of_the_camera() {
+        let mut s = sample_state(1);
+        // Windows cameras set exposure in powers of 2 seconds.
+        s.sources[0].exposure_steps = vec![1_953.125, 3_906.25, 7_812.5];
+        let b = feat::SOURCE_BASE;
+        let bits = 5000.0f64.to_bits();
+        s.write_u32(b + feat::EXPOSURE_TIME, (bits >> 32) as u32, 0)
+            .unwrap();
+        s.write_u32(b + feat::EXPOSURE_TIME + 4, bits as u32, 0)
+            .unwrap();
+        assert_eq!(s.sources[0].exposure_us, 3_906.25);
     }
 
     #[test]

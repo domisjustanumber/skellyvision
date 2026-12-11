@@ -34,7 +34,8 @@ enum Cmd {
         #[arg(short, long)]
         config: PathBuf,
     },
-    /// List the USB cameras with an MJPEG node: port, nodes, modes, clock rate.
+    /// List the cameras with an MJPEG mode: on Linux the USB port, nodes, modes and clock rate;
+    /// on Windows the camera ID, name, modes and controls.
     Cameras,
     /// Check a network interface: address, link speed, MTU and the fq qdisc.
     CheckNet {
@@ -44,10 +45,15 @@ enum Cmd {
     /// Capture from one camera and report frame sizes and timestamps. With --out, save the
     /// frames and a timing CSV for replay. Keep recordings outside the repository.
     Record {
-        #[arg(long, conflicts_with = "device")]
+        /// Linux: the USB port path of the camera.
+        #[arg(long, group = "camera")]
         usb_port: Option<String>,
-        #[arg(long)]
+        /// Linux: the video device node of the camera.
+        #[arg(long, group = "camera")]
         device: Option<PathBuf>,
+        /// Windows: the camera ID that `cameras` prints.
+        #[arg(long, group = "camera")]
+        camera_id: Option<String>,
         #[arg(long)]
         width: Option<u32>,
         #[arg(long)]
@@ -106,14 +112,37 @@ enum Cmd {
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
+/// Sets STOP on Ctrl-C or SIGTERM.
+#[cfg(unix)]
 fn catch_signals() {
+    // SAFETY: the handler only stores to an atomic.
     unsafe {
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn on_console_event(_: u32) -> windows::core::BOOL {
+    STOP.store(true, Ordering::Relaxed);
+    // Handled: Windows does not end the process. For a close event Windows ends it after the
+    // handler returns, so give the main thread a moment to stop the cameras.
+    std::thread::sleep(Duration::from_millis(500));
+    true.into()
+}
+
+/// Sets STOP on Ctrl-C, Ctrl-Break or a closed console window.
+#[cfg(windows)]
+fn catch_signals() {
+    use windows::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: the handler only stores to an atomic and sleeps.
+    if let Err(e) = unsafe { SetConsoleCtrlHandler(Some(on_console_event), true) } {
+        log::warn!("Ctrl-C handler: {e}");
     }
 }
 
@@ -168,6 +197,7 @@ fn main() -> Result<()> {
         Cmd::Record {
             usb_port,
             device,
+            camera_id,
             width,
             height,
             fps,
@@ -181,6 +211,7 @@ fn main() -> Result<()> {
         } => record(RecordArgs {
             usb_port,
             device,
+            camera_id,
             width,
             height,
             fps,
@@ -254,9 +285,19 @@ fn check_net(interface: &str) -> Result<()> {
     println!("  link speed {} Mbit/s", i.speed_mbps);
     println!("  MTU {}", i.mtu);
     if i.mtu < 9000 {
-        println!(
-            "  For jumbo frames: sudo ip link set {interface} mtu 9000 (the receiving PC and any switch must also accept them)"
-        );
+        if cfg!(windows) {
+            println!(
+                "  For jumbo frames: set Jumbo Packet to 9014 in the adapter's Advanced properties (the receiving PC and any switch must also accept them)"
+            );
+        } else {
+            println!(
+                "  For jumbo frames: sudo ip link set {interface} mtu 9000 (the receiving PC and any switch must also accept them)"
+            );
+        }
+    }
+    if !gige_bridge::gev::pacing::KERNEL_PACING {
+        println!("  pacing: userspace (this system has no kernel pacing)");
+        return Ok(());
     }
     match interface_has_fq(interface) {
         Some(true) => println!("  qdisc: fq (kernel pacing available)"),
@@ -268,11 +309,13 @@ fn check_net(interface: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(target_os = "linux", feature = "v4l2"))]
 fn cameras() -> Result<()> {
-    let list = gige_bridge::camera::v4l2::list_cameras();
+    let Some(backend) = gige_bridge::camera::native_backend() else {
+        bail!("this build has no camera capture module, only replay");
+    };
+    let list = backend.list()?;
     if list.is_empty() {
-        println!("no USB camera with an MJPEG node");
+        println!("no camera with an MJPEG mode ({})", backend.name());
     }
     for c in &list {
         println!("{}", serde_json::to_string_pretty(c)?);
@@ -280,15 +323,10 @@ fn cameras() -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(all(target_os = "linux", feature = "v4l2")))]
-fn cameras() -> Result<()> {
-    bail!("this build has no V4L2 support")
-}
-
-#[cfg_attr(not(all(target_os = "linux", feature = "v4l2")), allow(dead_code))]
 struct RecordArgs {
     usb_port: Option<String>,
     device: Option<PathBuf>,
+    camera_id: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
     fps: f64,
@@ -301,20 +339,33 @@ struct RecordArgs {
     fallback_latency_ns: u64,
 }
 
-#[cfg(all(target_os = "linux", feature = "v4l2"))]
 fn record(a: RecordArgs) -> Result<()> {
-    use gige_bridge::camera::v4l2::{V4l2Camera, find_nodes};
-    use gige_bridge::camera::{Camera, Controls, StartParams};
-    use gige_bridge::config::CameraSource;
+    use gige_bridge::camera::{Controls, StartParams, open_camera};
+    use gige_bridge::config::CameraConfig;
     use gige_bridge::frame::{TimestampSource, nearest_rate};
     use std::io::Write;
 
-    let src = match (a.usb_port, a.device) {
-        (Some(p), None) => CameraSource::UsbPort(p),
-        (None, Some(d)) => CameraSource::Device(d),
-        _ => bail!("give --usb-port or --device"),
+    if a.usb_port.is_none() && a.device.is_none() && a.camera_id.is_none() {
+        bail!("give --usb-port or --device (Linux), or --camera-id (Windows)");
+    }
+    let cfg = CameraConfig {
+        channel: 0,
+        usb_port: a.usb_port,
+        device: a.device,
+        camera_id: a.camera_id,
+        replay: None,
+        width: a.width,
+        height: a.height,
+        fps: Some(a.fps),
+        exposure_us: a.exposure_us,
+        gain: a.gain,
+        exposure_auto: a.exposure_auto,
+        model_offset_ns: a.model_offset_ns,
+        fallback_latency_ns: a.fallback_latency_ns,
+        pixel_format: "YCbCr422_8".into(),
+        replay_rates: None,
     };
-    let mut cam = V4l2Camera::open(find_nodes(&src)?, a.model_offset_ns, a.fallback_latency_ns)?;
+    let mut cam = open_camera(&cfg)?;
     let info = cam.info().clone();
     let first = info.modes.first().context("no modes")?;
     let (w, h) = (
@@ -407,6 +458,7 @@ fn record(a: RecordArgs) -> Result<()> {
     let report = serde_json::json!({
         "model": info.model,
         "port": info.usb_port,
+        "camera_id": info.camera_id,
         "mode": format!("{w}x{h}@{fps}"),
         "frames": sizes.len(),
         "measured_fps": sizes.len() as f64 / secs,
@@ -423,9 +475,4 @@ fn record(a: RecordArgs) -> Result<()> {
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
-}
-
-#[cfg(not(all(target_os = "linux", feature = "v4l2")))]
-fn record(_: RecordArgs) -> Result<()> {
-    bail!("this build has no V4L2 support")
 }

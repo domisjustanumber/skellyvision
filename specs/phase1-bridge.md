@@ -34,16 +34,17 @@ Cameras:
 - ELP AR0234 and DECXIN AR0234 boards: USB 3.0, advertised 1080p120 MJPEG.
 - DECXIN OV9281 boards: USB 2.0. A USB 2.0 isochronous camera tops out near 24.6 MB/s, about 200 KB per frame at 120 fps, and two of them on one USB 2.0 bus will not both get full-rate bandwidth.
 
-Targets, in order:
+Targets, in order ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)):
 
-1. A Linux laptop (x86). This is the first development and test platform.
-2. LuckFox Aura (Rockchip RV1126B). Facts that matter:
+1. Windows 10 22H2 and Windows 11, on x86\_64. This is the first development and test platform.
+2. A Linux laptop (x86).
+3. LuckFox Aura (Rockchip RV1126B). Facts that matter:
    - Gigabit Ethernet on the SoC's own GMAC, which supports IEEE 1588 packet timestamping and TCP/UDP segmentation offload.
    - One USB 3.0 port (Type-C, OTG). Four USB 2.0 Type-A ports sit behind one hub on a single USB 2.0 host, so only about one OV9281 can run at full rate there.
    - Running more than one AR0234 at full rate needs a powered USB 3.0 hub on the Type-C port, used in host mode.
-3. The Rockchip RK3588 successor expected in Q1 2027.
+4. The Rockchip RK3588 successor expected in Q1 2027.
 
-Phase 1 contains nothing Rockchip-specific. The same code runs on the laptop and the Aura.
+Phase 1 contains nothing Rockchip-specific. The same code runs on the laptop and the Aura. The whole bridge (capture, GVCP, GVSP and the timestamp latch) also runs on Windows.
 
 Performance targets:
 
@@ -58,9 +59,15 @@ Performance targets:
 
 - Language: Rust.
 - Base: a fork of the viva-genicam project's simulated GigE device code (MIT) [@viva-genicam]. It already handles discovery, register and memory access, packet resend, events, chunk data, action commands and GevSCPD pacing, with a selectable payload type. It is a young, single-maintainer project, so we fork it and own our copy.
-- Capture: V4L2 via a Rust V4L2 crate, MJPEG buffers via mmap, plus the UVC metadata node for each camera (section 6).
+- Capture: one module for each platform, behind one interface ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)):
+  - A backend lists the cameras and opens one camera. A camera starts, stops, applies controls and gives the next frame.
+  - Linux: V4L2 via a Rust V4L2 crate, MJPEG buffers via mmap, plus the UVC metadata node for each camera (section 6).
+  - Windows: Media Foundation, as in the `dom/native-jpeg` branch of SkellyCam. The asynchronous source reader gives the native MJPEG type with no converters. Exposure uses IAMCameraControl in log2 seconds and gain uses IAMVideoProcAmp, with IKsControl as the fallback.
+  - Replay: a folder of JPEG files, on each platform, for tests.
+  - Each module builds only on its own platform. UVC clock recovery is shared. A Mac module can come later behind the same interface.
+  - On Windows, each Media Foundation call that can block runs on its own thread with a limit of 5 s. A camera that does not answer in time is lost and opens again (section 9).
 - Licence: MIT. The repo is new, under Dom's GitHub account, and may move to the FreeMoCap organisation later.
-- One process with a capture task per camera, a timing task per camera, a GVCP control server, and one GVSP sender per stream channel.
+- One process with a capture thread per camera, on each platform, a timing task per camera, a GVCP control server, and one GVSP sender per stream channel.
 
 ## 4. GigE Vision device model
 
@@ -113,7 +120,7 @@ Register addresses are from the Wireshark GVCP dissector and Aravis. Verify them
 
 - The GVSP leader timestamp and ChunkTimestamp mark the start of exposure of that frame.
 - ChunkExposureTime carries the exposure. The receiver computes mid-exposure as start + exposure / 2.
-- The device clock is the bridge's CLOCK\_MONOTONIC, in nanoseconds. GevTimestampTickFrequency is 1,000,000,000.
+- The device clock is the bridge's CLOCK\_MONOTONIC on Linux and QueryPerformanceCounter on Windows, in nanoseconds. GevTimestampTickFrequency is 1,000,000,000.
 
 ### Recovering start of exposure from UVC
 
@@ -126,10 +133,17 @@ The kernel's default V4L2 timestamp is host time when the first USB packet of a 
 5. Apply a fixed per-camera-model offset measured once with the LED test tool. This corrects for cameras whose PTS marks something other than true start of exposure.
 6. Mark every frame with how its timestamp was made (section 7).
 
+On Windows ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)):
+
+- The first value is the sample time of Media Foundation, on the QPC clock, minus the per-model latency. Its frames have source 1 (fallback). A sample time that is later than the arrival time, or more than 200 ms earlier, is not used again until the camera opens again. The arrival time is used then.
+- When the capture metadata holds the UVC payload header (MF\_CAPTURE\_METADATA\_FRAME\_RAWSTREAM, verify), the bridge recovers the device clock from PTS and SCR as above. Windows gives no host USB frame number, so the fit uses the envelope of SCR against the sample time. These frames have source 0 (recovered) and get the per-model offset.
+- The metadata buffer needs a registry value for each camera. The user sets it; the test plan gives the steps.
+
 Exposure control:
 
 - Manual exposure is the default (ExposureAuto Off), so exposure time is known per frame.
 - ExposureTime in microseconds maps to V4L2 exposure\_time\_absolute, which has 100 µs steps.
+- On Windows, exposure is a power of 2 in seconds. ExposureTime moves to the nearest step of the camera, and the feature and ChunkExposureTime report the value in use.
 - Auto exposure stays available, but its frames report the last commanded value and flag it.
 
 ### LED test tool (in Phase 1)
@@ -143,7 +157,7 @@ The receiver (SkellyCam) uses the standard GigE Vision timestamp latch. No PTP m
 1. The host records local time t0 and writes the latch bit (timestamp control 0x0944, latch bit 0x2; feature TimestampLatch / GevTimestampControlLatch). The ack arrives at t1.
 2. The host reads the latched value (0x0948 / 0x094C; TimestampLatchValue / GevTimestampValue).
 3. It pairs the device value with the midpoint of t0 and t1, keeps the lowest round-trip samples in each window, and fits offset and drift by linear regression. It repeats every few seconds.
-4. To cut bridge-side jitter, the bridge latches using the kernel receive timestamp of the WRITEREG packet (SO\_TIMESTAMPNS), not the time userspace handles it.
+4. To cut bridge-side jitter, the bridge latches using the kernel receive timestamp of the WRITEREG packet (SO\_TIMESTAMPNS), not the time userspace handles it. On Windows the bridge takes the receive time in userspace ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)).
 
 Expected accuracy is tens of microseconds with software timestamps (estimate), well inside the UVC timing error.
 
@@ -182,6 +196,7 @@ Nice to have:
   - Primary mechanism: SO\_MAX\_PACING\_RATE on each stream's socket, enforced by the fq qdisc on the egress interface.
   - The bridge checks for fq at start-up and warns if it is missing. Setting fq needs root, which belongs in the deployment notes.
   - Pacing rate = a high percentile of recent frame sizes ÷ (0.7 × frame interval), capped by the stream's share of the throughput limit.
+- On Windows, pacing is in userspace only, because Windows has no equal of SO\_MAX\_PACING\_RATE with fq ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The user adds a firewall rule for UDP 3956.
 - GevSCPD is honoured as an extra inter-packet gap on top of the pacing rate.
 - DeviceLinkThroughputLimit defaults to 900 Mbit/s and is split across active streams. Each stream's measured bitrate is readable, so headroom is visible.
 - Jumbo frames: default packets are 1500 bytes; up to 9000 are allowed once the receiver's test packet passes. The gain is mostly CPU: at 400 Mbit/s, 1500-byte packets are about 34,000 per second against about 5,600 at 9000. Every hop must support the size, and a mismatch silently drops large packets, which is why the test packet is a must-have.
@@ -198,6 +213,7 @@ Drops:
 Camera mapping and config:
 
 - Cameras map to stream channels by USB port path, with serial number used only where it is unique (cheap cameras often share serials).
+- On Windows, cameras map by camera ID: the first 2 bytes of the SHA-256 of the lower-case symbolic link of the camera, as 4 hex digits, as in SkellyCam ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The link holds the USB port, so the ID stays the same on the same port. Virtual cameras are refused.
 - A small config file holds:
   - the camera-to-channel mapping;
   - the network interface;
@@ -209,6 +225,7 @@ Hot-plug:
 
 - If a camera disappears mid-stream, its channel stops and, with the event channel, sends a lost-camera event. Other channels keep running.
 - When a camera reappears on the same port, it reopens on the same channel with its last settings.
+- On Windows, a camera that does not answer a Media Foundation call in 5 s is lost in the same way. The bridge leaves its objects alone and opens the camera again.
 - A different camera model on that port is reported as an error until restart, because the XML's mode list is built at start-up.
 
 ## 10. Receiver requirements for SkellyCam
@@ -234,7 +251,7 @@ This receiver code should be generic enough to grow into support for other GigE 
 
 Setup:
 
-- The bridge runs on Dom's Linux laptop with the cameras attached. SkellyCam runs on a second PC, over a direct cable or a switch.
+- The bridge runs on Dom's Windows computer, then on his Linux laptop, with the cameras attached. SkellyCam runs on a second PC, over a direct cable or a switch.
 - A loopback mode, with bridge and receiver on one machine, covers quick tests.
 
 Acceptance tests:
@@ -247,6 +264,7 @@ Acceptance tests:
 6. Pacing: no frame's packets go out faster than the configured rate, checked by capture on the receiving PC.
 7. Hot-plug: unplugging one camera leaves the others running, and replugging restores its channel.
 8. The same build runs on the LuckFox Aura with one AR0234 on USB 3.0.
+9. On Windows, tests 1, 2, 3, 6 and 7 pass, and the frames report source 0 when the metadata buffer is on.
 
 ## 12. Measure early (risks)
 

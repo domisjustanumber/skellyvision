@@ -1,8 +1,10 @@
 # Example config for the bridge (spec section 9).
 # Change the interface, the USB ports and the modes to agree with your system.
-# "gige-bridge cameras" shows the USB port and the modes of each camera.
+# "gige-bridge cameras" shows the USB port (Linux) or the camera ID (Windows) and the modes of
+# each camera.
 
-# The network interface that sends the streams.
+# The network interface that sends the streams. On Windows, use the adapter name, for example
+# "Ethernet".
 interface = "eth0"
 # The address for GVCP control. 0.0.0.0 listens on all addresses.
 gvcp_bind = "0.0.0.0"
@@ -21,7 +23,8 @@ user_name = "bridge-1"
 # serial = "0001"
 
 # One [[camera]] block for each camera. The channel is also the source index.
-# Set exactly one of usb_port, device and replay.
+# Set exactly one of usb_port, device, camera_id and replay. usb_port and device are for
+# Linux. camera_id is for Windows: the 4 hex digits that "gige-bridge cameras" shows.
 
 [[camera]]
 channel = 0
@@ -44,9 +47,18 @@ height = 720
 fps = 60
 exposure_us = 4000
 
-# A folder of JPEG files that stands in for a camera. A relative path is relative to this file.
+# A camera on Windows:
 # [[camera]]
 # channel = 2
+# camera_id = "3f9a"
+# width = 1280
+# height = 720
+# fps = 60
+# exposure_us = 3906.25   # moves to the nearest exposure step of the camera
+
+# A folder of JPEG files that stands in for a camera. A relative path is relative to this file.
+# [[camera]]
+# channel = 3
 # replay = "frames"
 # fps = 30
 # replay_rates = [60, 30]

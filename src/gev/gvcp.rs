@@ -10,15 +10,14 @@
 //! rewritten for several stream channels. See LICENSES/viva-genicam-MIT.txt.
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::consts::*;
 use super::regs::{DeviceState, Effect};
-use crate::clock::{monotonic_ns, realtime_to_monotonic};
+use crate::clock::monotonic_ns;
 
 /// The most registers in one READREG or WRITEREG, and the most bytes in one READMEM
 /// (GVCP limits a packet to 576 bytes).
@@ -391,7 +390,9 @@ impl GvcpServer {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn enable_rx_timestamps(socket: &UdpSocket) {
+    use std::os::fd::AsRawFd;
     let on: libc::c_int = 1;
     // SAFETY: setsockopt with a valid fd and an int option.
     let r = unsafe {
@@ -413,10 +414,13 @@ fn enable_rx_timestamps(socket: &UdpSocket) {
 
 /// Receives one datagram with its kernel receive time, as CLOCK_MONOTONIC nanoseconds. When the
 /// kernel gives no timestamp, the time is the userspace time.
+#[cfg(target_os = "linux")]
 pub fn recv_with_timestamp(
     socket: &UdpSocket,
     buf: &mut [u8],
 ) -> io::Result<(usize, SocketAddr, u64)> {
+    use crate::clock::realtime_to_monotonic;
+    use std::os::fd::AsRawFd;
     let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     let mut iov = libc::iovec {
         iov_base: buf.as_mut_ptr() as *mut libc::c_void,
@@ -453,13 +457,30 @@ pub fn recv_with_timestamp(
             c = libc::CMSG_NXTHDR(&msg, c);
         }
     }
-    let ip = Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
+    let ip = std::net::Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
     let port = u16::from_be(addr.sin_port);
     Ok((
         n as usize,
         SocketAddr::V4(SocketAddrV4::new(ip, port)),
         rx_ns,
     ))
+}
+
+/// Other systems: no kernel receive time. The latch uses the userspace time (spec section 6).
+#[cfg(not(target_os = "linux"))]
+fn enable_rx_timestamps(socket: &UdpSocket) {
+    crate::net::ignore_udp_connreset(socket);
+    log::info!("the timestamp latch uses the userspace receive time on this system");
+}
+
+/// Receives one datagram with the time that the call returned, on the device clock.
+#[cfg(not(target_os = "linux"))]
+pub fn recv_with_timestamp(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+) -> io::Result<(usize, SocketAddr, u64)> {
+    let (n, from) = socket.recv_from(buf)?;
+    Ok((n, from, monotonic_ns()))
 }
 
 #[cfg(test)]

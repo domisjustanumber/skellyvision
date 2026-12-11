@@ -1,12 +1,24 @@
-//! Cameras: the [`Camera`] trait, and one runner thread for each source that starts, stops and
-//! reopens its camera and feeds the send queue (spec section 9).
+//! Cameras: the [`Camera`] trait, the [`Backend`] trait of each capture module, and one runner
+//! thread for each source that starts, stops and reopens its camera and feeds the send queue
+//! (spec section 9).
+//!
+//! Each capture module is built only on its own platform:
+//!
+//! | Module      | Platform | Capture                                      |
+//! |-------------|----------|----------------------------------------------|
+//! | [`linux`]   | Linux    | V4L2, with the UVC metadata node             |
+//! | [`windows`] | Windows  | Media Foundation, with the source reader     |
+//! | [`replay`]  | all      | A folder of JPEG files, for tests            |
+//!
+//! The rest of the bridge sees only [`Backend`] and [`Camera`]. A new module (for example macOS
+//! AVFoundation) adds one folder and one line in [`native_backend`].
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod replay;
-pub mod usb;
 pub mod uvc_clock;
-pub mod uvc_meta;
-#[cfg(all(target_os = "linux", feature = "v4l2"))]
-pub mod v4l2;
+#[cfg(any(windows, test))]
+pub mod windows;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,23 +27,84 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
+use crate::config::{CameraConfig, CameraSource};
 use crate::frame::{Frame, FrameQueue, SourceStats, TimestampSource, VideoMode};
 use crate::gev::regs::CameraStatus;
 
 /// What the bridge knows about a camera when it opens it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CameraInfo {
-    /// The USB product string or the V4L2 card name.
+    /// The USB product string, the V4L2 card name or the Windows friendly name.
     pub model: String,
     pub serial: String,
     pub modes: Vec<VideoMode>,
     /// Exposure in microseconds.
     pub exposure_range: (f64, f64),
+    /// The exposure values that the camera can set, in microseconds, lowest first. Empty when
+    /// any value in the range is good (to the step of the driver).
+    pub exposure_steps_us: Vec<f64>,
     pub gain_range: (f64, f64),
     pub usb_port: Option<String>,
     pub device: Option<PathBuf>,
+    /// The Windows camera ID (spec section 9), if the camera has one.
+    pub camera_id: Option<String>,
+}
+
+impl CameraInfo {
+    /// `us` moved to the nearest exposure that the camera can set.
+    pub fn snap_exposure(&self, us: f64) -> f64 {
+        snap_to_steps(&self.exposure_steps_us, us)
+    }
+}
+
+/// `v` moved to the nearest value of `steps`, or `v` when `steps` is empty.
+pub fn snap_to_steps(steps: &[f64], v: f64) -> f64 {
+    steps
+        .iter()
+        .copied()
+        .min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()))
+        .unwrap_or(v)
+}
+
+/// The capture module of one platform.
+pub trait Backend: Sync {
+    /// A short name for logs, for example "v4l2".
+    fn name(&self) -> &'static str;
+    /// The cameras that the module can open, as `cameras` prints them.
+    fn list(&self) -> Result<Vec<serde_json::Value>>;
+    /// Opens the camera of a config entry. The entry is not a replay entry.
+    fn open(&self, cfg: &CameraConfig) -> Result<Box<dyn Camera>>;
+}
+
+/// The capture module of this platform, if this build has one.
+pub fn native_backend() -> Option<&'static dyn Backend> {
+    #[cfg(all(target_os = "linux", feature = "v4l2"))]
+    {
+        return Some(&linux::LinuxBackend);
+    }
+    #[cfg(windows)]
+    {
+        return Some(&windows::WindowsBackend);
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Opens the camera of one config entry: a replay folder, or a real camera through the
+/// capture module of this platform.
+pub fn open_camera(cfg: &CameraConfig) -> Result<Box<dyn Camera>> {
+    match cfg.source()? {
+        CameraSource::Replay(dir) => Ok(Box::new(replay::ReplayCamera::open(
+            &dir,
+            cfg.replay_rates.as_deref().unwrap_or(&[]),
+        )?)),
+        _ => match native_backend() {
+            Some(b) => b.open(cfg),
+            None => bail!("this build has no camera capture module, only replay"),
+        },
+    }
 }
 
 /// Exposure and gain as GenICam sets them.

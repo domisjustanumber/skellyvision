@@ -11,7 +11,6 @@
 use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -156,9 +155,14 @@ impl Channel {
         let _ = sock.set_send_buffer_size(4 * 1024 * 1024);
         sock.bind(&SocketAddr::V4(bind).into())?;
         let socket: UdpSocket = sock.into();
+        crate::net::ignore_udp_connreset(&socket);
         let fq = interface_has_fq == Some(true);
         let (kernel, enabled) = match pacing {
             PacingMode::Auto => (fq, true),
+            PacingMode::Fq if !super::pacing::KERNEL_PACING => {
+                log::warn!("pacing = fq needs Linux: the bridge paces in userspace");
+                (false, true)
+            }
             PacingMode::Fq => {
                 if !fq {
                     log::warn!(
@@ -402,8 +406,7 @@ fn send_retrying(socket: &UdpSocket, d: &[u8], dest: SocketAddrV4) -> bool {
         match socket.send_to(d, dest) {
             Ok(_) => return true,
             Err(e)
-                if e.raw_os_error() == Some(libc::ENOBUFS)
-                    || e.kind() == io::ErrorKind::WouldBlock =>
+                if e.raw_os_error() == Some(ENOBUFS) || e.kind() == io::ErrorKind::WouldBlock =>
             {
                 std::thread::sleep(Duration::from_micros(200));
             }
@@ -416,8 +419,17 @@ fn send_retrying(socket: &UdpSocket, d: &[u8], dest: SocketAddrV4) -> bool {
     false
 }
 
+/// The error code of a full socket buffer.
+#[cfg(unix)]
+const ENOBUFS: i32 = libc::ENOBUFS;
+/// WSAENOBUFS.
+#[cfg(windows)]
+const ENOBUFS: i32 = 10055;
+
 /// Sets or clears the do-not-fragment bit on a socket.
+#[cfg(target_os = "linux")]
 pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {
+    use std::os::fd::AsRawFd;
     let v: libc::c_int = if on {
         libc::IP_PMTUDISC_DO
     } else {
@@ -432,6 +444,26 @@ pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {
             &v as *const _ as *const libc::c_void,
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
         );
+    }
+}
+
+/// Sets or clears the do-not-fragment bit on a socket (`IP_DONTFRAGMENT`).
+#[cfg(windows)]
+pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Networking::WinSock::{IP_DONTFRAGMENT, IPPROTO_IP, SOCKET, setsockopt};
+    let v: u32 = on as u32;
+    // SAFETY: setsockopt with a live socket and a DWORD option.
+    let r = unsafe {
+        setsockopt(
+            SOCKET(socket.as_raw_socket() as usize),
+            IPPROTO_IP.0,
+            IP_DONTFRAGMENT,
+            Some(&v.to_ne_bytes()),
+        )
+    };
+    if r != 0 {
+        log::debug!("IP_DONTFRAGMENT: {}", io::Error::last_os_error());
     }
 }
 
