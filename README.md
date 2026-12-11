@@ -27,8 +27,8 @@ On Windows, the program captures with Media Foundation. To build it on Linux, in
 `camera_id` from `gige-bridge cameras`. The [test plan](docs/phase1-test-plan.md) has the Windows
 steps.
 
-Stock Aravis drops JPEG frames. For tests with the Aravis tools, use the patch in
-[patches/aravis](patches/aravis/README.md).
+SkellyCam receives the bridge with viva-genicam. The test `tests/viva_genicam.rs` checks the
+bridge with the same library.
 
 ## Give the receiver work to SkellyCam
 

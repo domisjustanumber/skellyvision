@@ -74,7 +74,7 @@ Performance targets:
 - One device on one IP address, answering GVCP on UDP port 3956 ([ADR-12FC](../decisions/entries/12FC-gvcp-port-3956.md)).
 - N stream channels, one per camera (N = 1 to 4), each streaming to its own destination port. GevStreamChannelCount reports N.
 - Per-camera GenICam features sit under the SFNC SourceSelector (Source0 to Source3). Source i is fixed to stream channel i.
-- Aravis has selected stream channels through GevStreamChannelSelector since 0.8.0, so the receiver opens one ArvGvStream per channel.
+- A receiver selects each stream channel through GevStreamChannelSelector and opens one stream per channel.
 - The GenICam XML is generated at bridge start-up from the configured and detected cameras, and served from device memory via the bootstrap XML URL (local:...).
 
 ## 5. Protocol features
@@ -236,9 +236,9 @@ SkellyCam plans this work. These are the requirements its side must meet to use 
 2. Read the XML, enumerate sources, and configure each one: mode, exposure, gain, chunks on.
 3. Run the automatic packet size test per stream, then open one stream per source.
 4. Accept GVSP JPEG payloads with extended chunks, including resend requests and extended IDs.
-   - Stock Aravis rejects JPEG today (ARV\_BUFFER\_STATUS\_PAYLOAD\_NOT\_SUPPORTED) and discards the device timestamp for unsupported leaders.
-   - Agreed route: patch Aravis's GVSP receiver to accept JPEG (and later H.264), keeping the leader timestamp and exposing the JPEG bytes and chunks, then offer the patch upstream (LGPL).
-   - SkellyCam uses the patched Aravis through PyGObject. Writing SkellyCam's own GVSP receiver is the fallback if the patch stalls.
+   - Route ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)): SkellyCam receives with viva-genicam (Rust, MIT, with Python wheels), from a fork under Dom's account until the author accepts the fixes.
+   - The fork adds JPEG frame assembly with chunks, resend and extended IDs, keeps the leader timestamp, and adds a stream channel option to the Python API.
+   - The bridge tests use the same viva-genicam code. The bridge does not use Aravis.
 5. Parse ChunkTimestamp, ChunkExposureTime, ChunkGain and ChunkBridgeTimestampSource for every frame.
 6. Run the timestamp latch sync in section 6, and convert each frame's mid-exposure time into the host clock.
 7. Detect block ID gaps and report dropped frames per camera.
@@ -252,13 +252,13 @@ This receiver code should be generic enough to grow into support for other GigE 
 Setup:
 
 - The bridge runs on Dom's Windows computer, then on his Linux laptop, with the cameras attached. SkellyCam runs on a second PC, over a direct cable or a switch.
-- A loopback mode, with bridge and receiver on one machine, covers quick tests.
+- A loopback mode, with bridge and receiver on one machine, covers quick tests. The tests use the bridge's own test receiver and viva-genicam ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)).
 
 Acceptance tests:
 
 1. 2× 720p120 for 10 minutes, with zero frames dropped by the bridge and no gaps at the receiver on a clean link.
 2. 1× 1080p120 for 10 minutes on an AR0234 over USB 3.0.
-3. The patched Aravis or receiver shows every stream, and Wireshark's GVSP dissector parses packets with no errors.
+3. viva-genicam, from the same fork as SkellyCam, shows every stream, and Wireshark's GVSP dissector parses packets with no errors ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)).
 4. LED test: per-model offset measured, and recovered start-of-exposure jitter reported per camera.
 5. Sync: latch ping-pong offset and drift stable over 10 minutes, with residuals reported.
 6. Pacing: no frame's packets go out faster than the configured rate, checked by capture on the receiving PC.
@@ -281,14 +281,14 @@ Acceptance tests:
   - Action commands, scheduled actions and GPIO trigger output. Registers are reserved now.
   - The Aura's GMAC has IEEE 1588 timestamping, so PTP-scheduled triggers are possible later.
 - Phase 3 (CSI and H.264):
-  - The H.264 payload type (0x0008) needs the same receiver patch, so the Aravis work in section 10 should cover JPEG and H.264 together.
+  - The H.264 payload type (0x0008) needs the same receiver fix, so the viva-genicam fork in section 10 covers H.264 too ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)).
   - The RV1126B's H.264 encoder is rated 4K30, the same pixel rate as 1080p120, so one 1080p120 stream may work (untested).
 
 ## Sources
 
-- Aravis source, main branch, Dec 2026: GVSP receiver, buffer payload types, simulated GigE camera.
+- Aravis source, main branch, Dec 2026: GVSP receiver and buffer payload types.
 - Wireshark GVSP and GVCP dissector source: payload types, opcodes, register offsets.
 - Linux uvcvideo driver source and the V4L2 UVC metadata format docs.
-- viva-genicam repository: Rust simulated GigE device.
+- viva-genicam repository: Rust simulated GigE device, and the receiver crates (0.13.1).
 - Rockchip RV1126B datasheet v1.1, and CNX Software's Luckfox Aura article (Dec 2025).
 - The tc-fq and tc-etf man pages, and the chrony FAQ on hardware timestamping.
