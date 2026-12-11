@@ -12,3 +12,4 @@ the reason for a decision. The [index](README.md) has the Active and Proposed en
 | # | Decision | Status |
 |---|----------|--------|
 | [42AY](entries/42AY-jpeg-payload-passthrough-and-aravis-patch.md) | GVSP JPEG payload, passed through with no decode; the receiver patches Aravis for JPEG | absorbed into [`specs/phase1-bridge.md#1-goal-and-scope`](../specs/phase1-bridge.md#1-goal-and-scope), [`specs/phase1-bridge.md#gvsp-stream-channels`](../specs/phase1-bridge.md#gvsp-stream-channels), [`specs/phase1-bridge.md#10-receiver-requirements-for-skellycam`](../specs/phase1-bridge.md#10-receiver-requirements-for-skellycam) |
+| [T90Z](entries/T90Z-rust-on-a-viva-genicam-fork-mit.md) | Rust on a fork of the viva-genicam simulated GigE device; MIT; a new repository under the account of the user | absorbed into [`specs/phase1-bridge.md#3-architecture`](../specs/phase1-bridge.md#3-architecture) |

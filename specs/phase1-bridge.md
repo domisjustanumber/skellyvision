@@ -57,7 +57,7 @@ Performance targets:
 ## 3. Architecture
 
 - Language: Rust.
-- Base: a fork of the viva-genicam project's simulated GigE device code (MIT). It already handles discovery, register and memory access, packet resend, events, chunk data, action commands and GevSCPD pacing, with a selectable payload type. It is a young, single-maintainer project, so we fork it and own our copy.
+- Base: a fork of the viva-genicam project's simulated GigE device code (MIT) [@viva-genicam]. It already handles discovery, register and memory access, packet resend, events, chunk data, action commands and GevSCPD pacing, with a selectable payload type. It is a young, single-maintainer project, so we fork it and own our copy.
 - Capture: V4L2 via a Rust V4L2 crate, MJPEG buffers via mmap, plus the UVC metadata node for each camera (section 6).
 - Licence: MIT. The repo is new, under Dom's GitHub account, and may move to the FreeMoCap organisation later.
 - One process with a capture task per camera, a timing task per camera, a GVCP control server, and one GVSP sender per stream channel.
