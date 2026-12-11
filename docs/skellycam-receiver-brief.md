@@ -114,53 +114,28 @@ from CSI cameras. Neither is in scope now, but do not design them out.
 
 ## 4. What to build
 
-### 4.1 GVSP JPEG reception: patch Aravis
+### 4.1 GVSP JPEG reception: the viva-genicam fork
 
-Agreed route: patch Aravis so that it accepts JPEG payloads. Use the patched Aravis from Python
-through PyGObject (gi.repository.Aravis). Offer the patch upstream to the Aravis project
-(LGPL-2.1+).
+Agreed route ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)):
+receive with viva-genicam (Rust, MIT, with Python wheels). Put the fixes in a fork of
+viva-genicam under the account of Dom. Offer them to the author of viva-genicam after the tests
+pass, and only with the approval of Dom. This replaces the Aravis patch of the first brief.
 
-Stock Aravis today (main branch, Dec 2026, file src/arvgvstream.c):
-
-- The function that calculates the number of expected packets accepts only the image (0x0001),
-  chunk (0x0004), extended chunk (0x0005) and multipart (0x000a) leaders.
-- Each other payload type gives 0 packets. The buffer comes back with the status
-  ARV\_BUFFER\_STATUS\_PAYLOAD\_NOT\_SUPPORTED.
-- For a leader that it does not accept, it also replaces the device timestamp with the host time.
-- src/arvbuffer.h documents JPEG as "not supported".
-
-A start point is in this repository: [`patches/aravis`](../patches/aravis/README.md) holds a patch
-that makes Aravis accept the JPEG leader (0x0006 and 0x4006). It was tested with the replay source
-of the bridge. It does not yet include the H.264 support, the Aravis test or the resend test that
-are in the list below.
-
-The patch must:
+The released viva-genicam (0.13.1, verify) finds the bridge, reads its XML and reads and writes
+its features. It does not assemble JPEG frames. The fork must:
 
 1. Parse the JPEG leader (0x0006, with or without the 0x4000 extended-chunk flag). Use its payload
    data size to set the frame size and the number of expected packets. Keep the device timestamp of
    the leader.
-2. Put the JPEG bytes and the chunk data in the ArvBuffer with the payload type
-   ARV\_BUFFER\_PAYLOAD\_TYPE\_JPEG. Make sure that the existing chunk parser can read the chunks.
+2. Give the JPEG bytes and the chunk data to the caller, with the payload type.
 3. Accept H.264 (0x0008) in the same way if the cost is small now, because Phase 3 needs it.
-4. Keep packet resend and extended IDs working for these payloads. They already work for image
-   payloads.
-5. Add a test to the test suite of Aravis. Extend its simulated GigE camera to send a JPEG payload.
+4. Keep packet resend and extended IDs working for these payloads.
+5. Let the Python API open a stream on a selected stream channel.
+6. Add tests for each item above.
 
-Stock Aravis already has these, so they need no patch:
-
-- Many stream channels on one device: arv\_camera\_gv\_select\_stream\_channel, then one stream for
-  each channel (since 0.8.0).
-- Automatic packet size negotiation (arv\_camera\_gv\_auto\_packet\_size).
-- Packet resend.
-- 64-bit frame IDs.
-- arv\_buffer\_get\_timestamp (device time, ns) and arv\_buffer\_get\_system\_timestamp (host
-  CLOCK\_MONOTONIC, taken in userspace when Aravis processes the leader).
-
-Risk to examine early: SkellyCam users often use Windows and macOS. Aravis through PyGObject is
-easy on Linux, but it is harder to package on other systems. Find how you can ship the patched
-Aravis to SkellyCam users on each system. If it is not possible, tell Dom, and give the fallback:
-a pure-Python GVSP/GVCP receiver in SkellyCam, limited to what this contract needs. Do not change
-the route without the approval of Dom.
+The bridge tests use the same code: `tests/viva_genicam.rs` in this repository uses the fork at
+a fixed commit. When the fork changes, tell Dom the new commit, so that the bridge test can move to
+it.
 
 ### 4.2 GigE Vision camera backend in SkellyCam
 
@@ -217,8 +192,8 @@ Options to examine in your plan:
 - The replay source of the bridge. It sends recorded JPEG files over GVSP with the leader, chunks
   and pacing of this contract. To use it, set `replay` in place of `usb_port` in a camera block of
   the config. [`examples/bridge.toml`](../examples/bridge.toml) shows how.
-- The simulated GigE camera of Aravis, extended to send JPEG payloads with chunks. This is also the
-  upstream test in 4.1.
+- The simulated GigE device of viva-genicam, extended to send JPEG payloads with chunks. This is
+  also the test in 4.1.
 
 Then test with the bridge and real cameras on two machines: the bridge on a Linux laptop, SkellyCam
 on a different PC.
@@ -237,15 +212,15 @@ on a different PC.
    the expected error. Dom has an LED test tool planned on the bridge side.
 7. When you disconnect one camera at the bridge, the other streams continue in SkellyCam. When you
    connect it again, its stream starts again.
-8. Stock Aravis still works with a usual image-payload GigE Vision camera, or the simulated camera
-   in image mode, after the patch.
+8. The fork still receives a usual image-payload GigE Vision camera, or the simulated device in
+   image mode, after the JPEG fix.
 
 ## 7. What to bring back to Dom
 
 A plan that tells:
 
 - where the GigE Vision backend is in SkellyCam;
-- the scope of the Aravis patch, and how SkellyCam users on each system get it;
+- the scope of the viva-genicam fork, and how SkellyCam users on each system get it;
 - the test setup that you use before you have real cameras;
 - the order of the work;
 - each item in this contract that does not agree with the needs of SkellyCam.

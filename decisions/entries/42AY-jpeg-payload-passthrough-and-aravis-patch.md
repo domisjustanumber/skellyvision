@@ -1,6 +1,6 @@
 # 42AY — GVSP JPEG payload, passed through, with a JPEG patch for the Aravis receiver
 
-**Status:** accepted, 2026-12-10 (user, Phase 1 review round one, Q1). Absorbed into [`specs/phase1-bridge.md#1-goal-and-scope`](../../specs/phase1-bridge.md#1-goal-and-scope), [`specs/phase1-bridge.md#gvsp-stream-channels`](../../specs/phase1-bridge.md#gvsp-stream-channels), [`specs/phase1-bridge.md#10-receiver-requirements-for-skellycam`](../../specs/phase1-bridge.md#10-receiver-requirements-for-skellycam), 2026-12-11 (at landing, before the first push; no PR yet).
+**Status:** superseded by [DVG3](DVG3-viva-genicam-receiver-and-no-aravis.md), 2026-12-11.
 
 ## Decision
 

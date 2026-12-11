@@ -173,17 +173,6 @@ Send back: `bridge-laptop.log` and `rx-laptop.jsonl`. The last line of `rx-lapto
 summary. For each stream, look at `fps`, `incomplete`, `missing_blocks`, `ts_fallback` and
 `exposure_to_arrival_ms`.
 
-### L4. Optional: Aravis
-
-Stock Aravis drops JPEG frames. To see the frames in the Aravis tools, build Aravis with the patch
-in [patches/aravis](../patches/aravis/README.md). Then run:
-
-```sh
-LD_LIBRARY_PATH=build/src build/src/arv-camera-test-0.10 -n 127.0.0.1
-```
-
-Send back: the last 20 lines of the output.
-
 ## 4. LuckFox Aura tests
 
 Connect the Aura to the laptop with one Ethernet cable. Give each end a fixed address. The
@@ -265,7 +254,6 @@ Send back: the three files. Also tell us the mode of each camera.
 | L1 | `cameras.json` |
 | L2 | JSON report and `timing.csv` of each recording |
 | L3 | `bridge-laptop.log`, `rx-laptop.jsonl` |
-| L4 | Last 20 lines of `arv-camera-test` (optional) |
 | A1 | `aura-system.txt` |
 | A3 | JSON report and `timing.csv` of each recording |
 | A4 | `bridge-aura.log`, `aura-top.txt`, `rx-aura.jsonl` |

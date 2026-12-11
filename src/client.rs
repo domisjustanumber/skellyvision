@@ -1,6 +1,6 @@
 //! A small GigE Vision controller and GVSP receiver, for the `rx` command and the loopback
-//! tests. It speaks to the bridge by register address, not through the XML: Aravis is the
-//! check of the XML.
+//! tests. It speaks to the bridge by register address, not through the XML: the viva-genicam
+//! test is the check of the XML.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};

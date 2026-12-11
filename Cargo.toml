@@ -53,6 +53,8 @@ windows = { version = "0.61", features = [
 [dev-dependencies]
 tempfile = "3"
 quick-xml = "0.37"
+viva-genicam = { git = "https://github.com/domisjustanumber/viva-genicam", rev = "d843a73c0617178e7b19ea673e5b73362423f242" }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "net"] }
 
 [profile.release]
 debug = 1
