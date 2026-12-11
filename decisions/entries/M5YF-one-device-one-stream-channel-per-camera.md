@@ -4,7 +4,7 @@
 
 ## Decision
 
-1. The bridge is one GigE Vision device on one IP address. It answers GVCP on UDP port 3762.
+1. The bridge is one GigE Vision device on one IP address. It answers GVCP on UDP port 3956 ([12FC](12FC-gvcp-port-3956.md)).
 2. The bridge has N stream channels, one for each camera (N = 1 to 4). Each channel streams to its own
    destination port. `GevStreamChannelCount` gives N.
 3. The features of each camera are under the SFNC `SourceSelector` (`Source0` to `Source3`). Source i

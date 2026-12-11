@@ -64,7 +64,7 @@ Performance targets:
 
 ## 4. GigE Vision device model
 
-- One device on one IP address, answering GVCP on UDP port 3762.
+- One device on one IP address, answering GVCP on UDP port 3956 ([ADR-12FC](../decisions/entries/12FC-gvcp-port-3956.md)).
 - N stream channels, one per camera (N = 1 to 4), each streaming to its own destination port. GevStreamChannelCount reports N.
 - Per-camera GenICam features sit under the SFNC SourceSelector (Source0 to Source3). Source i is fixed to stream channel i.
 - Aravis has selected stream channels through GevStreamChannelSelector since 0.8.0, so the receiver opens one ArvGvStream per channel.

@@ -1,6 +1,6 @@
 # 12FC — GVCP listens on UDP port 3956, not 3762
 
-**Status:** proposed, 2026-12-11 (found during the Phase 1 build).
+**Status:** accepted, 2026-12-11 (user, after the Phase 1 build found the error). Absorbed into [`specs/phase1-bridge.md#4-gige-vision-device-model`](../../specs/phase1-bridge.md#4-gige-vision-device-model), 2026-12-11 (at landing, before the first push; no PR yet).
 
 ## Decision
 
