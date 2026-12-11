@@ -1,0 +1,276 @@
+# USB to GigE Vision camera bridge: Phase 1 spec
+
+2026-12-10, Dom Scott
+
+This spec is a normative document of this repository ([`AGENTS.md`](../AGENTS.md#4-project-rules)). A change to it needs a decision entry. The entries that record the Phase 1 decisions, with their reasons and the alternatives rejected, are in the [decision log](../decisions/README.md).
+
+Status: agreed with Dom over two rounds of questions on Dec 10, 2026. This is the Phase 1 spec for the bridge itself, plus the receiver requirements SkellyCam needs to plan its side. Items marked "verify" come from public sources (Aravis and Wireshark source code, kernel docs) rather than the paywalled GigE Vision spec, and should be checked during implementation.
+
+## 1. Goal and scope
+
+A Linux application that takes 1 to 4 USB UVC cameras delivering MJPEG and presents them on one Ethernet interface as a single GigE Vision device. MJPEG frames pass through untouched. The aims are the highest frame rate the cameras allow, packet pacing that never swamps the network or the receiver, and the most accurate relative timestamps for when light hits the sensor, expressed against the receiving PC's clock.
+
+In scope for Phase 1:
+
+- USB UVC cameras, MJPEG only.
+- One GigE Vision device, one stream channel per camera.
+- Start-of-exposure timestamps recovered from each camera's own clock, synced to the host by timestamp latch ping-pong.
+- Matching receiver support in SkellyCam (planned by SkellyCam from section 10).
+
+Out of scope for Phase 1:
+
+- GigE Vision certification or formal compliance testing.
+- IEEE 1588 / PTP features (PtpEnable and friends).
+- Multicast streaming.
+- IP configuration over GVCP (persistent IP, DHCP, LLA control). The OS sets the IP; the bootstrap registers report it.
+- Any decoding, transcoding or re-encoding of frames.
+- CSI cameras and H.264 (Phase 3).
+- Hardware triggers, strobe and action commands (Phase 2).
+
+## 2. Cameras and hardware targets
+
+Cameras:
+
+- ELP AR0234 and DECXIN AR0234 boards: USB 3.0, advertised 1080p120 MJPEG.
+- DECXIN OV9281 boards: USB 2.0. A USB 2.0 isochronous camera tops out near 24.6 MB/s, about 200 KB per frame at 120 fps, and two of them on one USB 2.0 bus will not both get full-rate bandwidth.
+
+Targets, in order:
+
+1. A Linux laptop (x86). This is the first development and test platform.
+2. LuckFox Aura (Rockchip RV1126B). Facts that matter:
+   - Gigabit Ethernet on the SoC's own GMAC, which supports IEEE 1588 packet timestamping and TCP/UDP segmentation offload.
+   - One USB 3.0 port (Type-C, OTG). Four USB 2.0 Type-A ports sit behind one hub on a single USB 2.0 host, so only about one OV9281 can run at full rate there.
+   - Running more than one AR0234 at full rate needs a powered USB 3.0 hub on the Type-C port, used in host mode.
+3. The Rockchip RK3588 successor expected in Q1 2027.
+
+Phase 1 contains nothing Rockchip-specific. The same code runs on the laptop and the Aura.
+
+Performance targets:
+
+| Level | Target |
+| --- | --- |
+| Must have | 2× 720p120 on separate USB root ports, with zero frames dropped by the bridge over a 10-minute run |
+| Must have where the camera can deliver it | 1× 1080p120 (AR0234 on USB 3.0) |
+| Best effort, higher is better | 3 to 4 cameras, and 2× 1080p120 within the link budget |
+| Measured, not pass/fail | Bridge latency, from frame arrival to last packet sent |
+
+## 3. Architecture
+
+- Language: Rust.
+- Base: a fork of the viva-genicam project's simulated GigE device code (MIT). It already handles discovery, register and memory access, packet resend, events, chunk data, action commands and GevSCPD pacing, with a selectable payload type. It is a young, single-maintainer project, so we fork it and own our copy.
+- Capture: V4L2 via a Rust V4L2 crate, MJPEG buffers via mmap, plus the UVC metadata node for each camera (section 6).
+- Licence: MIT. The repo is new, under Dom's GitHub account, and may move to the FreeMoCap organisation later.
+- One process with a capture task per camera, a timing task per camera, a GVCP control server, and one GVSP sender per stream channel.
+
+## 4. GigE Vision device model
+
+- One device on one IP address, answering GVCP on UDP port 3762.
+- N stream channels, one per camera (N = 1 to 4), each streaming to its own destination port. GevStreamChannelCount reports N.
+- Per-camera GenICam features sit under the SFNC SourceSelector (Source0 to Source3). Source i is fixed to stream channel i.
+- Aravis has selected stream channels through GevStreamChannelSelector since 0.8.0, so the receiver opens one ArvGvStream per channel.
+- The GenICam XML is generated at bridge start-up from the configured and detected cameras, and served from device memory via the bootstrap XML URL (local:...).
+
+## 5. Protocol features
+
+### GVCP (control channel)
+
+Must have:
+
+- DISCOVERY (0x0002) and its broadcast reply.
+- READREG (0x0080) and WRITEREG (0x0082).
+- READMEM (0x0084), used for the XML, and WRITEMEM (0x0086).
+- Control channel privilege (CCP register 0x0A00), with exclusive control and heartbeat timeout (0x0938). Control is released when heartbeats stop.
+- PACKETRESEND (0x0040), including the extended-ID form. The bridge keeps each stream's recent frames for resend until a frame is a set number of frames old.
+- Extended IDs: 64-bit block IDs and 32-bit packet IDs (GEV 2.0).
+- The GevSCPS fire-test-packet and do-not-fragment bits on each stream channel, so the receiver's automatic packet size test works.
+- Correct capability bits in register 0x0934 for everything above.
+
+Nice to have:
+
+- FORCEIP (0x0004).
+- Event channel (EVENT / EVENTDATA), used for lost-camera and frame-drop events.
+
+Later (Phase 2), with room kept now:
+
+- ACTION (0x0100) and scheduled actions. Keep the action device key (0x090C) and the group key and mask registers (0x9800 + 0x10·i) free in the register map.
+
+Not needed: command concatenation, PENDING\_ACK, multiple message channels, multicast.
+
+### GVSP (stream channels)
+
+- Payload type JPEG (0x0006), extended chunk mode on, so payload type 0x4006 (verify).
+- The leader carries a 64-bit timestamp (start of exposure, section 6), payload data size, timestamp tick frequency and data format.
+- Data packets carry the JPEG bytes, then the chunk data. The trailer is generic.
+- The block ID is the camera's capture sequence number, so any drop shows up as a gap at the receiver.
+- Packet size: default 1500-byte MTU, configurable up to 9000 (GevSCPSPacketSize). The receiver settles the working size with the test packet.
+- UDP segmentation offload (UDP\_SEGMENT) is used where the NIC supports it, to cut sender CPU at high packet rates.
+
+Register addresses are from the Wireshark GVCP dissector and Aravis. Verify them against the GigE Vision spec.
+
+## 6. Timing
+
+### What the timestamp means
+
+- The GVSP leader timestamp and ChunkTimestamp mark the start of exposure of that frame.
+- ChunkExposureTime carries the exposure. The receiver computes mid-exposure as start + exposure / 2.
+- The device clock is the bridge's CLOCK\_MONOTONIC, in nanoseconds. GevTimestampTickFrequency is 1,000,000,000.
+
+### Recovering start of exposure from UVC
+
+The kernel's default V4L2 timestamp is host time when the first USB packet of a frame arrives. That is after exposure, readout, JPEG encoding and USB transfer, even though uvcvideo flags it as start of exposure. Instead:
+
+1. Open each camera's UVC metadata node (V4L2\_META\_FMT\_UVC). Each block gives host monotonic time, the host USB frame number, and the raw payload header: PTS (device clock at start of raw frame capture) and SCR (device clock plus device USB frame number).
+2. Fit device clock to host monotonic time over a rolling window, using SCR to USB frame number to host time pairs. This is the method uvcvideo uses with its hw\_timestamps option, done in userspace so we can handle per-device quirks. The device clock rate comes from the camera's dwClockFrequency.
+3. Convert each frame's PTS to host monotonic time. That gives the start-of-exposure estimate.
+4. Fallback: if PTS or SCR are missing, zero, or fail sanity checks (non-monotonic, implausible rate), use first-packet host time minus a per-model latency.
+5. Apply a fixed per-camera-model offset measured once with the LED test tool. This corrects for cameras whose PTS marks something other than true start of exposure.
+6. Mark every frame with how its timestamp was made (section 7).
+
+Exposure control:
+
+- Manual exposure is the default (ExposureAuto Off), so exposure time is known per frame.
+- ExposureTime in microseconds maps to V4L2 exposure\_time\_absolute, which has 100 µs steps.
+- Auto exposure stays available, but its frames report the last commanded value and flag it.
+
+### LED test tool (in Phase 1)
+
+A small tool that flashes an LED at known times while cameras film it, then compares each frame's recovered start of exposure with the true flash time. It reports the per-model offset and the jitter. On the laptop the LED is driven by a USB microcontroller that reports its flash times; on the Aura it can be a GPIO. Exact hardware is decided at implementation.
+
+### Syncing the host to the bridge clock
+
+The receiver (SkellyCam) uses the standard GigE Vision timestamp latch. No PTP master or extra daemons are needed.
+
+1. The host records local time t0 and writes the latch bit (timestamp control 0x0944, latch bit 0x2; feature TimestampLatch / GevTimestampControlLatch). The ack arrives at t1.
+2. The host reads the latched value (0x0948 / 0x094C; TimestampLatchValue / GevTimestampValue).
+3. It pairs the device value with the midpoint of t0 and t1, keeps the lowest round-trip samples in each window, and fits offset and drift by linear regression. It repeats every few seconds.
+4. To cut bridge-side jitter, the bridge latches using the kernel receive timestamp of the WRITEREG packet (SO\_TIMESTAMPNS), not the time userspace handles it.
+
+Expected accuracy is tens of microseconds with software timestamps (estimate), well inside the UVC timing error.
+
+IEEE 1588 is out of Phase 1. The Aura's GMAC supports hardware timestamping, so PTP stays a later option.
+
+## 7. GenICam features (XML)
+
+Must have:
+
+- Device control: DeviceVendorName, DeviceModelName, DeviceVersion, DeviceSerialNumber, DeviceUserID, DeviceFirmwareVersion.
+- Source selection: SourceSelector (Source0 to Source3), SourceCount.
+- Per source:
+  - Width, Height and AcquisitionFrameRate. These are writable but accept only combinations the camera advertises; others are rejected.
+  - ImageCompressionMode, fixed at JPEG.
+  - PixelFormat, read-only, the decoded colour format (for example YCbCr422\_8, or Mono8 where the camera sends greyscale JPEG; verify per camera).
+  - PayloadSize, set to a worst-case JPEG buffer size.
+  - ExposureAuto (Off by default), ExposureTime, Gain.
+  - AcquisitionMode (Continuous only), AcquisitionStart, AcquisitionStop.
+- Transport: GevStreamChannelSelector, GevSCPSPacketSize (with the fire-test-packet and do-not-fragment bits), GevSCPD, GevSCPHostPort, GevSCDA, GevHeartbeatTimeout.
+- Time: GevTimestampTickFrequency, TimestampLatch, TimestampLatchValue, TimestampReset. Also publish the older Gev names where they differ, for wider receiver compatibility.
+- Throughput: DeviceLinkThroughputLimit and DeviceLinkThroughputLimitMode.
+- Chunks:
+  - ChunkModeActive, ChunkSelector, ChunkEnable, ChunkTimestamp, ChunkExposureTime, ChunkGain.
+  - A custom ChunkBridgeTimestampSource: 0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure (last commanded value).
+- Bridge statistics (custom, read-only, per source): measured bitrate, frames captured, frames sent, frames dropped at the bridge, and timestamp fallbacks.
+
+Nice to have:
+
+- Other UVC controls (brightness, contrast, gamma, white balance) mapped to their SFNC names.
+- JPEG quality (ImageCompressionQuality), where the camera exposes it through a UVC control or extension unit.
+- A debug chunk carrying the raw UVC PTS and SCR. Off by default.
+
+## 8. Network and pacing
+
+- Each stream channel paces its packets so one frame spreads across about 70% of the frame interval, not one burst.
+  - Primary mechanism: SO\_MAX\_PACING\_RATE on each stream's socket, enforced by the fq qdisc on the egress interface.
+  - The bridge checks for fq at start-up and warns if it is missing. Setting fq needs root, which belongs in the deployment notes.
+  - Pacing rate = a high percentile of recent frame sizes ÷ (0.7 × frame interval), capped by the stream's share of the throughput limit.
+- GevSCPD is honoured as an extra inter-packet gap on top of the pacing rate.
+- DeviceLinkThroughputLimit defaults to 900 Mbit/s and is split across active streams. Each stream's measured bitrate is readable, so headroom is visible.
+- Jumbo frames: default packets are 1500 bytes; up to 9000 are allowed once the receiver's test packet passes. The gain is mostly CPU: at 400 Mbit/s, 1500-byte packets are about 34,000 per second against about 5,600 at 9000. Every hop must support the size, and a mismatch silently drops large packets, which is why the test packet is a must-have.
+- ETF / SO\_TXTIME hardware offload is not available on Rockchip's stmmac glue, so it is not used.
+
+## 9. Frame handling, config and hot-plug
+
+Drops:
+
+- The bridge never sends a partial frame.
+- Each stream has a 2-frame send queue. When full, the oldest frame is dropped and counted.
+- Block IDs follow capture order, so every drop is a visible gap.
+
+Camera mapping and config:
+
+- Cameras map to stream channels by USB port path, with serial number used only where it is unique (cheap cameras often share serials).
+- A small config file holds:
+  - the camera-to-channel mapping;
+  - the network interface;
+  - default video mode, exposure and gain per channel;
+  - the device name strings.
+- Everything else is set live over GenICam.
+
+Hot-plug:
+
+- If a camera disappears mid-stream, its channel stops and, with the event channel, sends a lost-camera event. Other channels keep running.
+- When a camera reappears on the same port, it reopens on the same channel with its last settings.
+- A different camera model on that port is reported as an error until restart, because the XML's mode list is built at start-up.
+
+## 10. Receiver requirements for SkellyCam
+
+SkellyCam plans this work. These are the requirements its side must meet to use the bridge:
+
+1. Discover the bridge, take control, and keep the heartbeat.
+2. Read the XML, enumerate sources, and configure each one: mode, exposure, gain, chunks on.
+3. Run the automatic packet size test per stream, then open one stream per source.
+4. Accept GVSP JPEG payloads with extended chunks, including resend requests and extended IDs.
+   - Stock Aravis rejects JPEG today (ARV\_BUFFER\_STATUS\_PAYLOAD\_NOT\_SUPPORTED) and discards the device timestamp for unsupported leaders.
+   - Agreed route: patch Aravis's GVSP receiver to accept JPEG (and later H.264), keeping the leader timestamp and exposing the JPEG bytes and chunks, then offer the patch upstream (LGPL).
+   - SkellyCam uses the patched Aravis through PyGObject. Writing SkellyCam's own GVSP receiver is the fallback if the patch stalls.
+5. Parse ChunkTimestamp, ChunkExposureTime, ChunkGain and ChunkBridgeTimestampSource for every frame.
+6. Run the timestamp latch sync in section 6, and convert each frame's mid-exposure time into the host clock.
+7. Detect block ID gaps and report dropped frames per camera.
+8. Decode JPEG with SkellyCam's existing decode path. The bridge never decodes.
+9. Show per-camera stats: fps, bitrate, drops and the timestamp source mix.
+
+This receiver code should be generic enough to grow into support for other GigE Vision cameras later.
+
+## 11. Development setup and acceptance tests
+
+Setup:
+
+- The bridge runs on Dom's Linux laptop with the cameras attached. SkellyCam runs on a second PC, over a direct cable or a switch.
+- A loopback mode, with bridge and receiver on one machine, covers quick tests.
+
+Acceptance tests:
+
+1. 2× 720p120 for 10 minutes, with zero frames dropped by the bridge and no gaps at the receiver on a clean link.
+2. 1× 1080p120 for 10 minutes on an AR0234 over USB 3.0.
+3. The patched Aravis or receiver shows every stream, and Wireshark's GVSP dissector parses packets with no errors.
+4. LED test: per-model offset measured, and recovered start-of-exposure jitter reported per camera.
+5. Sync: latch ping-pong offset and drift stable over 10 minutes, with residuals reported.
+6. Pacing: no frame's packets go out faster than the configured rate, checked by capture on the receiving PC.
+7. Hot-plug: unplugging one camera leaves the others running, and replugging restores its channel.
+8. The same build runs on the LuckFox Aura with one AR0234 on USB 3.0.
+
+## 12. Measure early (risks)
+
+- Real MJPEG frame sizes per camera and mode. These set the link budget. Two AR0234s at 1080p120 may approach the gigabit limit.
+- Whether each camera sends usable PTS and SCR. Cheap bridge chips vary, and the fallback covers bad ones.
+- Whether exposure\_time\_absolute is applied exactly, and readable under auto exposure.
+- Jumbo frame support on the laptop NIC and the switch.
+- The maturity of viva-genicam's device code under real load.
+- USB topology on the Aura: one USB 3.0 port, and USB 2.0 ports behind one hub.
+
+## 13. Hooks for later phases
+
+- Phase 2 (triggers):
+  - Action commands, scheduled actions and GPIO trigger output. Registers are reserved now.
+  - The Aura's GMAC has IEEE 1588 timestamping, so PTP-scheduled triggers are possible later.
+- Phase 3 (CSI and H.264):
+  - The H.264 payload type (0x0008) needs the same receiver patch, so the Aravis work in section 10 should cover JPEG and H.264 together.
+  - The RV1126B's H.264 encoder is rated 4K30, the same pixel rate as 1080p120, so one 1080p120 stream may work (untested).
+
+## Sources
+
+- Aravis source, main branch, Dec 2026: GVSP receiver, buffer payload types, simulated GigE camera.
+- Wireshark GVSP and GVCP dissector source: payload types, opcodes, register offsets.
+- Linux uvcvideo driver source and the V4L2 UVC metadata format docs.
+- viva-genicam repository: Rust simulated GigE device.
+- Rockchip RV1126B datasheet v1.1, and CNX Software's Luckfox Aura article (Dec 2025).
+- The tc-fq and tc-etf man pages, and the chrony FAQ on hardware timestamping.
