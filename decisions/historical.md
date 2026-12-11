@@ -11,3 +11,4 @@ the reason for a decision. The [index](README.md) has the Active and Proposed en
 
 | # | Decision | Status |
 |---|----------|--------|
+| [42AY](entries/42AY-jpeg-payload-passthrough-and-aravis-patch.md) | GVSP JPEG payload, passed through with no decode; the receiver patches Aravis for JPEG | absorbed into [`specs/phase1-bridge.md#1-goal-and-scope`](../specs/phase1-bridge.md#1-goal-and-scope), [`specs/phase1-bridge.md#gvsp-stream-channels`](../specs/phase1-bridge.md#gvsp-stream-channels), [`specs/phase1-bridge.md#10-receiver-requirements-for-skellycam`](../specs/phase1-bridge.md#10-receiver-requirements-for-skellycam) |
