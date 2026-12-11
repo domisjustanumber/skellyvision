@@ -9,12 +9,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::camera::replay::ReplayCamera;
 use crate::camera::{
-    Camera, CameraInfo, Controls, Opener, RunnerParts, SourceCmd, SourceRunner, StartParams,
-    spawn_runner,
+    CameraInfo, Controls, Opener, RunnerParts, SourceCmd, SourceRunner, StartParams, spawn_runner,
 };
-use crate::config::{CameraConfig, CameraSource, Config};
+use crate::config::{CameraConfig, Config};
 use crate::frame::{FrameQueue, SourceStats, mode_is_valid, nearest_rate};
 use crate::gev::gvcp::{GvcpServer, StreamControl};
 use crate::gev::pacing::interface_has_fq;
@@ -23,24 +21,7 @@ use crate::gev::sender::Channel;
 use crate::gev::xml::{self, XML_FILE_NAME, pfnc};
 use crate::net;
 
-/// Opens the camera of one config entry.
-pub fn open_camera(cfg: &CameraConfig) -> Result<Box<dyn Camera>> {
-    match cfg.source()? {
-        CameraSource::Replay(dir) => Ok(Box::new(ReplayCamera::open(
-            &dir,
-            cfg.replay_rates.as_deref().unwrap_or(&[]),
-        )?)),
-        #[cfg(all(target_os = "linux", feature = "v4l2"))]
-        CameraSource::UsbPort(_) | CameraSource::Device(_) => {
-            crate::camera::v4l2::V4l2Camera::open_config(cfg)
-                .map(|c| Box::new(c) as Box<dyn Camera>)
-        }
-        #[cfg(not(all(target_os = "linux", feature = "v4l2")))]
-        CameraSource::UsbPort(_) | CameraSource::Device(_) => {
-            bail!("this build has no V4L2 support (feature v4l2)")
-        }
-    }
-}
+pub use crate::camera::open_camera;
 
 /// The source registers of a camera, with the config defaults. A default that the camera does
 /// not offer falls back to its first mode.
@@ -69,9 +50,10 @@ fn source_regs(cfg: &CameraConfig, info: &CameraInfo) -> Result<SourceRegs> {
             ),
         }
     }
-    let exposure = cfg
-        .exposure_us
-        .clamp(info.exposure_range.0, info.exposure_range.1);
+    let exposure = info.snap_exposure(
+        cfg.exposure_us
+            .clamp(info.exposure_range.0, info.exposure_range.1),
+    );
     let gain = cfg.gain.clamp(info.gain_range.0, info.gain_range.1);
     let mut s = SourceRegs::new(
         info.modes.clone(),
@@ -85,6 +67,7 @@ fn source_regs(cfg: &CameraConfig, info: &CameraInfo) -> Result<SourceRegs> {
         pfnc::from_name(&cfg.pixel_format).unwrap_or(pfnc::YCBCR422_8),
     );
     s.exposure_auto = cfg.exposure_auto;
+    s.exposure_steps = info.exposure_steps_us.clone();
     Ok(s)
 }
 
@@ -228,6 +211,9 @@ impl Bridge {
         let (netinfo, stream_ip, iface) = network(cfg)?;
         let fq = iface.as_deref().and_then(interface_has_fq);
         match (&iface, fq) {
+            _ if !crate::gev::pacing::KERNEL_PACING => {
+                log::info!("this system has no kernel pacing: the bridge paces in userspace")
+            }
             (Some(i), Some(false)) => log::warn!(
                 "interface {i} has no fq qdisc: the bridge paces in userspace. To use fq: sudo tc qdisc replace dev {i} root fq"
             ),

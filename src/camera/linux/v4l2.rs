@@ -24,9 +24,9 @@ use v4l::video::Capture;
 use v4l::video::capture::Parameters;
 
 use super::usb::{self, SYS_USB, SYS_V4L};
-use super::uvc_clock::{ClockConfig, ClockSample, UvcClock};
 use super::uvc_meta;
-use super::{Camera, CameraInfo, Controls, StartParams};
+use crate::camera::uvc_clock::{ClockConfig, ClockSample, UvcClock};
+use crate::camera::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::monotonic_ns;
 use crate::config::{CameraConfig, CameraSource};
 use crate::frame::{Frame, TimestampSource, UvcDebug, VideoMode};
@@ -257,7 +257,9 @@ pub fn find_nodes(src: &CameraSource) -> Result<Nodes> {
             n.insert(0, path.clone());
             pick_nodes(&n, port)
         }
-        CameraSource::Replay(_) => bail!("a replay source is not a V4L2 camera"),
+        CameraSource::Replay(_) | CameraSource::CameraId(_) => {
+            bail!("a replay source or a camera ID is not a V4L2 camera")
+        }
     }
 }
 
@@ -466,12 +468,14 @@ impl V4l2Camera {
                     .as_ref()
                     .map(|d| (d.minimum.max(1) as f64 * 100.0, d.maximum as f64 * 100.0))
                     .unwrap_or((100.0, 1_000_000.0)),
+                exposure_steps_us: Vec::new(),
                 gain_range: gain
                     .as_ref()
                     .map(|d| (d.minimum as f64, d.maximum as f64))
                     .unwrap_or((0.0, 0.0)),
                 usb_port: nodes.port.clone(),
                 device: Some(nodes.capture.clone()),
+                camera_id: None,
             },
             intervals: modes
                 .into_iter()

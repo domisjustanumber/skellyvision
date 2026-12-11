@@ -121,6 +121,9 @@ pub struct ClockConfig {
     pub rate_tolerance: f64,
     /// The percentile of the residuals that sets the envelope intercept.
     pub envelope_percentile: f64,
+    /// Whether the host USB frame numbers are known. Windows gives no host frame number, so
+    /// there only the envelope method can work.
+    pub use_sof: bool,
 }
 
 impl Default for ClockConfig {
@@ -132,6 +135,7 @@ impl Default for ClockConfig {
             min_span_ns: 200_000_000,
             rate_tolerance: 0.02,
             envelope_percentile: 0.05,
+            use_sof: true,
         }
     }
 }
@@ -257,7 +261,9 @@ impl UvcClock {
                 )
             })
             .collect();
-        if let (Some(a), Some(b)) = (robust_fit(&pa, 1.5), robust_fit(&pb, 50_000.0)) {
+        if !self.cfg.use_sof {
+            // No host frame numbers: skip to the envelope.
+        } else if let (Some(a), Some(b)) = (robust_fit(&pa, 1.5), robust_fit(&pb, 50_000.0)) {
             let hz = 1000.0 / a.slope;
             let b_ok = (b.slope / FRAME_NS - 1.0).abs() < 1e-3;
             if a.slope > 0.0 && self.rate_ok(hz) && b_ok {
@@ -474,6 +480,30 @@ mod tests {
         // Late by about the shortest transfer delay (100 us in the simulation).
         let err = got as f64 - last.0 as f64;
         assert!((50_000.0..200_000.0).contains(&err), "error {err} ns");
+    }
+
+    #[test]
+    fn envelope_method_works_with_one_scr_for_each_frame_and_no_host_frame_numbers() {
+        // Windows: one UVC header for each frame, and no host USB frame number.
+        let mut sim = base(5);
+        let mut c = UvcClock::new(ClockConfig {
+            nominal_hz: Some(48e6),
+            use_sof: false,
+            ..Default::default()
+        });
+        let mut last = (0, 0);
+        let mut t = sim.t0 + 1_000;
+        while t < sim.t0 + 3_000_000_000 {
+            let mut s = sim.sample(t);
+            s.host_sof = 0;
+            c.add(s);
+            last = (t, sim.stc(t));
+            t += 8_333_333;
+        }
+        let (got, m) = c.convert(last.1).unwrap();
+        assert_eq!(m, Method::Envelope);
+        let err = got as f64 - last.0 as f64;
+        assert!((0.0..300_000.0).contains(&err), "error {err} ns");
     }
 
     #[test]

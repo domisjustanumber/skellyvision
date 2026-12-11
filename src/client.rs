@@ -34,6 +34,7 @@ fn cstr(b: &[u8]) -> String {
 /// Sends a DISCOVERY to `target` (a broadcast address or one device) and collects the answers.
 pub fn discover(target: SocketAddrV4, wait: Duration) -> Result<Vec<Discovered>> {
     let s = UdpSocket::bind("0.0.0.0:0")?;
+    crate::net::ignore_udp_connreset(&s);
     s.set_broadcast(true)?;
     let mut cmd = vec![GVCP_KEY, FLAG_ACK_REQUIRED | FLAG_DISCOVERY_BROADCAST_ACK];
     cmd.extend_from_slice(&cmd::DISCOVERY.to_be_bytes());
@@ -85,6 +86,7 @@ pub struct Controller {
 impl Controller {
     pub fn connect(device: SocketAddrV4) -> Result<Self> {
         let sock = UdpSocket::bind("0.0.0.0:0")?;
+        crate::net::ignore_udp_connreset(&sock);
         sock.connect(device)?;
         Ok(Self {
             sock,
@@ -411,6 +413,7 @@ impl StreamReceiver {
         let _ = s.set_recv_buffer_size(8 * 1024 * 1024);
         s.bind(&SocketAddr::V4(SocketAddrV4::new(ip, 0)).into())?;
         let sock: UdpSocket = s.into();
+        crate::net::ignore_udp_connreset(&sock);
         sock.set_read_timeout(Some(Duration::from_millis(10)))?;
         Ok(Self {
             sock,

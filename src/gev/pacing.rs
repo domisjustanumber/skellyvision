@@ -4,12 +4,12 @@
 //! percentile of recent frame sizes on the wire divided by 0.7 x the frame interval, capped by
 //! the share of the throughput limit of the stream. The kernel enforces the rate with
 //! `SO_MAX_PACING_RATE` when the egress interface uses the fq qdisc. Otherwise the bridge paces
-//! in userspace with a token bucket. GevSCPD adds a gap after each packet.
+//! in userspace with a token bucket. Windows has no kernel pacing, so there the bridge always
+//! paces in userspace. GevSCPD adds a gap after each packet.
 
 use std::collections::VecDeque;
 use std::io;
 use std::net::UdpSocket;
-use std::os::fd::AsRawFd;
 
 use crate::clock::{monotonic_ns, sleep_until_ns};
 
@@ -83,7 +83,9 @@ pub fn target_rate(frame_bytes: usize, fps: f64, share: Option<u64>) -> u64 {
 }
 
 /// Sets `SO_MAX_PACING_RATE` on a socket, in bytes per second.
+#[cfg(target_os = "linux")]
 pub fn set_kernel_rate(socket: &UdpSocket, bytes_per_s: u64) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
     let v: u32 = bytes_per_s.min(u32::MAX as u64 - 1) as u32;
     // SAFETY: setsockopt with a valid fd and a u32 option.
     let r = unsafe {
@@ -102,8 +104,28 @@ pub fn set_kernel_rate(socket: &UdpSocket, bytes_per_s: u64) -> io::Result<()> {
     }
 }
 
+/// Other systems have no `SO_MAX_PACING_RATE`.
+#[cfg(not(target_os = "linux"))]
+pub fn set_kernel_rate(_socket: &UdpSocket, _bytes_per_s: u64) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "kernel pacing needs Linux and the fq qdisc",
+    ))
+}
+
+/// Whether kernel pacing can work on this system: Linux only.
+pub const KERNEL_PACING: bool = cfg!(target_os = "linux");
+
+/// Whether the root qdisc of `interface` is fq, from `tc qdisc show`. `None` when it cannot be
+/// read (no `tc`, or no interface). Always `Some(false)` on systems other than Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn interface_has_fq(_interface: &str) -> Option<bool> {
+    Some(false)
+}
+
 /// Whether the root qdisc of `interface` is fq, from `tc qdisc show`. `None` when it cannot be
 /// read (no `tc`, or no interface).
+#[cfg(target_os = "linux")]
 pub fn interface_has_fq(interface: &str) -> Option<bool> {
     let out = std::process::Command::new("tc")
         .args(["qdisc", "show", "dev", interface])

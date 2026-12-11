@@ -77,6 +77,9 @@ pub enum CameraSource {
     UsbPort(String),
     /// A video device node, for example "/dev/video0". Use it when the port path is not known.
     Device(PathBuf),
+    /// A Windows camera ID: 4 hex digits from the Media Foundation symbolic link of the camera,
+    /// as `gige-bridge cameras` prints it (spec section 9).
+    CameraId(String),
     /// A folder of JPEG files that stand in for a camera.
     Replay(PathBuf),
 }
@@ -88,6 +91,8 @@ pub struct CameraConfig {
     pub channel: usize,
     pub usb_port: Option<String>,
     pub device: Option<PathBuf>,
+    /// Windows: the camera ID that `gige-bridge cameras` prints.
+    pub camera_id: Option<String>,
     pub replay: Option<PathBuf>,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -116,10 +121,11 @@ impl CameraConfig {
     pub fn source(&self) -> Result<CameraSource> {
         let n = self.usb_port.is_some() as u8
             + self.device.is_some() as u8
+            + self.camera_id.is_some() as u8
             + self.replay.is_some() as u8;
         if n != 1 {
             bail!(
-                "camera on channel {}: set exactly one of usb_port, device and replay",
+                "camera on channel {}: set exactly one of usb_port, device, camera_id and replay",
                 self.channel
             );
         }
@@ -127,6 +133,8 @@ impl CameraConfig {
             CameraSource::UsbPort(p.clone())
         } else if let Some(d) = &self.device {
             CameraSource::Device(d.clone())
+        } else if let Some(id) = &self.camera_id {
+            CameraSource::CameraId(id.trim().to_ascii_lowercase())
         } else {
             CameraSource::Replay(self.replay.clone().unwrap())
         })
