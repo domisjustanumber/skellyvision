@@ -15,7 +15,7 @@ use crate::camera::{
     spawn_runner,
 };
 use crate::config::{CameraConfig, CameraSource, Config};
-use crate::frame::{FrameQueue, SourceStats, mode_is_valid};
+use crate::frame::{FrameQueue, SourceStats, mode_is_valid, nearest_rate};
 use crate::gev::gvcp::{GvcpServer, StreamControl};
 use crate::gev::pacing::interface_has_fq;
 use crate::gev::regs::{DeviceState, Effect, Identity, NetworkInfo, SourceRegs};
@@ -50,15 +50,23 @@ fn source_regs(cfg: &CameraConfig, info: &CameraInfo) -> Result<SourceRegs> {
     }
     let first = &info.modes[0];
     let (mut w, mut h, mut fps) = (first.width, first.height, first.fps[0]);
-    if let (Some(cw), Some(ch)) = (cfg.width, cfg.height) {
+    if cfg.width.is_some() || cfg.height.is_some() || cfg.fps.is_some() {
+        let (cw, ch) = (cfg.width.unwrap_or(w), cfg.height.unwrap_or(h));
         let f = cfg.fps.unwrap_or(fps);
-        if mode_is_valid(&info.modes, cw, ch, f) {
-            (w, h, fps) = (cw, ch, f);
-        } else {
-            log::warn!(
-                "channel {}: the camera does not offer {cw}x{ch} at {f} fps; using {w}x{h} at {fps}",
+        match nearest_rate(&info.modes, cw, ch, f) {
+            Some(r) => {
+                if cfg.fps.is_some() && !mode_is_valid(&info.modes, cw, ch, f) {
+                    log::warn!(
+                        "channel {}: the camera does not offer {cw}x{ch} at {f} fps; using {r} fps",
+                        cfg.channel
+                    );
+                }
+                (w, h, fps) = (cw, ch, r);
+            }
+            None => log::warn!(
+                "channel {}: the camera does not offer {cw}x{ch}; using {w}x{h} at {fps}",
                 cfg.channel
-            );
+            ),
         }
     }
     let exposure = cfg

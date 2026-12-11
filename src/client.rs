@@ -238,7 +238,8 @@ impl LatchSample {
 }
 
 /// Fits host = a + b * device on the samples with the lowest round trip (spec section 6).
-/// Returns (a, b, rms residual in ns of the kept samples).
+/// Returns (a, b, rms residual in ns of the kept samples). The slope stays 1 until the samples
+/// cover 1 s of device time.
 pub fn fit_latch(samples: &[LatchSample], keep_fraction: f64) -> Option<(f64, f64, f64)> {
     if samples.len() < 2 {
         return None;
@@ -260,7 +261,10 @@ pub fn fit_latch(samples: &[LatchSample], keep_fraction: f64) -> Option<(f64, f6
         sxy += x * y;
     }
     let den = n * sxx - sx * sx;
-    let b = if den.abs() < 1e-9 {
+    let span = v.iter().map(|s| s.device).max().unwrap_or(0)
+        - v.iter().map(|s| s.device).min().unwrap_or(0);
+    // Over a short span the slope is noise: hold it at 1 until the samples cover 1 s.
+    let b = if den.abs() < 1e-9 || span < 1_000_000_000 {
         1.0
     } else {
         (n * sxy - sx * sy) / den

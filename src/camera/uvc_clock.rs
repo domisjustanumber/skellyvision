@@ -1,0 +1,518 @@
+//! Start-of-exposure recovery from the UVC clock (spec section 6).
+//!
+//! Each SCR gives the device clock (STC) and the device USB frame number (SOF) at one instant.
+//! Each metadata block gives the host monotonic time and the host USB frame number at one
+//! instant. Both frame numbers count the same bus frames (1 ms), so:
+//!
+//! 1. Fit A maps the device clock to the bus frame count, from (STC, device SOF) pairs.
+//! 2. Fit B maps the bus frame count to host monotonic time, from (host SOF, host ns) pairs.
+//! 3. A frame's PTS (device clock at start of capture) goes through fit A, then fit B.
+//!
+//! This is the method of uvcvideo's `hw_timestamps` option, done in userspace. The frame
+//! numbers are integers, so each fit has a bias of half a frame; the two biases cancel because
+//! both sides read the counter the same way.
+//!
+//! If the SOF fits fail their checks (some cameras, and some USB 3 hosts, count frames in other
+//! units), a second method maps the device clock straight to host time: a least-squares slope,
+//! and an intercept at a low percentile of the residuals (the transfers with the least delay).
+//! It reads late by the shortest transfer delay; the per-model offset from the LED test takes
+//! that out. If both fail, the caller uses the fallback timestamp.
+
+use std::collections::VecDeque;
+
+/// One SCR with the host facts of the block that carried it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockSample {
+    pub host_ns: u64,
+    pub host_sof: u16,
+    pub stc: u32,
+    pub dev_sof: u16,
+}
+
+/// How a timestamp was recovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Sof,
+    Envelope,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Unwrapped {
+    host_ns: u64,
+    host_f: i64,
+    dev_f: i64,
+    stc: i64,
+}
+
+/// A line y = y0 + slope * (x - x0).
+#[derive(Debug, Clone, Copy)]
+struct Line {
+    x0: f64,
+    y0: f64,
+    slope: f64,
+}
+
+impl Line {
+    fn at(&self, x: f64) -> f64 {
+        self.y0 + self.slope * (x - self.x0)
+    }
+}
+
+fn least_squares(pts: &[(f64, f64)]) -> Option<Line> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let n = pts.len() as f64;
+    let mx = pts.iter().map(|p| p.0).sum::<f64>() / n;
+    let my = pts.iter().map(|p| p.1).sum::<f64>() / n;
+    let (mut sxx, mut sxy) = (0.0, 0.0);
+    for (x, y) in pts {
+        sxx += (x - mx) * (x - mx);
+        sxy += (x - mx) * (y - my);
+    }
+    if sxx <= 0.0 {
+        return None;
+    }
+    Some(Line {
+        x0: mx,
+        y0: my,
+        slope: sxy / sxx,
+    })
+}
+
+/// Least squares, then again without the points far from the first line.
+fn robust_fit(pts: &[(f64, f64)], min_tol: f64) -> Option<Line> {
+    let l = least_squares(pts)?;
+    let mut r: Vec<f64> = pts.iter().map(|(x, y)| (y - l.at(*x)).abs()).collect();
+    r.sort_by(f64::total_cmp);
+    let mad = r[r.len() / 2];
+    let tol = (4.0 * mad).max(min_tol);
+    let kept: Vec<(f64, f64)> = pts
+        .iter()
+        .copied()
+        .filter(|(x, y)| (y - l.at(*x)).abs() <= tol)
+        .collect();
+    if kept.len() * 2 < pts.len() {
+        return Some(l);
+    }
+    least_squares(&kept)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Model {
+    method: Method,
+    /// Device clock to bus frames (Sof), or to host ns (Envelope).
+    a: Line,
+    /// Bus frames to host ns (Sof only).
+    b: Line,
+}
+
+/// Settings of the clock recovery.
+#[derive(Debug, Clone, Copy)]
+pub struct ClockConfig {
+    /// `dwClockFrequency` from the camera's descriptors, if known.
+    pub nominal_hz: Option<f64>,
+    /// How much host time the fits use.
+    pub window_ns: u64,
+    /// The least samples and host time span for a fit.
+    pub min_samples: usize,
+    pub min_span_ns: u64,
+    /// The largest error of the fitted clock rate against `nominal_hz`.
+    pub rate_tolerance: f64,
+    /// The percentile of the residuals that sets the envelope intercept.
+    pub envelope_percentile: f64,
+}
+
+impl Default for ClockConfig {
+    fn default() -> Self {
+        Self {
+            nominal_hz: None,
+            window_ns: 1_000_000_000,
+            min_samples: 16,
+            min_span_ns: 200_000_000,
+            rate_tolerance: 0.02,
+            envelope_percentile: 0.05,
+        }
+    }
+}
+
+/// The clock model of one camera.
+pub struct UvcClock {
+    cfg: ClockConfig,
+    samples: VecDeque<Unwrapped>,
+    last_raw: Option<ClockSample>,
+    model: Option<Model>,
+    model_at_ns: u64,
+    resets: u64,
+}
+
+const SOF_WRAP: i64 = 2048;
+const FRAME_NS: f64 = 1_000_000.0;
+
+fn fold_sof(d: i64) -> i64 {
+    let d = d.rem_euclid(SOF_WRAP);
+    if d >= SOF_WRAP / 2 { d - SOF_WRAP } else { d }
+}
+
+impl UvcClock {
+    pub fn new(cfg: ClockConfig) -> Self {
+        Self {
+            cfg,
+            samples: VecDeque::new(),
+            last_raw: None,
+            model: None,
+            model_at_ns: 0,
+            resets: 0,
+        }
+    }
+
+    /// Forgets every sample: call it when streaming starts.
+    pub fn reset(&mut self) {
+        self.samples.clear();
+        self.last_raw = None;
+        self.model = None;
+    }
+
+    /// How often the device clock jumped and the model started again.
+    pub fn resets(&self) -> u64 {
+        self.resets
+    }
+
+    pub fn add(&mut self, s: ClockSample) {
+        let u = match (self.last_raw, self.samples.back()) {
+            (Some(prev), Some(last)) => {
+                if s.host_ns <= prev.host_ns && s.stc == prev.stc {
+                    return;
+                }
+                let dns = s.host_ns.saturating_sub(prev.host_ns) as f64;
+                let raw = (s.host_sof as i64 - prev.host_sof as i64).rem_euclid(SOF_WRAP);
+                let k = ((dns / FRAME_NS - raw as f64) / SOF_WRAP as f64).round() as i64;
+                let host_f = last.host_f + raw + k * SOF_WRAP;
+                let dstc = s.stc.wrapping_sub(prev.stc) as i32 as i64;
+                if dstc < 0 || dns > 10e9 {
+                    // The device clock went back, or a long gap: start again.
+                    self.resets += 1;
+                    self.reset();
+                    return self.add(s);
+                }
+                Unwrapped {
+                    host_ns: s.host_ns,
+                    host_f,
+                    dev_f: host_f + fold_sof(s.dev_sof as i64 - s.host_sof as i64),
+                    stc: last.stc + dstc,
+                }
+            }
+            _ => {
+                let host_f = s.host_sof as i64;
+                Unwrapped {
+                    host_ns: s.host_ns,
+                    host_f,
+                    dev_f: host_f + fold_sof(s.dev_sof as i64 - s.host_sof as i64),
+                    stc: s.stc as i64,
+                }
+            }
+        };
+        self.last_raw = Some(s);
+        self.samples.push_back(u);
+        while let Some(f) = self.samples.front() {
+            if f.host_ns + self.cfg.window_ns < u.host_ns || self.samples.len() > 4000 {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn rate_ok(&self, hz: f64) -> bool {
+        match self.cfg.nominal_hz {
+            Some(n) if n > 0.0 => (hz / n - 1.0).abs() <= self.cfg.rate_tolerance,
+            _ => (1e5..=2e9).contains(&hz),
+        }
+    }
+
+    fn fit(&self) -> Option<Model> {
+        let n = self.samples.len();
+        if n < self.cfg.min_samples {
+            return None;
+        }
+        let span = self.samples.back()?.host_ns - self.samples.front()?.host_ns;
+        if span < self.cfg.min_span_ns {
+            return None;
+        }
+        let s0 = self.samples[0];
+        // Fit A: device clock to bus frames.
+        let pa: Vec<(f64, f64)> = self
+            .samples
+            .iter()
+            .map(|u| ((u.stc - s0.stc) as f64, (u.dev_f - s0.dev_f) as f64))
+            .collect();
+        // Fit B: bus frames to host ns.
+        let pb: Vec<(f64, f64)> = self
+            .samples
+            .iter()
+            .map(|u| {
+                (
+                    (u.host_f - s0.host_f) as f64,
+                    (u.host_ns - s0.host_ns) as f64,
+                )
+            })
+            .collect();
+        if let (Some(a), Some(b)) = (robust_fit(&pa, 1.5), robust_fit(&pb, 50_000.0)) {
+            let hz = 1000.0 / a.slope;
+            let b_ok = (b.slope / FRAME_NS - 1.0).abs() < 1e-3;
+            if a.slope > 0.0 && self.rate_ok(hz) && b_ok {
+                return Some(Model {
+                    method: Method::Sof,
+                    a: Line {
+                        x0: a.x0 + s0.stc as f64,
+                        y0: a.y0 + s0.dev_f as f64,
+                        slope: a.slope,
+                    },
+                    b: Line {
+                        x0: b.x0 + s0.host_f as f64,
+                        y0: b.y0 + s0.host_ns as f64,
+                        slope: b.slope,
+                    },
+                });
+            }
+        }
+        // The envelope: device clock straight to host ns.
+        let pc: Vec<(f64, f64)> = self
+            .samples
+            .iter()
+            .map(|u| ((u.stc - s0.stc) as f64, (u.host_ns - s0.host_ns) as f64))
+            .collect();
+        let c = least_squares(&pc)?;
+        let hz = 1e9 / c.slope;
+        if c.slope <= 0.0 || !self.rate_ok(hz) {
+            return None;
+        }
+        let mut r: Vec<f64> = pc.iter().map(|(x, y)| y - c.at(*x)).collect();
+        r.sort_by(f64::total_cmp);
+        let low = r[((r.len() - 1) as f64 * self.cfg.envelope_percentile) as usize];
+        Some(Model {
+            method: Method::Envelope,
+            a: Line {
+                x0: c.x0 + s0.stc as f64,
+                y0: c.y0 + low + s0.host_ns as f64,
+                slope: c.slope,
+            },
+            b: Line {
+                x0: 0.0,
+                y0: 0.0,
+                slope: 1.0,
+            },
+        })
+    }
+
+    /// The fitted device clock rate in Hz, if there is a model.
+    pub fn clock_hz(&mut self) -> Option<f64> {
+        let m = self.current_model()?;
+        Some(match m.method {
+            Method::Sof => 1000.0 / m.a.slope,
+            Method::Envelope => 1e9 / m.a.slope,
+        })
+    }
+
+    fn current_model(&mut self) -> Option<Model> {
+        let newest = self.samples.back()?.host_ns;
+        if self.model.is_none() || newest >= self.model_at_ns + 50_000_000 {
+            self.model = self.fit();
+            self.model_at_ns = newest;
+        }
+        self.model
+    }
+
+    /// Converts a PTS to host CLOCK_MONOTONIC ns.
+    pub fn convert(&mut self, pts: u32) -> Option<(u64, Method)> {
+        let m = self.current_model()?;
+        let raw = self.last_raw?;
+        let last = self.samples.back()?;
+        // The PTS is near the newest STC: before it, or a little after.
+        let back = raw.stc.wrapping_sub(pts);
+        let pts_u = if back < 0x8000_0000 {
+            last.stc - back as i64
+        } else {
+            last.stc + pts.wrapping_sub(raw.stc) as i64
+        };
+        let host = match m.method {
+            Method::Sof => m.b.at(m.a.at(pts_u as f64)),
+            Method::Envelope => m.a.at(pts_u as f64),
+        };
+        (host > 0.0).then_some((host.round() as u64, m.method))
+    }
+}
+
+/// A simulated camera and host for the tests: a device clock with its own rate and drift, a USB
+/// bus clock, and transfer delays.
+#[cfg(test)]
+pub(crate) mod sim {
+    use super::*;
+
+    pub struct Sim {
+        pub hz: f64,
+        pub dev_ppm: f64,
+        pub bus_ppm: f64,
+        pub stc0: u32,
+        pub frame0: i64,
+        pub t0: u64,
+        pub seed: u64,
+    }
+
+    impl Sim {
+        pub fn rand(&mut self) -> f64 {
+            // xorshift64*
+            self.seed ^= self.seed >> 12;
+            self.seed ^= self.seed << 25;
+            self.seed ^= self.seed >> 27;
+            (self.seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        pub fn stc(&self, t: u64) -> u32 {
+            let ticks = (t - self.t0) as f64 * 1e-9 * self.hz * (1.0 + self.dev_ppm * 1e-6);
+            self.stc0.wrapping_add((ticks as u64 & 0xFFFF_FFFF) as u32)
+        }
+
+        pub fn frame(&self, t: u64) -> u16 {
+            let f = ((t - self.t0) as f64 / (FRAME_NS * (1.0 + self.bus_ppm * 1e-6))).floor()
+                as i64
+                + self.frame0;
+            (f.rem_euclid(SOF_WRAP)) as u16
+        }
+
+        /// A sample that the device takes at `t_dev` and the host handles after a delay.
+        pub fn sample(&mut self, t_dev: u64) -> ClockSample {
+            let delay = 100_000 + (self.rand() * 500_000.0) as u64;
+            let t_host = t_dev + delay;
+            ClockSample {
+                host_ns: t_host + (self.rand() * 3_000.0) as u64,
+                host_sof: self.frame(t_host),
+                stc: self.stc(t_dev),
+                dev_sof: self.frame(t_dev),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sim::Sim;
+    use super::*;
+
+    fn run(sim: &mut Sim, cfg: ClockConfig, seconds: u64) -> (UvcClock, Vec<(u64, u32)>) {
+        let mut c = UvcClock::new(cfg);
+        let mut truth = Vec::new();
+        let end = sim.t0 + seconds * 1_000_000_000;
+        let mut t = sim.t0 + 1_000;
+        let mut next_frame = sim.t0 + 20_000_000;
+        while t < end {
+            let s = sim.sample(t);
+            c.add(s);
+            if t >= next_frame {
+                truth.push((t - 8_000_000, sim.stc(t - 8_000_000)));
+                next_frame += 8_333_333;
+            }
+            t += 1_000_000 + (sim.rand() * 200_000.0) as u64;
+        }
+        (c, truth)
+    }
+
+    fn base(seed: u64) -> Sim {
+        Sim {
+            hz: 48_000_000.0,
+            dev_ppm: 40.0,
+            bus_ppm: -15.0,
+            stc0: 0xFFF0_0000,
+            frame0: 2040,
+            t0: 5_000_000_000_000,
+            seed,
+        }
+    }
+
+    #[test]
+    fn sof_method_recovers_exposure_time_within_microseconds() {
+        let mut sim = base(7);
+        let (mut c, truth) = run(
+            &mut sim,
+            ClockConfig {
+                nominal_hz: Some(48e6),
+                ..Default::default()
+            },
+            5,
+        );
+        let mut worst = 0.0f64;
+        for (t, pts) in truth.iter().rev().take(20) {
+            let (got, m) = c.convert(*pts).unwrap();
+            assert_eq!(m, Method::Sof);
+            worst = worst.max((got as f64 - *t as f64).abs());
+        }
+        assert!(worst < 30_000.0, "worst error {worst} ns");
+        // The rate is in bus time, which runs 15 ppm fast here; one window gives a few ppm.
+        let hz = c.clock_hz().unwrap();
+        assert!((hz / 48e6 - 1.0 - 25e-6).abs() < 2e-5, "{hz}");
+    }
+
+    #[test]
+    fn envelope_method_takes_over_when_the_sof_does_not_count_bus_frames() {
+        let mut sim = base(11);
+        let mut c = UvcClock::new(ClockConfig {
+            nominal_hz: Some(48e6),
+            ..Default::default()
+        });
+        let mut last = (0, 0);
+        let mut t = sim.t0 + 1_000;
+        while t < sim.t0 + 3_000_000_000 {
+            let mut s = sim.sample(t);
+            // A device that reports its SOF in other units.
+            s.dev_sof = ((s.dev_sof as u32 * 8) & 0x7FF) as u16;
+            c.add(s);
+            last = (t, sim.stc(t));
+            t += 1_000_000;
+        }
+        let (got, m) = c.convert(last.1).unwrap();
+        assert_eq!(m, Method::Envelope);
+        // Late by about the shortest transfer delay (100 us in the simulation).
+        let err = got as f64 - last.0 as f64;
+        assert!((50_000.0..200_000.0).contains(&err), "error {err} ns");
+    }
+
+    #[test]
+    fn a_wrong_clock_rate_gives_no_timestamp() {
+        let mut sim = base(3);
+        let (mut c, truth) = run(
+            &mut sim,
+            ClockConfig {
+                nominal_hz: Some(30e6),
+                ..Default::default()
+            },
+            2,
+        );
+        assert!(c.convert(truth.last().unwrap().1).is_none());
+    }
+
+    #[test]
+    fn too_few_samples_give_no_timestamp() {
+        let mut sim = base(5);
+        let mut c = UvcClock::new(ClockConfig::default());
+        for i in 0..5 {
+            c.add(sim.sample(sim.t0 + i * 1_000_000));
+        }
+        assert!(c.convert(sim.stc(sim.t0)).is_none());
+    }
+
+    #[test]
+    fn a_device_clock_jump_restarts_the_model() {
+        let mut sim = base(9);
+        let mut c = UvcClock::new(ClockConfig::default());
+        let mut t = sim.t0 + 1_000;
+        for _ in 0..400 {
+            c.add(sim.sample(t));
+            t += 1_000_000;
+        }
+        assert!(c.convert(sim.stc(t - 5_000_000)).is_some());
+        sim.stc0 = sim.stc0.wrapping_sub(1_000_000_000);
+        c.add(sim.sample(t));
+        assert_eq!(c.resets(), 1);
+        assert!(c.convert(sim.stc(t)).is_none());
+    }
+}

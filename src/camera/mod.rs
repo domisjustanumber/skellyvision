@@ -2,6 +2,11 @@
 //! reopens its camera and feeds the send queue (spec section 9).
 
 pub mod replay;
+pub mod usb;
+pub mod uvc_clock;
+pub mod uvc_meta;
+#[cfg(all(target_os = "linux", feature = "v4l2"))]
+pub mod v4l2;
 
 use std::path::PathBuf;
 use std::sync::Arc;
