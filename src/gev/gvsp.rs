@@ -40,8 +40,13 @@ pub struct Chunk {
 pub const CHUNK_TAG_LEN: usize = 8;
 
 /// Lays out a chunk payload: the JPEG as the first chunk, then each chunk of `chunks`.
+///
+/// Chunk data lengths must be multiples of 4 (verify against the standard), so up to 3 zero
+/// bytes follow the JPEG end-of-image marker inside the JPEG chunk. JPEG decoders ignore bytes
+/// after the end-of-image marker. Without chunks, the payload is the JPEG with no padding.
 pub fn chunk_payload(jpeg_chunk_id: u32, jpeg: &[u8], chunks: &[Chunk]) -> Vec<u8> {
-    let total = jpeg.len()
+    let padded = jpeg.len().next_multiple_of(4);
+    let total = padded
         + CHUNK_TAG_LEN
         + chunks
             .iter()
@@ -49,8 +54,9 @@ pub fn chunk_payload(jpeg_chunk_id: u32, jpeg: &[u8], chunks: &[Chunk]) -> Vec<u
             .sum::<usize>();
     let mut buf = Vec::with_capacity(total);
     buf.extend_from_slice(jpeg);
+    buf.resize(padded, 0);
     buf.extend_from_slice(&jpeg_chunk_id.to_be_bytes());
-    buf.extend_from_slice(&(jpeg.len() as u32).to_be_bytes());
+    buf.extend_from_slice(&(padded as u32).to_be_bytes());
     for c in chunks {
         buf.extend_from_slice(&c.data);
         buf.extend_from_slice(&c.id.to_be_bytes());
@@ -334,7 +340,9 @@ mod tests {
         let p = chunk_payload(1, &jpeg, &chunks);
         let parsed = parse_chunks(&p).unwrap();
         assert_eq!(parsed.len(), 3);
-        assert_eq!(parsed[0], (1, &jpeg[..]));
+        // The JPEG chunk is padded to a multiple of 4 with zeros after the end-of-image marker.
+        assert_eq!(parsed[0], (1, &[0xFF, 0xD8, 0x01, 0xFF, 0xD9, 0, 0, 0][..]));
+        assert_eq!(p.len() % 4, 0);
         assert_eq!(parsed[1].0, 7);
         assert_eq!(parsed[2], (9, &[9u8, 9, 9, 9][..]));
     }

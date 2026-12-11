@@ -3,5 +3,7 @@
 pub mod consts;
 pub mod gvcp;
 pub mod gvsp;
+pub mod pacing;
 pub mod regs;
+pub mod sender;
 pub mod xml;

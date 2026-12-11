@@ -1,0 +1,580 @@
+//! The GVSP sender of one stream channel (spec sections 5, 8 and 9).
+//!
+//! One thread for each channel takes frames from the 2-frame queue, builds the block (leader,
+//! data packets, trailer), keeps it for resend, and sends it paced. Resend requests come from
+//! the GVCP thread and are served from the kept blocks.
+//!
+//! The block id is the capture sequence number plus a base. The base moves up at each new
+//! acquisition, so block ids keep rising on a channel: Aravis drops a block whose id is lower
+//! than the last one as a late frame.
+
+use std::collections::VecDeque;
+use std::io;
+use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use super::consts::*;
+use super::gvsp::{self, Block, BlockSpec, Chunk};
+use super::pacing::{Pacer, PacingMode, SizeWindow, set_kernel_rate, target_rate};
+use super::regs::{DeviceState, chunk};
+use crate::clock::monotonic_ns;
+use crate::frame::{Frame, FrameQueue, SourceStats};
+
+/// The settings of one channel, copied from the device for each frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    pub dest: Option<SocketAddrV4>,
+    pub packet_size: u32,
+    pub do_not_fragment: bool,
+    pub packet_delay_ticks: u32,
+    pub chunk_mode: bool,
+    pub chunk_enable: [bool; chunk::COUNT],
+    pub pixel_format: u32,
+    pub timestamp_base_ns: u64,
+    pub fps: f64,
+    pub share_bytes_per_s: Option<u64>,
+}
+
+impl Snapshot {
+    pub fn read(state: &DeviceState, index: usize) -> Self {
+        let c = &state.channels[index];
+        let s = &state.sources[index];
+        Self {
+            dest: c.destination(),
+            packet_size: c.packet_size,
+            do_not_fragment: c.do_not_fragment,
+            packet_delay_ticks: c.packet_delay,
+            chunk_mode: state.chunk_mode_active,
+            chunk_enable: state.chunk_enable,
+            pixel_format: s.pixel_format,
+            timestamp_base_ns: state.timestamp_base_ns,
+            fps: s.fps,
+            share_bytes_per_s: state.stream_share_bytes_per_s(),
+        }
+    }
+}
+
+/// Builds the payload of a frame: the JPEG alone, or a chunk payload. Returns the payload, the
+/// payload type and the chunk layout id.
+pub fn build_payload(frame: &Frame, snap: &Snapshot) -> (Vec<u8>, u16, u32) {
+    if !snap.chunk_mode {
+        return (frame.jpeg.clone(), PAYLOAD_TYPE_JPEG, 0);
+    }
+    let ticks = frame.timestamp_ns.saturating_sub(snap.timestamp_base_ns);
+    let mut chunks = Vec::new();
+    let mut layout = 0u32;
+    let en = &snap.chunk_enable;
+    if en[chunk::SEL_TIMESTAMP] {
+        layout |= 1 << chunk::SEL_TIMESTAMP;
+        chunks.push(Chunk {
+            id: chunk::ID_TIMESTAMP,
+            data: ticks.to_be_bytes().to_vec(),
+        });
+    }
+    if en[chunk::SEL_EXPOSURE_TIME] {
+        layout |= 1 << chunk::SEL_EXPOSURE_TIME;
+        chunks.push(Chunk {
+            id: chunk::ID_EXPOSURE_TIME,
+            data: frame.exposure_us.to_bits().to_be_bytes().to_vec(),
+        });
+    }
+    if en[chunk::SEL_GAIN] {
+        layout |= 1 << chunk::SEL_GAIN;
+        chunks.push(Chunk {
+            id: chunk::ID_GAIN,
+            data: frame.gain.to_bits().to_be_bytes().to_vec(),
+        });
+    }
+    if en[chunk::SEL_TIMESTAMP_SOURCE] {
+        layout |= 1 << chunk::SEL_TIMESTAMP_SOURCE;
+        chunks.push(Chunk {
+            id: chunk::ID_TIMESTAMP_SOURCE,
+            data: (frame.timestamp_source as u32).to_be_bytes().to_vec(),
+        });
+    }
+    if en[chunk::SEL_UVC_DEBUG] {
+        layout |= 1 << chunk::SEL_UVC_DEBUG;
+        let d = frame.uvc_debug.unwrap_or_default();
+        let mut data = Vec::with_capacity(12);
+        data.extend_from_slice(&d.pts.to_be_bytes());
+        data.extend_from_slice(&d.scr_stc.to_be_bytes());
+        data.extend_from_slice(&(d.scr_sof as u32).to_be_bytes());
+        chunks.push(Chunk {
+            id: chunk::ID_UVC_DEBUG,
+            data,
+        });
+    }
+    (
+        gvsp::chunk_payload(chunk::ID_JPEG, &frame.jpeg, &chunks),
+        PAYLOAD_TYPE_JPEG | PAYLOAD_TYPE_EXTENDED_CHUNK,
+        // Layout id 0 means "no chunks", so add 1.
+        layout + 1,
+    )
+}
+
+/// A sent block, kept for resend.
+struct Kept {
+    block: Block,
+    dest: SocketAddrV4,
+}
+
+/// What one channel shares between its sender thread, the GVCP thread and the app.
+pub struct Channel {
+    pub index: usize,
+    pub socket: UdpSocket,
+    pub queue: Arc<FrameQueue>,
+    pub stats: Arc<SourceStats>,
+    pub acquiring: AtomicBool,
+    stop: AtomicBool,
+    kept: Mutex<VecDeque<Kept>>,
+    keep_frames: usize,
+    pub kernel_pacing: bool,
+    pub pacing_enabled: bool,
+    last_dest: Mutex<Option<SocketAddrV4>>,
+}
+
+impl Channel {
+    /// Opens the stream socket on `bind` (port 0: the system chooses).
+    pub fn open(
+        index: usize,
+        bind: SocketAddrV4,
+        queue: Arc<FrameQueue>,
+        stats: Arc<SourceStats>,
+        keep_frames: usize,
+        pacing: PacingMode,
+        interface_has_fq: Option<bool>,
+    ) -> io::Result<Arc<Self>> {
+        let sock = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::DGRAM,
+            Some(socket2::Protocol::UDP),
+        )?;
+        let _ = sock.set_send_buffer_size(4 * 1024 * 1024);
+        sock.bind(&SocketAddr::V4(bind).into())?;
+        let socket: UdpSocket = sock.into();
+        let fq = interface_has_fq == Some(true);
+        let (kernel, enabled) = match pacing {
+            PacingMode::Auto => (fq, true),
+            PacingMode::Fq => {
+                if !fq {
+                    log::warn!(
+                        "pacing = fq, but the interface has no fq qdisc: the kernel will not pace"
+                    );
+                }
+                (true, true)
+            }
+            PacingMode::Userspace => (false, true),
+            PacingMode::Off => (false, false),
+        };
+        Ok(Arc::new(Self {
+            index,
+            socket,
+            queue,
+            stats,
+            acquiring: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            kept: Mutex::new(VecDeque::new()),
+            keep_frames: keep_frames.max(1),
+            kernel_pacing: kernel,
+            pacing_enabled: enabled,
+            last_dest: Mutex::new(None),
+        }))
+    }
+
+    pub fn local_port(&self) -> u16 {
+        self.socket.local_addr().map(|a| a.port()).unwrap_or(0)
+    }
+
+    pub fn destination(&self) -> Option<SocketAddrV4> {
+        *self.last_dest.lock().unwrap()
+    }
+
+    pub fn set_destination(&self, dest: Option<SocketAddrV4>) {
+        *self.last_dest.lock().unwrap() = dest;
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.queue.close();
+    }
+
+    /// Starts or stops acquisition on the sender side.
+    pub fn set_acquiring(&self, on: bool) {
+        self.acquiring.store(on, Ordering::Relaxed);
+        if !on {
+            self.queue.clear();
+        }
+    }
+
+    /// Sends the test packet of `GevSCPSFireTestPacket` (spec section 5).
+    pub fn fire_test_packet(&self, packet_size: u32, do_not_fragment: bool) {
+        let Some(dest) = self.destination() else {
+            log::warn!("channel {}: test packet with no destination", self.index);
+            return;
+        };
+        set_do_not_fragment(&self.socket, do_not_fragment);
+        let p = gvsp::test_packet(packet_size);
+        match self.socket.send_to(&p, dest) {
+            Ok(_) => log::info!(
+                "channel {}: test packet of {} bytes to {dest}",
+                self.index,
+                packet_size
+            ),
+            Err(e) => log::warn!(
+                "channel {}: test packet of {} bytes to {dest} failed: {e}",
+                self.index,
+                packet_size
+            ),
+        }
+    }
+
+    /// Serves a resend request from the kept blocks. A packet that is not kept gets a
+    /// header-only packet with status PACKET_UNAVAILABLE.
+    pub fn resend(&self, block_id: u64, first: u32, last: u32) {
+        let kept = self.kept.lock().unwrap();
+        match kept.iter().find(|k| k.block_id_matches(block_id)) {
+            Some(k) => {
+                let n = k.block.datagrams.len();
+                let last = (last as usize).min(n - 1);
+                let first = first as usize;
+                if first > last {
+                    return;
+                }
+                for d in &k.block.datagrams[first..=last] {
+                    if self.socket.send_to(d, k.dest).is_ok() {
+                        self.stats.packets_resent.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                log::debug!(
+                    "channel {}: resent block {block_id} packets {first}..={last}",
+                    self.index
+                );
+            }
+            None => {
+                drop(kept);
+                self.stats
+                    .resend_unavailable
+                    .fetch_add(1, Ordering::Relaxed);
+                if let Some(dest) = self.destination() {
+                    // One answer for each packet, at most 64, so a wild request costs little.
+                    let last = last.min(first.saturating_add(63));
+                    for id in first..=last {
+                        let _ = self.socket.send_to(
+                            &gvsp::header_only(block_id, id, status::PACKET_UNAVAILABLE),
+                            dest,
+                        );
+                    }
+                }
+                log::debug!(
+                    "channel {}: resend of block {block_id} that is not kept",
+                    self.index
+                );
+            }
+        }
+    }
+
+    fn keep(&self, block: Block, dest: SocketAddrV4) {
+        let mut kept = self.kept.lock().unwrap();
+        if kept.len() >= self.keep_frames {
+            kept.pop_front();
+        }
+        kept.push_back(Kept { block, dest });
+    }
+
+    /// Starts the sender thread.
+    pub fn spawn(self: &Arc<Self>, state: Arc<Mutex<DeviceState>>) -> JoinHandle<()> {
+        let ch = self.clone();
+        std::thread::Builder::new()
+            .name(format!("gvsp-{}", self.index))
+            .spawn(move || ch.run(state))
+            .expect("spawn the sender thread")
+    }
+
+    fn run(&self, state: Arc<Mutex<DeviceState>>) {
+        let mut pacer = Pacer::new(self.kernel_pacing, self.pacing_enabled);
+        let mut sizes = SizeWindow::new(60);
+        let mut kernel_rate = 0u64;
+        let mut dnf = None;
+        let mut last_block_id: u64 = 0;
+        let mut base: u64 = 0;
+        let mut last_seq: Option<u64> = None;
+        let mut window_start = monotonic_ns();
+        let mut window_bytes = 0u64;
+        while !self.stop.load(Ordering::Relaxed) {
+            let Some(frame) = self.queue.pop(Duration::from_millis(20)) else {
+                self.update_bitrate(&mut window_start, &mut window_bytes, 0);
+                continue;
+            };
+            if !self.acquiring.load(Ordering::Relaxed) {
+                continue;
+            }
+            let snap = {
+                let st = state.lock().unwrap();
+                Snapshot::read(&st, self.index)
+            };
+            self.set_destination(snap.dest);
+            let Some(dest) = snap.dest else {
+                continue;
+            };
+            if dnf != Some(snap.do_not_fragment) {
+                set_do_not_fragment(&self.socket, snap.do_not_fragment);
+                dnf = Some(snap.do_not_fragment);
+            }
+            // A new acquisition restarts the sequence: move the base up.
+            if last_seq.is_some_and(|s| frame.sequence <= s) {
+                base = last_block_id;
+            }
+            last_seq = Some(frame.sequence);
+            let block_id = base + frame.sequence + 1;
+            last_block_id = block_id;
+
+            let (payload, payload_type, layout) = build_payload(&frame, &snap);
+            let spec = BlockSpec {
+                block_id,
+                packet_size: snap.packet_size,
+                payload_type,
+                timestamp: frame.timestamp_ns.saturating_sub(snap.timestamp_base_ns),
+                data_format: snap.pixel_format,
+                chunk_layout_id: layout,
+            };
+            let block = Block::build(&spec, &payload);
+            let wire = block.wire_bytes();
+            sizes.push(wire);
+            let rate = target_rate(
+                sizes.p90().unwrap_or(wire),
+                snap.fps,
+                snap.share_bytes_per_s,
+            );
+            // GevSCPD is in ticks, and a tick is 1 ns.
+            pacer.configure(rate, snap.packet_delay_ticks as u64);
+            if pacer.kernel && pacer.enabled && rate.abs_diff(kernel_rate) * 20 > kernel_rate {
+                if let Err(e) = set_kernel_rate(&self.socket, rate) {
+                    log::warn!("channel {}: SO_MAX_PACING_RATE failed: {e}", self.index);
+                }
+                kernel_rate = rate;
+            }
+            self.stats.pacing_rate_bps.store(rate, Ordering::Relaxed);
+
+            let mut sent = 0u64;
+            for d in &block.datagrams {
+                pacer.wait(d.len() + IP_UDP_OVERHEAD);
+                if send_retrying(&self.socket, d, dest) {
+                    sent += 1;
+                }
+            }
+            let done = monotonic_ns();
+            self.stats.packets_sent.fetch_add(sent, Ordering::Relaxed);
+            self.stats.frames_sent.fetch_add(1, Ordering::Relaxed);
+            self.stats
+                .add_latency(done.saturating_sub(frame.arrival_ns));
+            self.update_bitrate(&mut window_start, &mut window_bytes, wire as u64);
+            self.keep(block, dest);
+        }
+    }
+
+    fn update_bitrate(&self, start: &mut u64, bytes: &mut u64, add: u64) {
+        *bytes += add;
+        let now = monotonic_ns();
+        let dt = now.saturating_sub(*start);
+        if dt >= 1_000_000_000 {
+            let bps = *bytes as u128 * 8 * 1_000_000_000 / dt as u128;
+            self.stats.bitrate_bps.store(bps as u64, Ordering::Relaxed);
+            *start = now;
+            *bytes = 0;
+        }
+    }
+}
+
+impl Kept {
+    fn block_id_matches(&self, id: u64) -> bool {
+        // A standard-id request carries only the low 16 bits of the block id.
+        self.block.block_id == id || (id <= 0xFFFF && (self.block.block_id & 0xFFFF) == id)
+    }
+}
+
+/// Sends one datagram. A full socket buffer is retried a few times.
+fn send_retrying(socket: &UdpSocket, d: &[u8], dest: SocketAddrV4) -> bool {
+    for _ in 0..50 {
+        match socket.send_to(d, dest) {
+            Ok(_) => return true,
+            Err(e)
+                if e.raw_os_error() == Some(libc::ENOBUFS)
+                    || e.kind() == io::ErrorKind::WouldBlock =>
+            {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            Err(e) => {
+                log::warn!("send to {dest} failed: {e}");
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Sets or clears the do-not-fragment bit on a socket.
+pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {
+    let v: libc::c_int = if on {
+        libc::IP_PMTUDISC_DO
+    } else {
+        libc::IP_PMTUDISC_DONT
+    };
+    // SAFETY: setsockopt with a valid fd and an int option.
+    unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IP,
+            libc::IP_MTU_DISCOVER,
+            &v as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::TimestampSource;
+    use crate::gev::regs::tests::sample_state;
+
+    fn frame(seq: u64, len: usize) -> Frame {
+        let mut jpeg = vec![0x5Au8; len];
+        jpeg[0] = 0xFF;
+        jpeg[1] = 0xD8;
+        jpeg[len - 2] = 0xFF;
+        jpeg[len - 1] = 0xD9;
+        Frame {
+            sequence: seq,
+            jpeg,
+            timestamp_ns: 5_000 + seq,
+            timestamp_source: TimestampSource::Recovered,
+            exposure_us: 1250.0,
+            gain: 2.5,
+            arrival_ns: monotonic_ns(),
+            uvc_debug: None,
+        }
+    }
+
+    #[test]
+    fn payload_with_chunks_carries_the_frame_facts() {
+        let mut s = sample_state(1);
+        s.chunk_mode_active = true;
+        s.timestamp_base_ns = 1000;
+        let snap = Snapshot::read(&s, 0);
+        let (p, t, layout) = build_payload(&frame(3, 101), &snap);
+        assert_eq!(t, 0x4006);
+        assert_eq!(layout, 0b1111 + 1);
+        let c = gvsp::parse_chunks(&p).unwrap();
+        assert_eq!(c[0].0, chunk::ID_JPEG);
+        assert_eq!(c[0].1.len(), 104);
+        assert_eq!(c[1], (chunk::ID_TIMESTAMP, &4003u64.to_be_bytes()[..]));
+        assert_eq!(
+            c[2],
+            (
+                chunk::ID_EXPOSURE_TIME,
+                &1250.0f64.to_bits().to_be_bytes()[..]
+            )
+        );
+        assert_eq!(c[4], (chunk::ID_TIMESTAMP_SOURCE, &[0u8, 0, 0, 0][..]));
+        s.chunk_mode_active = false;
+        let (p, t, _) = build_payload(&frame(3, 101), &Snapshot::read(&s, 0));
+        assert_eq!((p.len(), t), (101, 0x0006));
+    }
+
+    /// Receives every datagram that arrives within `ms`.
+    fn drain(rx: &UdpSocket, ms: u64) -> Vec<Vec<u8>> {
+        rx.set_read_timeout(Some(Duration::from_millis(ms)))
+            .unwrap();
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 10000];
+        while let Ok((n, _)) = rx.recv_from(&mut buf) {
+            out.push(buf[..n].to_vec());
+        }
+        out
+    }
+
+    #[test]
+    fn sender_sends_blocks_with_rising_ids_and_serves_resends() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let rx_addr = match rx.local_addr().unwrap() {
+            SocketAddr::V4(a) => a,
+            _ => unreachable!(),
+        };
+        let mut s = sample_state(1);
+        s.channels[0].dest = *rx_addr.ip();
+        s.channels[0].host_port = rx_addr.port();
+        s.channels[0].packet_size = 1500;
+        let state = Arc::new(Mutex::new(s));
+        let ch = Channel::open(
+            0,
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::new(FrameQueue::new(2)),
+            Arc::new(SourceStats::default()),
+            4,
+            PacingMode::Userspace,
+            None,
+        )
+        .unwrap();
+        let t = ch.spawn(state.clone());
+        ch.set_acquiring(true);
+        ch.queue.push(frame(0, 5000));
+        let got = drain(&rx, 300);
+        // 5000 bytes at a stride of 1452: leader, 4 data packets, trailer.
+        assert_eq!(got.len(), 6);
+        let h: Vec<_> = got.iter().map(|d| gvsp::parse_header(d).unwrap()).collect();
+        assert!(h.iter().all(|x| x.block_id == 1));
+        assert_eq!(h[0].format, GVSP_FORMAT_LEADER);
+        assert_eq!(h[5].format, GVSP_FORMAT_TRAILER);
+        let total: usize = got[1..5].iter().map(|d| d.len() - 20).sum();
+        assert_eq!(total, 5000);
+
+        ch.resend(1, 2, 3);
+        let again = drain(&rx, 200);
+        assert_eq!(again.len(), 2);
+        assert_eq!(gvsp::parse_header(&again[0]).unwrap().packet_id, 2);
+        ch.resend(99, 1, 1);
+        let none = drain(&rx, 200);
+        assert_eq!(none.len(), 1);
+        assert_eq!(
+            gvsp::parse_header(&none[0]).unwrap().status,
+            status::PACKET_UNAVAILABLE
+        );
+
+        // A new acquisition restarts the sequence at 0, and the block id still rises.
+        ch.set_acquiring(false);
+        ch.set_acquiring(true);
+        ch.queue.push(frame(0, 100));
+        let got = drain(&rx, 300);
+        assert_eq!(gvsp::parse_header(&got[0]).unwrap().block_id, 2);
+        assert_eq!(ch.stats.frames_sent.load(Ordering::Relaxed), 2);
+        ch.stop();
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn test_packet_has_the_asked_size() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let ch = Channel::open(
+            0,
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::new(FrameQueue::new(2)),
+            Arc::new(SourceStats::default()),
+            4,
+            PacingMode::Off,
+            None,
+        )
+        .unwrap();
+        ch.set_destination(match rx.local_addr().unwrap() {
+            SocketAddr::V4(a) => Some(a),
+            _ => None,
+        });
+        ch.fire_test_packet(9000, true);
+        let got = drain(&rx, 200);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].len(), 8972);
+    }
+}
