@@ -1,0 +1,52 @@
+# Example config for the bridge (spec section 9).
+# Change the interface, the USB ports and the modes to agree with your system.
+# "gige-bridge cameras" shows the USB port and the modes of each camera.
+
+# The network interface that sends the streams.
+interface = "eth0"
+# The address for GVCP control. 0.0.0.0 listens on all addresses.
+gvcp_bind = "0.0.0.0"
+# Optional settings, with their default values:
+# gvcp_port = 3956
+# throughput_limit_mbps = 900
+# queue_frames = 2
+# resend_frames = 4
+# pacing = "auto"        # "auto", "fq", "userspace" or "off" (tests only)
+# stats_interval_s = 5
+
+[device]
+user_name = "bridge-1"
+# manufacturer = "FreeMoCap"
+# model = "USB GigE Vision bridge"
+# serial = "0001"
+
+# One [[camera]] block for each camera. The channel is also the source index.
+# Set exactly one of usb_port, device and replay.
+
+[[camera]]
+channel = 0
+usb_port = "1-1.1"
+width = 1280
+height = 720
+fps = 60
+exposure_us = 4000
+gain = 0
+# exposure_auto = false
+# pixel_format = "YCbCr422_8"   # "Mono8" for a mono sensor, for example OV9281
+# model_offset_ns = 0           # from the LED test, when it is done
+# fallback_latency_ns = 0
+
+[[camera]]
+channel = 1
+usb_port = "1-1.2"
+width = 1280
+height = 720
+fps = 60
+exposure_us = 4000
+
+# A folder of JPEG files that stands in for a camera. A relative path is relative to this file.
+# [[camera]]
+# channel = 2
+# replay = "frames"
+# fps = 30
+# replay_rates = [60, 30]

@@ -254,6 +254,16 @@ replay_rates = [60.0]
     }
 
     #[test]
+    fn the_example_config_parses() {
+        let c = Config::parse(include_str!("../examples/bridge.toml")).unwrap();
+        assert_eq!(c.cameras.len(), 2);
+        assert_eq!(
+            c.cameras[0].source().unwrap(),
+            CameraSource::UsbPort("1-1.1".into())
+        );
+    }
+
+    #[test]
     fn bad_configs_are_rejected() {
         assert!(Config::parse("").is_err());
         assert!(Config::parse("[[camera]]\nchannel = 1\ndevice = \"/dev/video0\"\n").is_err());
