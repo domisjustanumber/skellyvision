@@ -1,0 +1,7 @@
+//! The GigE Vision device: GVCP, GVSP, registers and the GenICam XML.
+
+pub mod consts;
+pub mod gvcp;
+pub mod gvsp;
+pub mod regs;
+pub mod xml;
