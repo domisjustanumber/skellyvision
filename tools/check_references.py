@@ -1,10 +1,16 @@
 """Offline validation of the repository's documented braced biblatex subset.
 
-The walk skips each folder whose name is in ``SKIP`` or in ``skipped_folders`` of the table
-``[check_references]`` of ``kit.toml`` (decision 0001).
+Usage::
+
+    python -B tools/check_references.py                          # this repository
+    python -B tools/check_references.py --root DIR [--skip NAME]  # another folder, for example a workspace
+
+The walk skips each folder whose name is in ``SKIP``, in ``skipped_folders`` of the table
+``[check_references]`` of the ``kit.toml`` of the root (decision 0001), or in a ``--skip`` option.
 """
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import os
 from pathlib import Path
@@ -18,8 +24,11 @@ KEY = r"[A-Za-z][A-Za-z0-9_:.+-]*"
 END = r"(?=[\s;,\]]|$)"  # the end of a key in a marker
 SKIP = {'repos', '.agents', '.codex', '.git', '.venv', 'venv', 'node_modules', '__pycache__', '.test-artifacts',
         '.pytest_cache', '.mypy_cache', '.ruff_cache', '.docusaurus', 'build',
-        'dist', 'target', 'generated', 'evidence'} | set(
-    kit_values(Path(__file__).resolve().parents[1], 'check_references', {'skipped_folders': 'list[str]'}).get('skipped_folders', []))
+        'dist', 'target', 'generated', 'evidence'}
+
+
+def skipped_folders(root: Path) -> set[str]:
+    return set(kit_values(root, 'check_references', {'skipped_folders': 'list[str]'}).get('skipped_folders', []))
 EXTENSIONS = {'.md', '.mdx', '.py', '.rs', '.ts', '.tsx', '.js', '.jsx',
               '.yaml', '.yml', '.json', '.toml', '.tex'}
 
@@ -147,14 +156,15 @@ def citation_keys(text: str) -> set[str]:
             for key in re.findall(r'@(' + KEY + r')' + END, group)}
 
 
-def check(root: Path) -> tuple[int, list[str]]:
+def check(root: Path, skip: frozenset[str] = frozenset()) -> tuple[int, list[str]]:
     try:
         entries = parse_bib((root / 'references.bib').read_text(encoding='utf-8-sig'))
     except (ValueError, OSError) as error:
         return 0, [str(error)]
     errors = validate_entries(entries)
+    skipped = SKIP | skipped_folders(root) | skip
     for directory, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = [name for name in dirs if name not in SKIP and not name.startswith('.venv')
+        dirs[:] = [name for name in dirs if name not in skipped and not name.startswith('.venv')
                    and not (Path(directory) / name).is_symlink()]
         for name in files:
             path = Path(directory) / name
@@ -173,7 +183,11 @@ def check(root: Path) -> tuple[int, list[str]]:
 
 
 if __name__ == '__main__':
-    count, errors = check(Path(__file__).resolve().parents[1])
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument('--skip', action='append', default=[], metavar='NAME', help='a folder name that the walk skips')
+    args = parser.parse_args()
+    count, errors = check(args.root.resolve(), frozenset(args.skip))
     for error in errors:
         print(error, file=sys.stderr)
     print(f'{count} references; {len(errors)} errors')

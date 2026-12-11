@@ -1,7 +1,7 @@
 # Run `uv run pre-commit install` once in each clone (decision 0001).
-# It installs the pre-commit hooks, the commit-msg hook and the pre-push hook. Run it again after
-# this file changes.
-default_install_hook_types: [pre-commit, commit-msg, pre-push]
+# It installs the pre-commit hooks, the commit-msg hook, the pre-push hook and the hooks that run after
+# a checkout and a merge. Run it again after this file changes.
+default_install_hook_types: [pre-commit, commit-msg, pre-push, post-checkout, post-merge]
 default_stages: [pre-commit]
 repos:
   # kit:gitleaks-hook
@@ -53,4 +53,26 @@ repos:
         language: system
         stages: [commit-msg]
         verbose: true
+      # A version file that does not hold the current version, or a bad name in changes/.
+      # A repository with no bumpver config passes.
+      - id: versions
+        name: version files and change notes
+        entry: uv run python tools/release.py check
+        language: system
+        pass_filenames: false
+      # A real .claude/skills folder: a second copy of the skills. A missing link only gives a warning.
+      - id: skills-link
+        name: skills link
+        entry: uv run python tools/link_skills.py --check
+        language: system
+        pass_filenames: false
+        always_run: true
+      # Make the link .claude/skills -> .agents/skills in a new clone or worktree.
+      - id: skills-link-make
+        name: make skills link
+        entry: uv run python tools/link_skills.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [post-checkout, post-merge]
       # /kit

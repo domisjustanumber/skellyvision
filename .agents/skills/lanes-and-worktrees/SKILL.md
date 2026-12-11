@@ -1,28 +1,41 @@
 ---
 name: lanes-and-worktrees
-description: Use this skill when you give work to other agents (lanes or sub-agents), and before you start, brief, review, merge or end such work, or make or remove a worktree.
+description: Lanes and worktrees. Use it when you give work to other agents (lanes or sub-agents), before you start, brief, review, merge or end such work, and before you make or remove a worktree.
 ---
 
 # Lanes and worktrees
 
-This skill uses ASD-STE100 Simplified Technical English.
-The rules of [`AGENTS.md`](../../../AGENTS.md) also apply.
-
-The supervisor is the session that gives work to other agents, reviews it and merges it. A lane is
+The coordinator is the session that gives work to other agents, reviews it and merges it. A lane is
 one agent that changes tracked files on its own branch, in its own worktree. A sub-agent is an agent
-that works in the checkout of the supervisor and does not commit.
+that works in the checkout of the coordinator and does not commit.
+
+## In the workspace
+
+A repository can be in the `repos/` folder of the freemocap/project workspace. Then the rules of
+the workspace `AGENTS.md` also apply. Where the two differ, the workspace rules win: git actions,
+the place of the worktrees, branch names, commit messages and the skill folder. The workspace skills
+`linear-checklist-task` and `multi-workstream-integration` give the plan, its approval and the
+reports. This skill gives the branches, the worktrees, the reviews and the merges. Outside the
+workspace, this skill stands alone.
+
+## The word of the user
+
+- Before the first lane starts, show the full checklist of the work to the user. Start no lane
+  before the user approves it.
+- A merge into the integration worktree is a merge. It also needs the word of the user
+  ([`AGENTS.md`](../../../AGENTS.md#6-git-rules)).
 
 ## Two ways of work
 
 `AGENTS.md` states the way of work of this repository. When it states none, use one checkout.
 
-- **One checkout.** The supervisor commits in the main folder. One sub-agent at a time changes
-  files there. It does not commit. The supervisor reviews, tests and commits its work. Do not commit
+- **One checkout.** The coordinator commits in the main folder. One sub-agent at a time changes
+  files there. It does not commit. The coordinator reviews, tests and commits its work. Do not commit
   while a sub-agent changes files in the same folder: the hooks stash the files that are not staged.
   Read-only agents can run at the same time. A long subject that must run in parallel, for example
   for some days, gets a lane worktree.
 - **Lanes.** Each change to a tracked file goes in a lane: code, tests, specs, skills and decision
-  entries. The supervisor writes no tracked file. It briefs the lanes, reads their reports, orders
+  entries. The coordinator writes no tracked file. It briefs the lanes, reads their reports, orders
   the reviews, merges in the integration worktree, and runs the tests on the merged head.
 
 In both ways:
@@ -48,7 +61,7 @@ lanes, two to five lanes at the same time is usual. Start a lane only when each 
    machine also share it. Agree the run with them by message.
 3. The user can answer its questions. Do not have more than about five open questions for the user at
    the same time.
-4. The supervisor can review its report soon after it ends.
+4. The coordinator can review its report soon after it ends.
 
 Each lane that leaves open work adds an item to `open-work.md`. The limit of that file is hard.
 
@@ -73,7 +86,7 @@ A brief holds:
 - the files to read first: `AGENTS.md`, the skills, and the named entries and spec sections;
 - the decisions of the user, word for word, with the reference of each question;
 - what is not decided, and must come back as a question;
-- the facts that the supervisor found, marked "not verified" for the agent to check;
+- the facts that the coordinator found, marked "not verified" for the agent to check;
 - the exact test commands;
 - the words "leave the worktree clean, and write the run logs outside the worktree".
 
@@ -88,7 +101,7 @@ A report holds:
   recommended answer;
 - each fact that is not as the brief said, and what the agent did not verify.
 
-The supervisor opens each cited line before it uses a claim. An agent does not stop for a question. It
+The coordinator opens each cited line before it uses a claim. An agent does not stop for a question. It
 builds on its recommended answer. It stops and asks first only for safety, for data loss, or for a
 change that a user can see.
 
@@ -106,10 +119,12 @@ change that a user can see.
 ## Make a worktree
 
 - Name the branch for the subject of the lane, in kebab case. Use the branch prefix of this
-  repository, if it has one.
-- Make the worktree a sibling folder of the main folder. Its name is the name of the main folder, a
-  hyphen and the same subject as the branch. Do not shorten one of the two.
-- Run `git worktree add -b <branch> ../<folder> <base commit>`. With lanes, the base is the head of
+  repository. When it has none, a branch that an agent makes starts with `agent/`. Do not put the
+  name of an agent or of a tool in a branch name.
+- The worktree folder name is the name of the repository, a hyphen and the same subject as the
+  branch. Do not shorten one of the two. In the workspace, the folder is in `worktrees/` of the
+  workspace: `worktrees/<repository>-<subject>`. Else it is a sibling folder of the main folder.
+- Run `git worktree add -b <branch> <folder> <base commit>`. With lanes, the base is the head of
   the integration worktree.
 - All worktrees of a clone share one hooks folder. When `AGENTS.md` sets `core.hooksPath` for each
   worktree, set it in the new worktree before its first commit. Without it, a commit runs no hooks.
@@ -121,13 +136,13 @@ change that a user can see.
 
 ## Remove a worktree
 
-- Remove the worktree at the merge. When the supervisor merges a lane and the merged head is green,
+- Remove the worktree at the merge. When the coordinator merges a lane and the merged head is green,
   it removes the worktree of the lane in that step, with `git worktree remove`.
 - Never use force. If git refuses, report the files that it names.
-- The branch stays until the push. After the push, delete it with `git branch -d`. That command
-  refuses a branch that is not merged.
+- The branch stays until the push. After the push, delete it with `git branch -d`, with the word
+  of the user. That command refuses a branch that is not merged.
 - The run logs go outside the worktree, for example to the scratchpad of the session.
-- The status report of the supervisor lists each worktree that exists, and why it stays.
+- The status report of the coordinator lists each worktree that exists, and why it stays.
 - No hook removes a worktree. A hook cannot know that a review is finished.
 - A lane agent never removes a worktree. A lane agent leaves its worktree clean when it reports.
 

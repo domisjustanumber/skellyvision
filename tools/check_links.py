@@ -5,11 +5,11 @@ except `-` and `_`; each space becomes `-`; a repeated heading gets `-1`,
 `-2`, ... appended. Links inside fenced code blocks and inline code are
 skipped.
 
-In each `AGENTS.md`, `notes/`, `.claude/skills/` and folder named `decisions`, a
+In each `AGENTS.md`, `notes/`, `.agents/skills/` and folder named `decisions`, a
 GitHub `blob`, `tree` or `commit` link must pin a full 40-character SHA
 (decision 0001).
 
-The check covers each `AGENTS.md`, each folder named `decisions`, `.claude/skills/` and each folder
+The check covers each `AGENTS.md`, each folder named `decisions`, `.agents/skills/` and each folder
 and each path of `doc_paths` in the table `[check_links]` of `kit.toml` in the repository root: a
 path that ends with `/` is a folder, each other path is one file, for example `README.md`
 (default: `specs/` and `notes/`). It skips the files in each folder of `skipped_folders` of that table, for example a folder of frozen byte copies of proposal records.
@@ -38,7 +38,7 @@ _GITHUB_REF = re.compile(
     r"^https?://github\.com/[^/]+/[^/]+/(?:blob|tree|commit)/([^/#?]+)", re.IGNORECASE
 )
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
-_PINNED_SCOPES = ("notes/", ".claude/skills/")
+_PINNED_SCOPES = ("notes/", ".agents/skills/")
 
 
 def _strip_inline_code(text: str) -> str:
@@ -155,8 +155,8 @@ def repo_files(root: Path) -> list[str]:
             return sorted({n for n in done.stdout.decode("utf-8").split("\0") if n})
     names = []
     for folder, dirs, found in os.walk(root):
-        # .git and .venv hold no doc. .claude/ holds the skills.
-        dirs[:] = sorted(d for d in dirs if d == ".claude" or not d.startswith("."))
+        # .git and .venv hold no doc. .agents/ holds the skills. .claude/skills is only a link to them.
+        dirs[:] = sorted(d for d in dirs if d == ".agents" or not d.startswith("."))
         names.extend((Path(folder) / n).relative_to(root).as_posix() for n in sorted(found))
     return names
 
@@ -164,7 +164,7 @@ def repo_files(root: Path) -> list[str]:
 KIT = kit_values(Path(__file__).resolve().parents[1], "check_links", {"doc_paths": "list[str]", "skipped_folders": "list[str]"})
 # The docs that the check covers, from kit.toml: a folder ends with /, each other path is a file.
 # The skills are always covered.
-DOC_PATHS: tuple[str, ...] = (".claude/skills/", *KIT.get("doc_paths", ["specs/", "notes/"]))
+DOC_PATHS: tuple[str, ...] = (".agents/skills/", *KIT.get("doc_paths", ["specs/", "notes/"]))
 # The folders of frozen byte copies, from kit.toml. Their links name the files as they were then.
 SKIPPED_FOLDERS: tuple[str, ...] = tuple(KIT.get("skipped_folders", []))
 

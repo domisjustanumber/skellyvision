@@ -2,9 +2,9 @@
 # Local working notes (decision 0001)
 plans/
 
-# Claude Code: track only the skills. Local settings and worktrees stay out of git.
-.claude/*
-!.claude/skills/
+# Claude Code: .claude/skills is a local link to .agents/skills (tools/link_skills.py).
+# The link, local settings and worktrees stay out of git.
+.claude/
 
 # Secrets and private data (decision 0001). Never commit them.
 .env*
