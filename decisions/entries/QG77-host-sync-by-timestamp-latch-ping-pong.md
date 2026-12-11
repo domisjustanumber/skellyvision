@@ -1,6 +1,6 @@
 # QG77 — Host clock sync by GigE Vision timestamp latch ping-pong, with no PTP in Phase 1
 
-**Status:** accepted, 2026-12-10 (user, Phase 1 review round one, Q8). Absorbed into [`specs/phase1-bridge.md#syncing-the-host-to-the-bridge-clock`](../../specs/phase1-bridge.md#syncing-the-host-to-the-bridge-clock), 2026-12-11 (at landing, before the first push; no PR yet).
+**Status:** accepted, 2026-12-10 (user, Phase 1 review round one, Q8). Absorbed into [`specs/phase1-bridge.md#syncing-the-host-to-the-bridge-clock`](../../specs/phase1-bridge.md#syncing-the-host-to-the-bridge-clock), [`specs/phase1-bridge.md#7-genicam-features-xml`](../../specs/phase1-bridge.md#7-genicam-features-xml), 2026-12-11 (at landing, before the first push; no PR yet).
 
 ## Decision
 
