@@ -12,7 +12,7 @@ tested on real cameras or on the LuckFox Aura yet.
 
 ```sh
 cargo build --release
-target/release/gige-bridge cameras          # list the USB cameras and their MJPEG modes
+target/release/gige-bridge cameras          # list the cameras and their MJPEG modes
 target/release/gige-bridge run -c bridge.toml
 target/release/gige-bridge rx --device 192.0.2.10   # receive and print statistics
 ```
@@ -20,6 +20,12 @@ target/release/gige-bridge rx --device 192.0.2.10   # receive and print statisti
 The build needs Rust and libclang. Without libclang, `cargo build --no-default-features` builds
 the program without V4L2 capture (replay sources only). Start from
 [examples/bridge.toml](examples/bridge.toml) for the config.
+
+On Windows, the program captures with Media Foundation. To build it on Linux, install the
+`x86_64-pc-windows-gnu` target of Rust and MinGW-w64, then run
+`cargo build --release --target x86_64-pc-windows-gnu`. On Windows, select a camera with
+`camera_id` from `gige-bridge cameras`. The [test plan](docs/phase1-test-plan.md) has the Windows
+steps.
 
 Stock Aravis drops JPEG frames. For tests with the Aravis tools, use the patch in
 [patches/aravis](patches/aravis/README.md).

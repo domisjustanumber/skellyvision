@@ -1,7 +1,7 @@
-# Phase 1 test plan: laptop and LuckFox Aura
+# Phase 1 test plan: Windows, laptop and LuckFox Aura
 
-This plan tells you how to test the bridge on real cameras. Do the laptop tests first. Then do
-the LuckFox Aura tests. Each step tells you which output to send back.
+This plan tells you how to test the bridge on real cameras. Do the Windows tests first. Then do
+the laptop tests, and then the LuckFox Aura tests. Each step tells you which output to send back.
 
 Do not send camera frames or recordings, and do not put them in this repository. The `record`
 command writes frames into the folder that you give. Keep that folder outside the repository.
@@ -16,14 +16,107 @@ Use one of these two methods:
 
 - Build it: install Rust and libclang, then run `cargo build --release` in the repository. The
   program is `target/release/gige-bridge`.
-- Use a prebuilt program from the project files: `gige-bridge-x86_64` for the laptop and
-  `gige-bridge-aarch64` for the Aura. Each one needs glibc 2.30 or newer. Make it executable
+- Use a prebuilt program from the project files: `gige-bridge.exe` for Windows,
+  `gige-bridge-x86_64` for the laptop and `gige-bridge-aarch64` for the Aura. The two Linux programs need glibc 2.30 or newer. Make them executable
   with `chmod +x`.
+- Build the Windows program on Linux: install the `x86_64-pc-windows-gnu` target of Rust and
+  MinGW-w64, then run `cargo build --release --target x86_64-pc-windows-gnu`.
 
 To read a camera, your user must be in the `video` group, or you must use `sudo`. The commands
 `ip` and `tc` need `sudo`. The bridge itself does not need root.
 
-## 2. Laptop tests
+## 2. Windows tests
+
+Use Windows 10 22H2 or Windows 11 on x86\_64. Open PowerShell in the folder of `gige-bridge.exe`.
+Close each other program that uses the cameras, for example the Camera app or SkellyCam.
+
+### W1. List the cameras
+
+Connect all the cameras. Run:
+
+```powershell
+.\gige-bridge.exe cameras > cameras-windows.json
+```
+
+Each camera has a `camera_id` of 4 hex digits, its MJPEG `modes`, and its exposure steps in
+`exposure_us`. The ID stays the same while the camera stays on the same USB port. A camera that
+another program uses shows an `error`.
+
+Send back: `cameras-windows.json`.
+
+### W2. Record from each camera alone
+
+For each camera, run:
+
+```powershell
+.\gige-bridge.exe record --camera-id <id> --width 1280 --height 720 --fps 120 --frames 3600 --out C:\temp\rec-<id> > rec-<id>.json
+```
+
+Use a folder outside the repository. Send back: `rec-<id>.json` and `timing.csv` from the
+folder. Do not send the frames.
+
+In the report, `recovered_timestamps` and `fallback_timestamps` count the timestamp source of
+the frames. Fallback timestamps only are normal before step W3.
+
+### W3. Optional: turn on the UVC metadata
+
+With the UVC metadata, Windows frames get the recovered timestamp (source 0). The metadata buffer
+needs one registry value for each camera (verify). You need an administrator account for this
+step.
+
+1. In Device Manager, open the camera under **Cameras**. On the **Details** tab, select **Device
+   instance path** and copy the value.
+2. In Registry Editor, open
+   `HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\DeviceClasses\{e5323777-f976-4f5b-9b55-b94699c46e44}`.
+   Find the key whose name holds the device instance path, with `#` in place of `\`. Then open
+   `#GLOBAL\Device Parameters` under it.
+3. Add a DWORD value `MetadataBufferSizeInKB0` with the value 4.
+4. Disconnect the camera and connect it again.
+5. Do step W2 again for that camera.
+
+Send back: the new JSON report and `timing.csv`. If the frames still have source 1, send the
+bridge log too. The log tells if the metadata was there without the UVC header.
+
+### W4. Run the bridge on Windows
+
+Add the firewall rule for GVCP. Run this once, in PowerShell as administrator:
+
+```powershell
+New-NetFirewallRule -DisplayName "gige-bridge GVCP" -Direction Inbound -Protocol UDP -LocalPort 3956 -Action Allow
+```
+
+Copy `examples/bridge.toml` and set `camera_id` for each camera. Set `interface` to the name of
+the network adapter, as `Get-NetAdapter` shows it, for example `"Ethernet"`. For a test on one
+machine, set `gvcp_bind = "127.0.0.1"`. Then run:
+
+```powershell
+.\gige-bridge.exe check-net -i Ethernet > check-net-windows.txt
+.\gige-bridge.exe run -c bridge.toml 2> bridge-windows.log
+```
+
+In a second PowerShell window, receive for 60 seconds:
+
+```powershell
+.\gige-bridge.exe rx --device 127.0.0.1 --seconds 60 > rx-windows.jsonl
+```
+
+For a test with a second PC, use the address of the bridge in place of 127.0.0.1. On that PC,
+allow the stream ports through its firewall.
+
+Windows paces in userspace only. For jumbo packets, set **Jumbo Packet** to 9014 in the
+properties of the network adapter.
+
+Send back: `check-net-windows.txt`, `bridge-windows.log` and `rx-windows.jsonl`.
+
+### W5. Unplug a camera
+
+With two cameras streaming in step W4, disconnect one camera for 10 seconds. Then connect it to
+the same USB port again. The other camera must keep streaming. The camera must stream again on
+its channel.
+
+Send back: `bridge-windows.log` and `rx-windows.jsonl` of this run.
+
+## 3. Laptop tests
 
 ### L1. List the cameras
 
@@ -91,7 +184,7 @@ LD_LIBRARY_PATH=build/src build/src/arv-camera-test-0.10 -n 127.0.0.1
 
 Send back: the last 20 lines of the output.
 
-## 3. LuckFox Aura tests
+## 4. LuckFox Aura tests
 
 Connect the Aura to the laptop with one Ethernet cable. Give each end a fixed address. The
 receiver in these tests is the laptop.
@@ -160,10 +253,15 @@ step A4 again, and name the files `bridge-aura-max.log`, `aura-top-max.txt` and
 
 Send back: the three files. Also tell us the mode of each camera.
 
-## 4. What to send back
+## 5. What to send back
 
 | Step | Files |
 | --- | --- |
+| W1 | `cameras-windows.json` |
+| W2 | JSON report and `timing.csv` of each recording |
+| W3 | JSON report and `timing.csv` after the registry change (optional) |
+| W4 | `check-net-windows.txt`, `bridge-windows.log`, `rx-windows.jsonl` |
+| W5 | `bridge-windows.log`, `rx-windows.jsonl` |
 | L1 | `cameras.json` |
 | L2 | JSON report and `timing.csv` of each recording |
 | L3 | `bridge-laptop.log`, `rx-laptop.jsonl` |
@@ -173,11 +271,12 @@ Send back: the three files. Also tell us the mode of each camera.
 | A4 | `bridge-aura.log`, `aura-top.txt`, `rx-aura.jsonl` |
 | A5 | `bridge-aura-max.log`, `aura-top-max.txt`, `rx-aura-max.jsonl`, the camera modes |
 
-## 5. Not in this build
+## 6. Not in this build
 
 - The LED test tool that measures the offset from the UVC timestamp to start of exposure (spec
   section 6). Until we have it, set `model_offset_ns = 0`.
 - Generic segmentation offload (GSO) for the stream packets.
 - The event channel and the event when a camera is lost.
-- Tests on real cameras, on the Aura, and with kernel pacing (fq). The test machine had no cameras
-  and no `tc`.
+- Tests on real cameras, on Windows, on the Aura, and with kernel pacing (fq). The test machine
+  had no cameras and no `tc`. The Windows program was built on Linux, and its tests could not run
+  under Wine there.
