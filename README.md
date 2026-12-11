@@ -24,7 +24,31 @@ the program without V4L2 capture (replay sources only). Start from
 Stock Aravis drops JPEG frames. For tests with the Aravis tools, use the patch in
 [patches/aravis](patches/aravis/README.md).
 
+## Give the receiver work to SkellyCam
+
+SkellyCam is the receiver. Its GigE Vision support is work for a different repository. Two files
+of this repository go to that work:
+
+- [SkellyCam receiver brief](docs/skellycam-receiver-brief.md): the instructions for the
+  SkellyCam session. It stands alone. It repeats the interface contract and gives the plan,
+  the build items and the acceptance tests.
+- [Phase 1 spec](specs/phase1-bridge.md): the full design of the bridge. Section 10 is the
+  contract with the receiver. The spec is correct when the two files do not agree.
+
+To give the work to a Claude Code session:
+
+1. Make a fork of SkellyCam, and a worktree with a new branch for this work.
+2. Copy the two files into that worktree, or give the session a link to each file on GitHub.
+   Use a link that pins a commit, so that the text does not change under the session.
+3. Start the session with: "Read the SkellyCam receiver brief and the Phase 1 spec. Then do the
+   brief. Bring the plan back to me before you write large amounts of code."
+4. Read the plan. A change to the contract changes the bridge too. Make that change here first,
+   with a decision entry for the spec.
+
+## Links
+
 - [Phase 1 spec](specs/phase1-bridge.md)
+- [SkellyCam receiver brief](docs/skellycam-receiver-brief.md)
 - [Phase 1 test plan](docs/phase1-test-plan.md)
 - [Decision log](decisions/README.md)
 - [Instructions for coding agents](AGENTS.md)
