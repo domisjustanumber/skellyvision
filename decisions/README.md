@@ -20,6 +20,7 @@ These entries are `accepted`.
 | # | Decision | Status |
 |---|----------|--------|
 | [0001](entries/0001-decision-log-agents-md-and-private-data.md) | Decision log and its rules; `AGENTS.md` files hold the instructions; `plans/` is local; no private data | accepted |
+| [S9ZS](entries/S9ZS-repository-setup-with-the-kit.md) | The kit setup of this repository: the Phase 1 spec is normative; the certify units are skipped; a Python dev group runs the doc checks | accepted |
 
 ### Proposed
 
