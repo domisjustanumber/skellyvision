@@ -1,37 +1,32 @@
 ---
 name: kit-or-local
-description: Use this skill before you add, reword or remove a text that came from the kit or the certify contract, before you write a local workaround for a fault of such a text, before you add a general rule that other repositories can use, and when the kit asks whether a kit change works in this repository.
+description: Kit or local text. Use it before you add, reword or remove a text that came from the kit or the certify contract, before you write a local workaround for a fault of such a text, before you add a general rule that other repositories can use, and when the kit asks whether a kit change works in this repository.
 ---
 
 # Kit or local
 
-This skill uses ASD-STE100 Simplified Technical English.
-The kit-text rules of [`AGENTS.md`](../../../AGENTS.md) also apply.
 The kit must stay the best practice for each repository that uses it. This skill tells which change
 stays local and which change goes to the kit as a request.
 
 ## Two places only
 
-- Read only this repository and the kit checkout that `tools/kit_sync.py` finds, at the newest kit
-  commit. For the certify contract, read only this repository and the part of `report-format.md`
-  that applies.
-- Do not read another repository to decide a kit rule. Do not test a proposal on its files, and do
-  not collect cases from it.
-- You do not have to prove that other repositories need the change. Give the evidence of this
-  repository. The kit, or the contract owner, decides for the others.
-- A text here can belong to a subject that another repository owns. Do not look into that repository
-  to see if it already has the text. Send the text to the owner as a request. Delete it here when the
-  owner answers that it took the text or already has it.
+- Read only this repository and the kit that `tools/kit_sync.py` finds, at its newest text. For the
+  certify contract, read only this repository and the part of `report-format.md` that applies.
+  Decide a kit rule, test a proposal and collect cases with these two sources only.
+- Give the evidence of this repository. The kit, or the contract owner, decides for the others.
+- A text here can belong to a subject that another repository owns. Send the text to the owner as a
+  request. Delete it here when the owner answers that it took the text or already has it.
 
 ## Steps
 
-1. Read the kit at its newest text. `uv run python tools/kit_sync.py check` prints a note when the
-   kit has a newer text. In the kit checkout, run `git fetch`. The kit branch is the remote branch
+1. Read the kit at its newest text. `uv run python tools/kit_sync.py check --online` prints a note
+   when a newer kit release has a newer text. To read or change the kit text before a release, use a
+   local kit checkout, and run `git fetch` in it. The kit branch is the remote branch
    that `git -C <kit> branch -r --contains <commit>` lists, with the commit of `[kit]` in `kit.toml`.
    If it lists two or more branches, ask the user. `pull` and `propose` use the HEAD of the
    checkout, so the checkout must be on the kit branch. Read the log from the commit to the head of
    the kit branch, the open branches and the `## Requests` list of
-   `agents-and-adr-process/decisions/open-work.md`.
+   `repo-kit/decisions/open-work.md`.
    - The kit already fixed the fault: run `pull`, delete the local workaround and propose nothing.
    - A kit rule did not prevent the fault: request a reword of that rule, with the evidence of the
      fault. Do not add a local rule next to it.
@@ -66,7 +61,8 @@ stays local and which change goes to the kit as a request.
    - Add a decision entry in this repository. One entry can cover two or more parts of one request,
      and a taken unit with its request, when they are one decision.
    - Make the local change, or change the kit text and run `uv run python tools/kit_sync.py propose`.
-     It writes only into the kit checkout.
+     It writes only into a local kit checkout. Ask the user before you run it, unless the task names
+     that kit change. With no local kit checkout, it stops and tells how to make one.
    - Before each write into the kit checkout, run `git -C <kit> status --short` and
      `git -C <kit> branch --show-current`. If the checkout is on another branch, or holds an
      uncommitted change that is not yours, do not write. Put the text in your report and tell the user.
@@ -75,7 +71,7 @@ stays local and which change goes to the kit as a request.
      for example with `git -C <kit> checkout -- <file>` when the file holds no other change. Then run
      `propose` again. Else it refuses with "has an uncommitted change of this unit".
    - In the same kit change, write the request line under `## Requests` in
-     `agents-and-adr-process/decisions/open-work.md`. If the heading is not there, add it.
+     `repo-kit/decisions/open-work.md`. If the heading is not there, add it.
    - The request line gives the fault with a path, a commit or a test output of this repository, the
      proposed text, the kind and the size, what this repository does until the kit answers, and
      "not assessed for other repositories". For a long text, it names the unit and the section, and

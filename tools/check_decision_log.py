@@ -131,7 +131,7 @@ HISTORICAL = "historical.md"
 EVIDENCE = "evidence.md"
 TEMPLATE = "template.md"
 NOT_ENTRIES = {"README.md", OPEN_WORK, HISTORICAL, EVIDENCE, TEMPLATE}
-SKILL = ".claude/skills/change-decision-log/SKILL.md"
+SKILL = ".agents/skills/change-decision-log/SKILL.md"
 TARGET_BRANCH: str = KIT.get("target_branch", "main")  # The branch that PRs target.
 SKIPPED_BRANCHES = "refs/heads/backup/"
 

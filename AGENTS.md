@@ -6,6 +6,9 @@ This rule applies to `AGENTS.md`, skills, decision entries and templates.
 Use short sentences. Use active voice. Use one instruction per sentence.
 Use "must" for a requirement.
 Keep technical names, field names, values, formulas, code and YAML unchanged.
+The STE rule gives the words of a text. The skill `writing-for-agents` gives the structure of a text
+for an agent. Use the two together.
+The STE rule does not apply to an imported skill. Its text stays as its source wrote it.
 <!-- /kit -->
 
 ## 1. Purpose
@@ -22,36 +25,50 @@ Aura (Rockchip RV1126B). [`specs/phase1-bridge.md`](specs/phase1-bridge.md) is t
 | `AGENTS.md` | The root instructions file for coding agents |
 | `CLAUDE.md` | Imports this file. It has no other content. |
 | `decisions/` | Decision log ([`README.md`](decisions/README.md)) and its open work ([`open-work.md`](decisions/open-work.md)) |
-| `tools/` | The doc checks: `check_decision_log.py`, `check_links.py`, `check_private_data.py`, `check_camera_media.py`, `check_line_ends.py` and `check_references.py`, and the kit sync `kit_sync.py`. Their tests are in `tools/tests/`. |
+| `tools/` | The doc checks, the kit sync, the release tool and the skill tools. Their tests are in `tools/tests/`. |
 | `kit.toml` | The values of this repository for the tools, and the kit commit that it took ([section 4](#4-project-rules)) |
 | `plans/` | A local working folder. Git ignores it. |
 | `CITATIONS.md`, `references.bib` | The form of a citation, and the sources of a published or decided thing ([section 5](#5-decision-log)) |
 | `research/` | The research notes and their sources. A module: its `AGENTS.md` holds the rules of a note. Its log is in `research/decisions/`. |
 | `specs/` | The normative documents. Today this is the Phase 1 spec, [`phase1-bridge.md`](specs/phase1-bridge.md). |
 | `pyproject.toml`, `uv.lock` | The Python dev group for the doc checks only. The bridge code is Rust. |
+| `.agents/skills/` | The skills ([section 2](#2-skills)). [`README.md`](.agents/skills/README.md) gives the source of each skill. |
 | `LICENSE` | The MIT licence |
 
 ## 2. Skills
 
 <!-- kit:skills -->
 Load the skill that matches the task.
-If your agent does not support skills, read the file `.claude/skills/<skill>/SKILL.md`.
+If your agent does not support skills, read the file `.agents/skills/<skill>/SKILL.md`.
 The rules in this file also apply.
+The skills are only in `.agents/skills/`.
+Claude Code reads `.claude/skills`, which is a local link to that folder.
+Run `uv run python tools/link_skills.py` once in each clone to make the link.
+Do not add a skill to `.claude/skills`.
+An imported skill comes from another repository. Its folder has an `UPSTREAM.toml` that names the
+source. [`.agents/skills/README.md`](.agents/skills/README.md) gives the source of each skill.
+Do not edit an imported skill. `tools/upstream_skills.py check` fails when its text is not the
+upstream text. Send a fix to the source. Then take the new release with
+`uv run python tools/upstream_skills.py update <name>`.
+Before you add or change a skill, an `AGENTS.md` or a `CLAUDE.md`, load the skill `writing-for-agents`.
 <!-- /kit -->
 
 | Skill | Use it to |
 |---|---|
-| [`commit-files`](.claude/skills/commit-files/SKILL.md) | Make a commit, or add a recording, a camera frame, an image or another large file |
-| [`change-decision-log`](.claude/skills/change-decision-log/SKILL.md) | Add a decision entry, change a status, absorb or supersede an entry, or move a row of a log |
-| [`kit-or-local`](.claude/skills/kit-or-local/SKILL.md) | Change a text of the kit or of the certify contract, or decide whether a rule stays local or goes to the kit as a request |
-| [`lanes-and-worktrees`](.claude/skills/lanes-and-worktrees/SKILL.md) | Give work to lanes or sub-agents, review or merge it, or make or remove a worktree |
+| [`commit-files`](.agents/skills/commit-files/SKILL.md) | Make a commit, or add a recording, a camera frame, an image or another large file |
+| [`change-decision-log`](.agents/skills/change-decision-log/SKILL.md) | Add a decision entry, change a status, absorb or supersede an entry, or move a row of a log |
+| [`kit-or-local`](.agents/skills/kit-or-local/SKILL.md) | Change a text of the kit or of the certify contract, or decide whether a rule stays local or goes to the kit as a request |
+| [`lanes-and-worktrees`](.agents/skills/lanes-and-worktrees/SKILL.md) | Give work to lanes or sub-agents, review or merge it, or make or remove a worktree |
+| [`add-change-note`](.agents/skills/add-change-note/SKILL.md) | Write the change note of a change that a user can see |
+| [`release-version`](.agents/skills/release-version/SKILL.md) | Find the next version, release it, or fix a failed version check |
+| [`writing-for-agents`](.agents/skills/writing-for-agents/SKILL.md) | Write or review a skill, an `AGENTS.md` or a `CLAUDE.md` |
 
 ## 3. Install and Test
 
 Run `uv sync`. It installs the dev group for the doc checks.
 When `Cargo.toml` is in the repository, also run `cargo build`.
 Then run `uv run pre-commit install` once in the clone ([section 8](#8-private-data)).
-It installs the pre-commit hooks, the commit-msg hook and the pre-push hook.
+It installs the pre-commit hooks, the commit-msg hook, the pre-push hook and the hooks that run after a checkout and a merge.
 Run it again in each clone after `.pre-commit-config.yaml` changes.
 Use `uv run` for project commands.
 Do not depend on an activated virtual environment.
@@ -91,11 +108,14 @@ file and each block that `kit.toml` lists in `[kit.hashes]`. A block is the text
 `uv run pytest tools/tests` runs `tools/kit_sync.py check`. It fails when such a text is not the
 kit text.
 To change such a text, add a decision entry, change the text, and run
-`uv run python tools/kit_sync.py propose`. It writes the change into the kit checkout in
-`../project`. The kit change then needs its own PR to freemocap/project. Its commit subject cites
-the entry of this repository.
-To take a newer kit, run `uv run python tools/kit_sync.py pull`. Put the kit commit in the body of
-the commit that takes it.
+`uv run python tools/kit_sync.py propose`. It writes the change into a local checkout of the kit:
+the workspace folder above this repository, or the path in `kit` of `kit.toml`.
+Ask the user before you run `propose`, unless the task names that kit change.
+The kit change then needs its own PR to freemocap/project. Its commit subject cites the entry of
+this repository.
+To take a newer kit, run `uv run python tools/kit_sync.py pull`. It takes the newest kit release.
+Name the kit version and the kit commit in the commit that takes it, for example
+`Take kit version 1.2.0.`
 <!-- /kit -->
 
 <!-- kit:line-ends -->
@@ -134,7 +154,7 @@ A script does not change after its entry is decided. When a step starts to run i
 `tools/`, or to the product package when it imports the product, and add a test.
 The [Rules](decisions/README.md#rules) of the index give the rules for reading a log.
 Before you add or change an entry, a status or a row of a table, load the skill
-[`change-decision-log`](.claude/skills/change-decision-log/SKILL.md). It gives the allowed edits, the status changes and
+[`change-decision-log`](.agents/skills/change-decision-log/SKILL.md). It gives the allowed edits, the status changes and
 the other rules for a change that no tool checks. `tools/check_decision_log.py` checks the tables, the IDs and the
 limits.
 Add one entry for each new decision or measurement.
@@ -147,7 +167,7 @@ user. In a reply or a plan, the path is relative to the repository root or to th
 A commit message cannot hold a working link. In the commit body, write `ADR-<ID>` with no link.
 Cite an entry of another repository with the repository name and `ADR-<ID>`. Also link it with a
 full-SHA permalink when the entry is on the default branch of that repository
-(see the [Rules](.claude/skills/change-decision-log/SKILL.md#rules)).
+(see the [Rules](.agents/skills/change-decision-log/SKILL.md#rules)).
 <!-- /kit -->
 
 <!-- kit:sources -->
@@ -196,6 +216,10 @@ When the repository has a `research/` module, these rules also apply:
   ([ADR-0001](decisions/entries/0001-decision-log-agents-md-and-private-data.md)).
   <!-- /kit -->
   <!-- kit:push-and-attribution -->
+- In the `repos/` folder of the freemocap/project workspace, the workspace `AGENTS.md` also applies.
+  Where the two differ, its rules win for git actions, worktrees, branch names, commit messages and
+  the skill folder.
+- Make or delete a branch, and merge, only with the word of the user. One message can name a list.
 - Do not push to a git remote without the approval of the user. One approval for a PR covers its
   push, its draft PR and its description.
 - Ask the user before any other action that is visible outside this machine, for example a PR
@@ -206,6 +230,21 @@ When the repository has a `research/` module, these rules also apply:
   <!-- /kit -->
 - Open each PR against `main`.
 - Put one kind of change in each PR: "code", "docs" and "CI".
+
+### Versions and releases
+
+<!-- kit:versions -->
+- The version of this repository is SemVer: `MAJOR.MINOR.PATCH`, with the pre-release forms
+  `-alpha.N`, `-beta.N` and `-rc.N` only. The release tag is `v<version>`. Python metadata holds
+  the PEP 440 form of the same version. `__version__` holds the SemVer form, with no `v`.
+- Do not edit a version number by hand. `tools/release.py bump` writes it, through bumpver.
+- A change that alters what a user or a caller gets needs a change note in `changes/`. The kind of
+  the note sets the next version. Use the skill `add-change-note`.
+- A release needs the approval of the user before its tag is pushed. Use the skill
+  `release-version`.
+- A file format has a spec version that the repository of the specs owns. A release of this
+  repository does not change it.
+<!-- /kit -->
 
 ## 7. Tool Calls
 
@@ -229,18 +268,6 @@ Do not write these in a tracked file, a commit message or a PR body:
 - a private URL or a private IP address;
 - a raw dump of `env`, `pip list`, `nvidia-smi` or `docker inspect`.
 
-Do not commit a camera recording (video or audio) or a camera frame (a still image or a raw frame
-from a camera). These files are large, and they can contain private information. The one exception
-is a golden reference file: its path starts with an item of `golden_paths` in the table
-`[check_camera_media]` of `kit.toml`. Load the [`commit-files`](.claude/skills/commit-files/SKILL.md)
-skill before each commit.
-
-- A screenshot that shows a camera image is a camera frame. A chart, a diagram or a UI screenshot
-  that shows no camera image is not a camera frame.
-- A results folder can hold summaries, for example JSON, CSV and Markdown files. It must not hold
-  the media. Keep large media outside the repository.
-- To show a camera frame to the user, give its local path. Do not commit the frame.
-
 - Use paths relative to the repository, for example `../skellycam/`.
 - Give a measurement as a summary with its tool and its version.
 - A report field or a test fake can contain a hostname.
@@ -257,4 +284,9 @@ skill before each commit.
   this warning, tell the user.
 - Turn on secret scanning and push protection for a private repository on the day that it becomes
   public.
+
+Do not commit a camera recording (video or audio) or a camera frame (a still image or a raw frame
+from a camera), except a golden reference file. These files are large, and they can contain private
+information. Load the [`commit-files`](.agents/skills/commit-files/SKILL.md) skill before each
+commit. It gives the rules for camera media.
 <!-- /kit -->

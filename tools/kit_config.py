@@ -20,23 +20,24 @@ KINDS = {
 }
 
 
-def kit_values(root: Path, section: str, keys: dict[str, str]) -> dict:
+def kit_values(root: Path, section: str, keys: dict[str, str], name: str = "kit.toml") -> dict:
     """The table ``[section]`` of ``root/kit.toml``, or {} when there is no ``kit.toml``.
 
-    ``keys`` maps each key of the tool to its kind: a key of ``KINDS``.
+    ``keys`` maps each key of the tool to its kind: a key of ``KINDS``. ``name`` gives another file
+    name in ``root``, for example the ``release.toml`` of the kit itself.
     """
-    path = root / "kit.toml"
+    path = root / name
     if not path.is_file():
         return {}
     with path.open("rb") as file:
         data = tomllib.load(file)
     if not isinstance(data.get(section), dict):
-        raise SystemExit(f"kit.toml: no table [{section}]; add it, also when it is empty")
+        raise SystemExit(f"{name}: no table [{section}]; add it, also when it is empty")
     table = data[section]
     unknown = sorted(set(table) - set(keys))
     if unknown:
-        raise SystemExit(f"kit.toml [{section}]: unknown keys: {', '.join(unknown)}")
+        raise SystemExit(f"{name} [{section}]: unknown keys: {', '.join(unknown)}")
     for key, value in table.items():
         if not KINDS[keys[key]](value):
-            raise SystemExit(f"kit.toml [{section}] {key}: the value must be {keys[key]}")
+            raise SystemExit(f"{name} [{section}] {key}: the value must be {keys[key]}")
     return table

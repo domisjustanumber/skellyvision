@@ -1,11 +1,9 @@
 ---
 name: change-decision-log
-description: Use this skill before you add a decision entry, change the status of an entry, absorb or supersede an entry, edit a decided entry, or move a row between the tables of a decision log. Use it also when the commit hook prints a decision log reminder.
+description: Decision log changes. Use it before you add an entry, change the status of an entry, absorb or supersede an entry, edit a decided entry or move a row between the tables of a log, and when the commit hook prints a decision log reminder.
 ---
 
 # Change the decision log
-
-This skill uses ASD-STE100 Simplified Technical English.
 
 The [Rules](../../../decisions/README.md#rules) of the index give the rules for reading the log. This skill gives
 the rules for a change to a log.
@@ -21,7 +19,8 @@ the rules for a change to a log.
    `README.md`. An `evidence` entry goes in `evidence.md`. A `proposed` entry goes in the Proposed
    table of `README.md`. Each other status goes in `historical.md`.
 5. Apply the [Rules](#rules) to each status change, absorb and edit.
-6. Run `uv run python tools/check_decision_log.py`. It must print no error.
+6. Run `uv run python tools/check_decision_log.py`. It must print no error. When it prints a
+   warning about a limit, read [SIZE-LIMITS.md](SIZE-LIMITS.md) and apply it.
 <!-- /kit -->
 
 ## Rules
@@ -85,32 +84,10 @@ the rules for a change to a log.
   and the full-SHA permalinks. A tool is the source of a rule that it checks.
 - A consolidation entry states the rules that stay from a group of entries, and it supersedes each
   entry of the group. It changes no decision.
-- When the read path or an index is at 90% of its limit or more, first absorb each accepted entry whose rules
-  the absorb documents state. Then
-  write each rule that no absorb document states in the absorb document where it belongs, and
-  absorb its entry.
 - A commit that only makes a workflow, skill, template or tool copy agree with a landed entry
   cites that entry. It needs no entry of its own. A new rule is not a copy.
-- Put long evidence in a tracked file in `evidence/` of the log folder, and link to it. A PR that raises another limit
-  of `tools/check_decision_log.py`, in the tool or in `[check_decision_log]` of `kit.toml`, must add
-  an entry.
-- The size limit of an `open-work.md`, `OPEN_WORK_LIMIT`, is a hard limit. Do not raise it. Do not
-  propose to raise it. When an `open-work.md` reaches its limit again and again, add rules that
-  absorb items or move items out. Do not reword an item only to make it shorter. The one exception is
-  a major consolidation of entries.
-- When an `open-work.md` is at 90% of its limit or more, move items out by kind. Do not reword an
-  item to save characters.
-  1. Work of a later phase moves to the list of work not built in the normative document that owns
-     it. The item becomes a one-line pointer to that list.
-  2. A fact that is not verified on another system moves to the list of facts not verified in the
-     normative document that owns it.
-  3. Work that another repository owns becomes a request to that owner. Delete the item when the
-     owner has the request.
-  4. A low review finding moves to the list of weak points in the normative document that owns the
-     code.
-  5. A question for the user stays until the user answers it.
-
-  `AGENTS.md` names these lists. When a normative document has no such list, add it.
+- The size limits of the log, and what to do near them, are in [SIZE-LIMITS.md](SIZE-LIMITS.md).
+  Read it when `tools/check_decision_log.py` warns about a limit, and before a PR raises a limit.
 - Do not shorten the index row of an entry that you did not write.
 - An ID changes only on a `re-ID:` line of `tools/check_decision_log.py`, to the ID of a new `--new`
   run.

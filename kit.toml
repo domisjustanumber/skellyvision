@@ -6,14 +6,23 @@
 [sync]
 # adopt = ["AGENTS.md#writing-rules"]  # Only these unit IDs of the kit manifest. Default: all units.
 # The bridge runs in no certify run, so it skips the other-systems rule and the certify tree rule.
+# The bridge has no UI, so it skips the UI style unit.
 skip = [
   "AGENTS.md#other-systems",
   ".pre-commit-config.yaml#other-systems-hook",
   "tools/check_other_systems.py",
   "tools/tests/test_other_systems.py",
-  ".claude/skills/verify-on-other-systems/SKILL.md",
+  ".agents/skills/verify-on-other-systems/SKILL.md",
   "certify-tree-rule.toml#certify-tree-rule",
   "certify-tree-rule-cases.toml",
+  "AGENTS.md#ui-style",
+  ".pre-commit-config.yaml#ui-style-hook",
+  "tools/check_ui_style.py",
+  "tools/ui_style_hook.py",
+  "tools/tests/test_check_ui_style.py",
+  ".agents/skills/ui-style-system/SKILL.md",
+  # The kit list of skill sources links the two skipped skills. .agents/skills/README.md keeps its own list.
+  ".agents/skills/README.md#skill-sources",
 ]
 # kit = "../project"  # The path of the freemocap/project checkout.
 
@@ -62,57 +71,87 @@ skipped_folders = ["plans"]  # Folder names that the walk of tools/check_referen
 # self_test = "the self-test of the project"  # The self-test, in the advice of a refusal line.
 # certify_contract = "the certify contract"  # In the refusal line for a new check.
 
+[versioning]
+# Not adopted yet: this repository has no bumpver config, so tools/release.py check passes.
+# The versioned build of the binaries sets the release scheme. Then fill in this table.
+# tag_prefix = "v"  # The text before the version in a release tag.
+# remote = "origin"  # The remote that tools/release.py publish pushes to.
+# release_branches = ["main"]  # The branches that publish pushes. [] allows each branch.
+# code_paths = ["src/"]  # The shipped paths. A PR that changes one needs a change note. Default: none.
+# bumpver = ["uv", "run", "bumpver"]  # The command that runs bumpver (in the dev group).
+# towncrier = ["uv", "run", "towncrier"]  # The command that runs towncrier (in the dev group).
+
 # The table [kit] is written by tools/kit_sync.py pull and propose. Do not edit it.
 [kit]
-commit = "3a09d60a2cf578fa1b07d182b3656c12802219ef"
+commit = "827a36dbf575ed85d10f0c561a9939a39bf538cf"
+version = "1.0.0-alpha.0"
 values = "f29e40a97126c97213429a51734fb9e21977bb93f748ef629f15f8aa0cc280db"
 
 [kit.hashes]
-".claude/skills/change-decision-log/SKILL.md#log-change-rules" = "08ac3e447c96d35636d3d53ed8e47a9134be31a596cd13c95c0e6a291b51c1ec"
-".claude/skills/change-decision-log/SKILL.md#log-change-steps" = "434a452001eb0602ba754a6b4a1d2e34ba671938d6c9ba9bc8c590ae6644ea78"
-".claude/skills/commit-files/SKILL.md" = "e30cd83155ed46be265dff34cd26c76ce5b2a53dcb8597c6f0d75bb09c52a920"
-".claude/skills/kit-or-local/SKILL.md" = "67ffb004f5ca633ffcacce206b26858c362575e64982816793d7808f795636a8"
-".claude/skills/lanes-and-worktrees/SKILL.md" = "87a27c1af4c2599440b42a5bf522fde709d0e2aa0a43466ed3a388c1c0bfc25c"
+".agents/skills/add-change-note/SKILL.md" = "d4e48b0638780e3b333830fa9e05bdaaf1a31045ce68238f898f5e9718d34913"
+".agents/skills/change-decision-log/SIZE-LIMITS.md" = "fa5a6bbc81f2e6d81db0d967faf5abdcab7272ebd04a1f4c8b3896be35bc63d1"
+".agents/skills/change-decision-log/SKILL.md#log-change-rules" = "6b7da82b71145d3ca694ed11c0ec8f140e1dcf05d7c7b0fd8dccd70835765d01"
+".agents/skills/change-decision-log/SKILL.md#log-change-steps" = "9ab1afc525de3134985ffd009f118bab01116743e0c1b77cfc82e317f3dbc8f1"
+".agents/skills/commit-files/SKILL.md" = "64ef3370a9cdf7022be1ccef17560adb0a654de1257301fe372c9291b82b6910"
+".agents/skills/kit-or-local/SKILL.md" = "b99c0688f7e6383ae7cd2984149951d0e8cacc068c8a59e05a9bb5128d73d431"
+".agents/skills/lanes-and-worktrees/SKILL.md" = "4a7b5a35994681bf7ea94e24d3f73cfd53097e270f8dce4955a7c1bbc3c3a7d0"
+".agents/skills/release-version/SKILL.md" = "fe9ba5b0f83fb7a686073f5a99c807edd2f2d2a073a2038831be5f6979890e66"
+".agents/skills/writing-for-agents/LICENSE" = "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
+".agents/skills/writing-for-agents/SKILL-MECHANICS.md" = "c768e6307c7c10728c401c213f2c4ba71c542127eeb7ad2956aabd15a0fa0059"
+".agents/skills/writing-for-agents/SKILL.md" = "551adca942227b44192edba88acd4e8db911f0121ce58ad16944ccf6a896a74a"
+".agents/skills/writing-for-agents/UPSTREAM.toml" = "24ea24afc12b0e739ce9fb37a2098aea3bc8efbae2860ae1796a9243861e3b7c"
+".agents/skills/writing-for-agents/agents/openai.yaml" = "eacb24b2a618cfb81dacb0416f4fdd75ddf3a8060f8ddb99aae1b1e301907e4b"
 ".gitattributes#line-ends" = "5ff3ed9bd1a535220169721be60a4fd39e4625386cfc880d8416a465ed5e931e"
 ".github/workflows/doc-checks.yml" = "5a61563cba4cba4c8659c07fa678735301a456be244ba9deee49d87afd030527"
 ".github/workflows/secrets.yml" = "d900f1bf090f805d44da00f88a545099115960d0ddd4f281a18a575248fb8d11"
-".gitignore#ignores" = "811e062ad60ff16c09ca32a9d316fb8f96e6a8adca8c7253fe6e2dd2346df033"
+".github/workflows/versions.yml" = "cd07e5c86be2c7f11e063f996449ca4706c50504350b43ab355b8ff5cc58161f"
+".gitignore#ignores" = "e5ed2fee3537c63a9ec43c460f5a49af7543c17193fbe1b483d7cb10d42386d4"
 ".gitleaks.toml#gitleaks-config" = "b68c7b85f94590da2631cc3bf62b667163aa0d943460e0c19010b58b08b6637e"
 ".pre-commit-config.yaml#gitleaks-hook" = "66032979eaa023970680af93b12e7e1fafb08aa41e0eda660b56fac9213e789f"
-".pre-commit-config.yaml#local-hooks" = "000d530c2ec851d36e6f00f25f8966b4d6b81fde8a550cef416e1db902e9eebf"
-"AGENTS.md#decision-log" = "fa53bd2902224aae86fa2f82a051a004f47542ed4f80c58902554b0867c80549"
-"AGENTS.md#kit-text" = "14778b6220fe852d0ebfacc07030544f2c47c937f96a98f0c7cdaf09cade77ac"
+".pre-commit-config.yaml#local-hooks" = "0ca10ac7237f9717a096e3d53009779ba93f856b0555f0a12acbea648f9a2f2d"
+"AGENTS.md#decision-log" = "5488bcd55af95cd8ce709bc35b076c42c3c6c8f2eb944d81b01e743756343282"
+"AGENTS.md#kit-text" = "f59ee971f1c2b897400aeac72bab8b5017a7e566b3d574c07e1f6f6e5b48d8f2"
 "AGENTS.md#line-ends" = "efd65fe70060456f6329529f4f48bb8aa9e216fe54e1bf33d07d963918c80a48"
 "AGENTS.md#plans-folder" = "0ae7834c5720729a5ceffae6a84a204815ded4c27ec7b63d1b46e6472e50f741"
-"AGENTS.md#private-data" = "26e8fe6fb17d6d47fe3c8bad7c8be2e5974974a8ea85fd87927373b26c5aa6f5"
-"AGENTS.md#push-and-attribution" = "4b558027814228f23ca2e368faaf6f6adee0ca65830559477062c24effe2ecab"
-"AGENTS.md#skills" = "335384096aeb7c85b3ff96277e9f652787fae6db7953b631dc4429f0092adbe1"
+"AGENTS.md#private-data" = "c1d3d2a8654c15bf75ccff9f63b91940b58b7f78abf606fce7d20fa980fbf1c1"
+"AGENTS.md#push-and-attribution" = "1b8c4327cb71c09d33309ee2e6292f95e01d0369a2191c438b8b84d0f17000ff"
+"AGENTS.md#skills" = "ff807919e15e17675d29430395766634b375462d8b93cddd5e32e5edf39e1662"
 "AGENTS.md#sources" = "565e1c8f620098c2d15a503fdec5b7f47382211c7355bcedee8f724f4558426e"
 "AGENTS.md#tests" = "700c0ea5893ad8c4ec58c0db1f1affab051bcd8179de542357670f32652ea538"
 "AGENTS.md#tool-calls" = "9952d10d703cd9e1c93a8ac57809adb428db46e7afd85c3ef486f04ac79186a3"
-"AGENTS.md#writing-rules" = "abbd8c642d92191178e2305ba75a462de3b001a53365e5b5316aa004284cf879"
+"AGENTS.md#versions" = "361b6d12badc9b80eaa1581b674282950068c216f06b3364c5d7cd9ab3347282"
+"AGENTS.md#writing-rules" = "9a53858c58e0c7fb222ef4a18832dfb3372107f79f679cc766905ba4f924dfb6"
 "CITATIONS.md" = "4ef598059d4ac52fe52b411f8057ff546fd81d86973608174c334033ed0d202b"
-"decisions/README.md#reading-rules" = "e3626a0190ff72885a529700b7166dc301f9cc336940c002a02fadc23b790fc4"
+"decisions/README.md#reading-rules" = "e854048bb7e120d4f276ed7aaedea32eb8014d0572f7ee3a6f9ecdee723f1b5e"
 "decisions/evidence.md#evidence-intro" = "b59149330913b70baf3ef90ed1702dfc262f0766bf2850b84d2e608f266c7cdd"
 "decisions/historical.md#historical-intro" = "01d42a29ca311bb750f0bf614b79de414cf96cd039dc1349bab394db7040e2d1"
-"decisions/template.md" = "da48ff55fca85d1fc12f7c21b65ce6e38efef877d46da8f28519f91b024c7c36"
+"decisions/template.md" = "37ff66a68f1bf94c3620db85e83c96bfe3e21a02a56f365fed7d8fd77be54ac7"
 "tools/check_ai_attribution.py" = "84f333261878045d7060e6bed5d530ba95ec561b0063a1a55cf48d85523b6253"
 "tools/check_camera_media.py" = "56a00c42fcc6edd277bc5cdc67165e170b356eeb5d28d78b9abf0bf37dc4c170"
-"tools/check_decision_log.py" = "de5e316c5ce67a744add75db6494fffea9671cc9c2cecbcf0d2ef72af11dc737"
+"tools/check_decision_log.py" = "b9d8061506466c1ed8cbd85327df77f3ff5fad6e92cb60954a3bd893e2e41440"
 "tools/check_line_ends.py" = "5154177ac022069d05b392eee4f92dde466c0b8c464cfc88b966f33bdd96c11a"
-"tools/check_links.py" = "cb32fa8513010058711ecee52ac5b0ddd1688878393cddda31eeb44223b53969"
+"tools/check_links.py" = "0f962716b23b26f183d776cb8460433d69c3bc5ef7c17b1e9855882ac3756524"
 "tools/check_private_data.py" = "e4e0c76d9130a6ea7e4f637d7bffbc8b5413d85dad145e2e19fbaf6a7d68b67d"
-"tools/check_references.py" = "49b5181996b986d89450973c86f71feefe43f1fbb63b2ff3a08e132a5bd89636"
-"tools/kit_config.py" = "d030e5614f1ae4209438b7ca8581defa952b7fc9b018638c5e065228455746c7"
-"tools/kit_sync.py" = "8a0a20f2117be973663c0ca07f8c47c2da749712a9d44f87583ce77109922f08"
+"tools/check_references.py" = "d2205bad997246ace8b6f0ae19f9bc6975ed6dfc62774fbd16a8187a02e1ed94"
+"tools/kit_config.py" = "a224467a6f451176a989ebd546604e5918de01086241b339f85b7b4d900f8398"
+"tools/kit_sync.py" = "ae36febe7ef605a70d1e757223ea768afd92852d2dc6656c972542674a6fb534"
+"tools/link_skills.py" = "06a1300088e85ff929af720ed581c6fa03909a5d75e58e8b2328d730d2e934c3"
+"tools/move_agent_history.py" = "53b2390978523362747658175e9c66a92e5193f50b2385ed9fadc01aaa3626c1"
+"tools/release.py" = "e8a5242152412b82c3e04dac62e450968f93c0e6a69384b754fdfb5e7aa790ba"
 "tools/test_references.py" = "696cb3a7d9774a411183ee19e9ba51698c4e2bf33aa8b38a53ed41a2645959e6"
 "tools/tests/conftest.py" = "c75d4f61e97a6b96e3ce9b67641621459e51ff29ddaf0095282ce0d77d2d11ee"
 "tools/tests/test_camera_media.py" = "f5296c9f74bd054eb9799313315d1c2517cf21a836348b8406418df641ef711b"
 "tools/tests/test_check_ai_attribution.py" = "f197963b5b68005e7949d5e553a098e3f23ce7bbf2944a19f7b178bbdece45da"
-"tools/tests/test_decision_log.py" = "b4b485035407d07052b8859d8e7242eab6f4664fbc0576e32ada8e490d381b3a"
-"tools/tests/test_kit_sync.py" = "be8657f108adddc118d5e733120d9998a07f3a733bf4de803d24e1e2f9946e9c"
+"tools/tests/test_decision_log.py" = "44fce60945e4e28ed3ec3f2a5b0c03c7792c221a642dd1e5649a953e68e4e7b4"
+"tools/tests/test_kit_sync.py" = "223ac31aaa656444eb07816ff214432a599636e08c9677ea8fe4cb4afcd93dd2"
 "tools/tests/test_line_ends.py" = "da6929899ad275bfb756c37afa39e5c0e8ce7fd82af4ff493bff1ecd6373dbce"
-"tools/tests/test_links.py" = "3261f5ea4f46120a0fc0e111836f9e72cd2fcc7d5e9b8d0f207569015a1a3bce"
+"tools/tests/test_link_skills.py" = "f99fc8e8223577095aad1c4213aca1ebde5c2f2d092330eab51eda3b6a681eeb"
+"tools/tests/test_links.py" = "8d90d22d7944f2dbc5114a50e4db7c435ffaf295587e15efd3b388cdcfa040bd"
+"tools/tests/test_move_agent_history.py" = "8ad137cb9f95a02327e7210c6f73ccd3406de837d4659886c4097f07733b4760"
 "tools/tests/test_private_data.py" = "c56c6c048d048d5ccd4a5ca67f034a2efa0f1fe8506012a190b566f9d8b9abff"
 "tools/tests/test_references_repo.py" = "093d8c6b33de4e24a57aa87713efa6569b96285e9345412c5b45ad53e413f754"
+"tools/tests/test_release.py" = "e48f3f2edc06bc762b5e671238af85490417476b7b2a88a70aeb9db92faa7a43"
 "tools/tests/test_tools_import_no_product.py" = "3358386e689cc71f6e82796ede8bdc968aca342df289038d3afc4c9e1ea4434f"
+"tools/tests/test_upstream_skills.py" = "a3eb03a890601d6d48c85ba0dd1dcd7139d349562e3911f1e9f431bdb8a9c4ce"
+"tools/upstream_skills.py" = "42ac32e574b0de089e34b98a44c69c61c86e3761247c039569556b77296db47e"
+"towncrier.toml" = "7805a9fc60da19835fea50da8f10afb3092544ee641e5b424a119b1932c7d171"

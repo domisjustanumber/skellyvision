@@ -1,0 +1,41 @@
+# The version checks of a PR and of a release tag (decision 0001). Kit text: the same in each repo.
+# tools/release.py reads the table [versioning] of kit.toml. A repository with no bumpver config passes.
+name: Versions
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: read
+
+jobs:
+  change-note:
+    name: Change note
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no-change-note')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # The tool uses only the standard library and the git CLI.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13.18"
+      # A PR that changes a path of code_paths needs a change note, or the label no-change-note.
+      - run: python tools/release.py check --notes "origin/$GITHUB_BASE_REF"
+
+  tag:
+    name: Tag matches the version files
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13.18"
+      - run: python tools/release.py check --tag "$GITHUB_REF_NAME"

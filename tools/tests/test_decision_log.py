@@ -266,7 +266,7 @@ def test_replaced_evidence_is_historical(tmp_path: Path) -> None:
 def test_staged_reminder() -> None:
     assert cdl.staged_reminder(["decisions/entries/0001-x.md", "decisions/README.md", "a.py"]) == (
         "decision log: the commit changes decisions/entries/0001-x.md and 1 more. The rules for an entry, a status"
-        " and a row are in the skill change-decision-log (.claude/skills/change-decision-log/SKILL.md)."
+        " and a row are in the skill change-decision-log (.agents/skills/change-decision-log/SKILL.md)."
     )
     assert cdl.staged_reminder(["decisions/open-work.md", "decisions/evidence/x.md", "tools/a.py", ""]) is None
 
