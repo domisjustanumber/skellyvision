@@ -1,0 +1,212 @@
+# Builds the gige-bridge program for each target, with the version of Cargo.toml in it
+# (decision K9QQ). A push of the tag v<version> also makes a GitHub release of this repository with
+# the programs. Only the release job can write, and only to the releases of this repository. It
+# uses the GITHUB_TOKEN of the run and no other secret.
+name: Binaries
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v[0-9]*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binaries-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  RUST_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+  # The release profile keeps line tables for local profiling. The published programs drop them.
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      label: ${{ steps.v.outputs.label }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The version is the one of Cargo.toml. A tag must be v<that version>. A build that is not
+      # from a tag adds the commit to the names of its files, not to the program.
+      - id: v
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]]; then
+            echo "::error::Cargo.toml version $version is not SemVer with -alpha.N, -beta.N or -rc.N"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "::error::The tag $GITHUB_REF_NAME is not v$version, the version of Cargo.toml"
+              exit 1
+            fi
+            label="$version"
+          else
+            label="$version+g${GITHUB_SHA::7}"
+          fi
+          if [[ "$version" == *-* ]]; then prerelease=true; else prerelease=false; fi
+          {
+            echo "version=$version"
+            echo "label=$label"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version $version, files named $label"
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # x86_64 is the laptop. aarch64 is the LuckFox Aura (RV1126B) and the RK3588 board.
+        arch: [x86_64, aarch64]
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-gnu
+      # zig links against glibc 2.31, so the programs run on each system with glibc 2.31 or newer.
+      GLIBC: "2.31"
+      NAME: gige-bridge-${{ needs.version.outputs.label }}-linux-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.7" # The same uv in each repo. A release at least 14 days old.
+      # cargo-zigbuild links with zig, so one Linux runner builds each Linux target for an old glibc.
+      # The v4l2 bindings need libclang, which the runner image has.
+      - name: Install cargo-zigbuild and zig
+        run: |
+          uv venv "$RUNNER_TEMP/zig"
+          uv pip install --python "$RUNNER_TEMP/zig/bin/python" cargo-zigbuild==0.24.1 ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: cargo zigbuild --release --locked --target "$TARGET.$GLIBC"
+      - name: Check the glibc floor
+        run: |
+          bin="target/$TARGET/release/gige-bridge"
+          file "$bin"
+          newest="$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
+          echo "Newest glibc symbol: $newest"
+          if [[ "$(printf '%s\n%s\n' "$newest" "$GLIBC" | sort -V | tail -1)" != "$GLIBC" ]]; then
+            echo "::error::The program needs glibc $newest, which is newer than $GLIBC"
+            exit 1
+          fi
+      - name: Check the version in the program
+        if: matrix.arch == 'x86_64'
+        run: |
+          out="$("target/$TARGET/release/gige-bridge" --version)"
+          echo "$out"
+          test "$out" = "gige-bridge ${{ needs.version.outputs.version }}"
+      - name: Package
+        run: |
+          mkdir -p "dist/$NAME"
+          cp "target/$TARGET/release/gige-bridge" LICENSE README.md "dist/$NAME/"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows x86_64
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      # Link the C runtime into the program, so that Windows needs no Visual C++ runtime install.
+      RUSTFLAGS: -C target-feature=+crt-static
+      NAME: gige-bridge-${{ needs.version.outputs.label }}-windows-x86_64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Check the version in the program
+        run: |
+          out="$("target/$TARGET/release/gige-bridge.exe" --version)"
+          echo "$out"
+          test "$out" = "gige-bridge ${{ needs.version.outputs.version }}"
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "dist/$env:NAME" | Out-Null
+          Copy-Item "target/$env:TARGET/release/gige-bridge.exe", LICENSE, README.md "dist/$env:NAME/"
+          Compress-Archive -Path "dist/$env:NAME" -DestinationPath "dist/$env:NAME.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  bundle:
+    name: Release files
+    needs: [version, linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      NAME: gige-bridge-${{ needs.version.outputs.label }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gige-bridge-*
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}-release
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, bundle]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gige-bridge-${{ needs.version.outputs.label }}-release
+          path: dist
+      # gh writes only to this repository, with the token of this run. --verify-tag stops it when
+      # the tag is not on GitHub, so it never makes a tag.
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          flags=(--verify-tag --title "$GITHUB_REF_NAME" --generate-notes)
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
