@@ -29,6 +29,7 @@ These entries wait for a decision of the user. Section is the section or area of
 
 | # | Decision | Section | Status |
 |---|----------|---------|--------|
+| [K9QQ](entries/K9QQ-ci-builds-and-tag-releases-of-the-programs.md) | CI builds the programs for Windows, Linux x86_64 and Linux aarch64 with the `Cargo.toml` version; a tag `v<version>` makes a GitHub release | `ci` | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).
