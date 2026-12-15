@@ -233,7 +233,7 @@ jobs:
                 gawk texinfo libssl-dev bison flex fakeroot cmake unzip gperf autoconf pkg-config \
                 lz4 gettext libtool automake autoconf-archive python2 python3 python-is-python3 \
                 scons device-tree-compiler libncurses-dev bc rsync cpio file wget squashfs-tools \
-                xz-utils patch perl ca-certificates locales time \
+                xz-utils bzip2 curl patch perl ca-certificates locales time \
               && rm -rf /var/lib/apt/lists/* \
               && locale-gen en_US.UTF-8 \
               && groupadd -o -g "$GID" builder && useradd -o -m -u "$UID" -g "$GID" builder
