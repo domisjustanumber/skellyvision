@@ -216,18 +216,40 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo mkdir -p "$WORK"
           sudo chown "$USER" "$WORK"
-          mkdir -p "$WORK/dl" "$WORK/ccache"
-          ln -sfn "$WORK/ccache" "$HOME/.buildroot-ccache"
+          mkdir -p "$WORK/dl" "$WORK/ccache" "$WORK/home"
+          ln -sfn "$WORK/ccache" "$WORK/home/.buildroot-ccache"
           df -h / /mnt
-      # The packages of the SDK Quick Start, for Ubuntu 24.04.
-      - name: Install the SDK host packages
+      # The SDK needs Python 2 (repo, and the U-Boot packing), which Ubuntu 24.04 does not have.
+      # So the SDK steps run in an Ubuntu 22.04 container with the packages of the SDK Quick Start,
+      # as the runner user. sdk-run runs one command in it, in the current folder.
+      - name: Make the SDK build container
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends \
-            git ssh make gcc gcc-multilib g++-multilib expect g++ gawk texinfo libssl-dev bison \
-            flex fakeroot cmake unzip gperf autoconf pkg-config lz4 gettext libtool automake \
-            autoconf-archive python3 python-is-python3 scons device-tree-compiler libncurses-dev \
-            bc rsync cpio file wget squashfs-tools zip
+          docker build -q -t aura-build --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" - <<'EOF'
+          FROM ubuntu:22.04
+          ARG UID
+          ARG GID
+          RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
+                --no-install-recommends git ssh make gcc gcc-multilib g++-multilib expect g++ \
+                gawk texinfo libssl-dev bison flex fakeroot cmake unzip gperf autoconf pkg-config \
+                lz4 gettext libtool automake autoconf-archive python2 python3 python-is-python3 \
+                scons device-tree-compiler libncurses-dev bc rsync cpio file wget squashfs-tools \
+                xz-utils patch perl ca-certificates locales time \
+              && rm -rf /var/lib/apt/lists/* \
+              && locale-gen en_US.UTF-8 \
+              && groupadd -o -g "$GID" builder && useradd -o -m -u "$UID" -g "$GID" builder
+          ENV LANG=en_US.UTF-8
+          USER builder
+          EOF
+          cat > "$RUNNER_TEMP/sdk-run" <<'EOF'
+          #!/bin/bash
+          exec docker run --rm -e HOME=/mnt/aura/home -e BR2_DL_DIR -e LABEL \
+            -v /mnt/aura:/mnt/aura -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$PWD" aura-build "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/sdk-run"
+          echo "SDK_RUN=$RUNNER_TEMP/sdk-run" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/sdk-run" bash -c 'id; python2 --version; gcc --version | head -1'
+      - name: Install the packaging tools
+        run: command -v zip || { sudo apt-get update -q && sudo apt-get install -y -q zip; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gige-bridge-${{ needs.version.outputs.label }}-linux-aarch64
@@ -261,23 +283,17 @@ jobs:
           rm "$WORK/dl/sdk.tar.gz"
           find "$WORK/sdk" -maxdepth 3 -not -path '*/.repo/*/*' | sort | head -60
           # The SDK archive holds only the repo mirror (.repo). The sources come from a local repo
-          # sync, with no network. The repo tool of the SDK needs Python 2, which Ubuntu 24.04 does
-          # not have, so the sync runs in an Ubuntu 22.04 container.
+          # sync, with no network.
           if [[ -z "$(find "$WORK/sdk" -path '*/project/build.sh' -not -path '*/.repo/*' -print -quit)" ]]; then
             repo_dir="$(dirname "$(find "$WORK/sdk" -maxdepth 3 -type d -name .repo -print -quit)")"
             test -f "$repo_dir/.repo/repo/repo"
-            docker run --rm -v "$repo_dir:/sdk" -w /sdk -e HOME=/tmp ubuntu:22.04 bash -euc '
-              apt-get update -q >/dev/null
-              DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-                python2 git ca-certificates >/dev/null
-              ln -sf /usr/bin/python2 /usr/bin/python
+            cd "$repo_dir"
+            "$SDK_RUN" bash -euc '
               git config --global user.name "SkellyVision CI"
               git config --global user.email ci@invalid
               git config --global color.ui false
-              git config --global --add safe.directory "*"
               python2 .repo/repo/repo sync -l -j"$(nproc)"
             '
-            sudo chown -R "$(id -u):$(id -g)" "$repo_dir"
           fi
           du -sh "$WORK/sdk"
           df -h /mnt
@@ -365,12 +381,12 @@ jobs:
           # link that the menu makes, to the board config of tools/aura_image.py.
           ln -rfs "$(find project/cfg -name "$BOARD")" .BoardConfig.mk
           ls -la .BoardConfig.mk
-          ./build.sh all
+          "$SDK_RUN" ./build.sh all
           # The A/B state of U-Boot is in misc. A zero misc partition clears the state that an
           # earlier image left there, and U-Boot starts again with slot A.
           img="$SDK_TOP/output/image"
           truncate -s 1M "$img/misc.img"
-          ./build.sh updateimg
+          "$SDK_RUN" ./build.sh updateimg
           ls -la "$img"
           echo "IMG=$img" >> "$GITHUB_ENV"
       - name: Put the Buildroot downloads and compiler cache in the cache
@@ -402,8 +418,9 @@ jobs:
           [image.boot]
           filename=boot.img
           EOF
-          "$rauc" bundle --cert "$RAUC_KEYS/cert.pem" --key "$RAUC_KEYS/key.pem" "$b" "dist/$NAME.raucb"
-          "$rauc" info --keyring "$RAUC_KEYS/cert.pem" "dist/$NAME.raucb"
+          "$SDK_RUN" "$rauc" bundle --cert "$RAUC_KEYS/cert.pem" --key "$RAUC_KEYS/key.pem" "$b" "$b.raucb"
+          "$SDK_RUN" "$rauc" info --keyring "$RAUC_KEYS/cert.pem" "$b.raucb"
+          mv "$b.raucb" "dist/$NAME.raucb"
       - name: Package
         run: |
           mkdir -p "dist/$NAME"
