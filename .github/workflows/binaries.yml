@@ -323,10 +323,12 @@ jobs:
           find "$top/project/cfg" -name 'BoardConfig*.mk' | sort
           python3 tools/aura_image.py --sdk "$top" --bridge "$BRIDGE" \
             --keyring "$RAUC_KEYS/cert.pem" --label "$LABEL" --overlay-dest "$WORK/overlay" \
+            --base-config BoardConfig-EMMC-RK801-Luckfox_Aura-Buildroot.mk \
             > "$RUNNER_TEMP/prepare.txt"
           cat "$RUNNER_TEMP/prepare.txt"
           board="$(tail -1 "$RUNNER_TEMP/prepare.txt")"
           test -n "$board"
+          cat "$(find "$top/project/cfg" -name "$board")"
           echo "SDK_TOP=$top" >> "$GITHUB_ENV"
           echo "BOARD=$board" >> "$GITHUB_ENV"
           echo "Board config: $board"
