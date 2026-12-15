@@ -260,15 +260,24 @@ jobs:
           tar -xzf "$WORK/dl/sdk.tar.gz" -C "$WORK/sdk"
           rm "$WORK/dl/sdk.tar.gz"
           find "$WORK/sdk" -maxdepth 3 -not -path '*/.repo/*/*' | sort | head -60
-          # The Rockchip SDK archive can hold only the repo mirror (.repo). Then the sources come
-          # from a local repo sync, with no network.
-          if [[ -z "$(find "$WORK/sdk" -path '*/project/build.sh' -print -quit)" ]]; then
+          # The SDK archive holds only the repo mirror (.repo). The sources come from a local repo
+          # sync, with no network. The repo tool of the SDK needs Python 2, which Ubuntu 24.04 does
+          # not have, so the sync runs in an Ubuntu 22.04 container.
+          if [[ -z "$(find "$WORK/sdk" -path '*/project/build.sh' -not -path '*/.repo/*' -print -quit)" ]]; then
             repo_dir="$(dirname "$(find "$WORK/sdk" -maxdepth 3 -type d -name .repo -print -quit)")"
-            test -x "$repo_dir/.repo/repo/repo"
-            git config --global user.name "SkellyVision CI"
-            git config --global user.email "ci@invalid"
-            git config --global color.ui false
-            (cd "$repo_dir" && ./.repo/repo/repo sync -l -j"$(nproc)")
+            test -f "$repo_dir/.repo/repo/repo"
+            docker run --rm -v "$repo_dir:/sdk" -w /sdk -e HOME=/tmp ubuntu:22.04 bash -euc '
+              apt-get update -q >/dev/null
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+                python2 git ca-certificates >/dev/null
+              ln -sf /usr/bin/python2 /usr/bin/python
+              git config --global user.name "SkellyVision CI"
+              git config --global user.email ci@invalid
+              git config --global color.ui false
+              git config --global --add safe.directory "*"
+              python2 .repo/repo/repo sync -l -j"$(nproc)"
+            '
+            sudo chown -R "$(id -u):$(id -g)" "$repo_dir"
           fi
           du -sh "$WORK/sdk"
           df -h /mnt
