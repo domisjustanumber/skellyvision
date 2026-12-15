@@ -1,0 +1,172 @@
+#!/bin/sh
+# RAUC custom bootloader backend for the Rockchip U-Boot A/B scheme (CONFIG_ANDROID_AB).
+#
+# U-Boot keeps the A/B state in the AvbABData block at byte 2048 of the misc partition:
+#   0  magic "\0AB0"         4  version major, minor   6  2 reserved bytes
+#   8  slot A: priority, tries_remaining, successful_boot, reserved
+#  12  slot B: the same 4 bytes
+#  16  last_boot              17 11 reserved bytes
+#  28  CRC-32 of bytes 0..27, big-endian
+# U-Boot boots the bootable slot with the higher priority. A slot is bootable when its priority is
+# more than 0 and it has successful_boot set or tries_remaining more than 0. U-Boot decreases
+# tries_remaining on each boot of a slot that has no successful_boot. When it gets to 0, U-Boot
+# boots the other slot. This script reads and writes that block for RAUC.
+#
+# RAUC calls: get-primary | set-primary <A|B> | get-state <A|B> | set-state <A|B> <good|bad>
+# RAUC finds the booted slot itself, from root= of the kernel command line.
+# RAUC_AB_MISC changes the misc device, for tests.
+
+set -eu
+
+MISC="${RAUC_AB_MISC:-/dev/block/by-name/misc}"
+OFFSET=2048
+MAX_PRIORITY=15
+MAX_TRIES=7
+
+die() {
+	echo "rockchip-ab: $*" >&2
+	exit 1
+}
+
+# Print the 32 bytes of the block as decimal numbers, one on each line.
+read_block() {
+	dd if="$MISC" bs=1 skip="$OFFSET" count=32 2>/dev/null | od -An -v -tu1 | tr -s ' ' '\n' | sed '/^$/d'
+}
+
+# CRC-32 (IEEE) of stdin, as 8 hex digits. gzip writes it little-endian in its trailer.
+crc32() {
+	gzip -c -n | tail -c 8 | head -c 4 | od -An -v -tx1 | tr -d ' \n' |
+		sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/'
+}
+
+# Load the block into the variables B0 .. B31. A block with a wrong magic or CRC gets the default
+# state of U-Boot: slot A priority 15, slot B priority 14, 7 tries each, no successful boot.
+load() {
+	i=0
+	for b in $(read_block); do
+		eval "B$i=$b"
+		i=$((i + 1))
+	done
+	[ "$i" -eq 32 ] || die "cannot read 32 bytes at offset $OFFSET of $MISC"
+	stored=$(printf '%02x%02x%02x%02x' "$B28" "$B29" "$B30" "$B31")
+	actual=$(dd if="$MISC" bs=1 skip="$OFFSET" count=28 2>/dev/null | crc32)
+	if [ "$B0" -ne 0 ] || [ "$B1" -ne 65 ] || [ "$B2" -ne 66 ] || [ "$B3" -ne 48 ] ||
+		[ "$stored" != "$actual" ]; then
+		echo "rockchip-ab: no valid A/B data in $MISC, using the U-Boot default" >&2
+		i=0
+		while [ "$i" -lt 32 ]; do
+			eval "B$i=0"
+			i=$((i + 1))
+		done
+		B1=65 B2=66 B3=48 B4=1 B5=0
+		B8=$MAX_PRIORITY B9=$MAX_TRIES B10=0
+		B12=$((MAX_PRIORITY - 1)) B13=$MAX_TRIES B14=0
+	fi
+}
+
+# Write B0 .. B27 and a new CRC back to the misc partition, then flush it to the device.
+store() {
+	tmp=$(mktemp)
+	i=0
+	while [ "$i" -lt 28 ]; do
+		eval "v=\$B$i"
+		printf "\\$(printf '%03o' "$v")" >>"$tmp"
+		i=$((i + 1))
+	done
+	crc=$(crc32 <"$tmp")
+	for h in $(echo "$crc" | sed 's/../& /g'); do
+		printf "\\$(printf '%03o' "0x$h")" >>"$tmp"
+	done
+	dd if="$tmp" of="$MISC" bs=1 seek="$OFFSET" count=32 conv=notrunc,fsync 2>/dev/null ||
+		die "cannot write $MISC"
+	rm -f "$tmp"
+	sync
+}
+
+# Byte index of the first metadata byte of a slot name.
+slot_base() {
+	case "$1" in
+	A) echo 8 ;;
+	B) echo 12 ;;
+	*) die "unknown slot '$1', expected A or B" ;;
+	esac
+}
+
+other() {
+	case "$1" in
+	A) echo B ;;
+	B) echo A ;;
+	esac
+}
+
+get() {
+	eval "echo \$B$(($(slot_base "$1") + $2))"
+}
+
+set_byte() {
+	eval "B$(($(slot_base "$1") + $2))=$3"
+}
+
+bootable() {
+	[ "$(get "$1" 0)" -gt 0 ] && { [ "$(get "$1" 2)" -eq 1 ] || [ "$(get "$1" 1)" -gt 0 ]; }
+}
+
+cmd="${1:-}"
+case "$cmd" in
+get-primary)
+	load
+	if bootable A && { ! bootable B || [ "$(get A 0)" -ge "$(get B 0)" ]; }; then
+		echo A
+	elif bootable B; then
+		echo B
+	else
+		die "no bootable slot"
+	fi
+	;;
+set-primary)
+	slot="${2:-}"
+	slot_base "$slot" >/dev/null
+	load
+	o=$(other "$slot")
+	set_byte "$slot" 0 "$MAX_PRIORITY"
+	set_byte "$slot" 1 "$MAX_TRIES"
+	set_byte "$slot" 2 0
+	if [ "$(get "$o" 0)" -ge "$MAX_PRIORITY" ]; then
+		set_byte "$o" 0 $((MAX_PRIORITY - 1))
+	fi
+	store
+	;;
+get-state)
+	slot="${2:-}"
+	slot_base "$slot" >/dev/null
+	load
+	if [ "$(get "$slot" 0)" -gt 0 ] && [ "$(get "$slot" 2)" -eq 1 ]; then
+		echo good
+	else
+		echo bad
+	fi
+	;;
+set-state)
+	slot="${2:-}"
+	state="${3:-}"
+	slot_base "$slot" >/dev/null
+	load
+	case "$state" in
+	good)
+		bootable "$slot" || die "slot $slot is not bootable, so it cannot be marked good"
+		set_byte "$slot" 1 0
+		set_byte "$slot" 2 1
+		;;
+	bad)
+		set_byte "$slot" 0 0
+		set_byte "$slot" 1 0
+		set_byte "$slot" 2 0
+		;;
+	*) die "unknown state '$state', expected good or bad" ;;
+	esac
+	store
+	;;
+*)
+	die "usage: $0 get-primary | set-primary <A|B> | get-state <A|B> | set-state <A|B> <good|bad>"
+	;;
+esac

@@ -1,0 +1,71 @@
+# S83C — CI builds a LuckFox Aura eMMC image with A/B slots and RAUC updates
+
+**Status:** proposed, 2026-12-15 (user asked for a Buildroot image of the LuckFox Aura with A/B updates).
+
+## Decision
+
+1. The job `aura` of `.github/workflows/binaries.yml` builds an eMMC image of the LuckFox Aura from
+   the LuckFox Aura SDK (Buildroot) and the aarch64 `gige-bridge` of the same run. It runs on a
+   tag, on a manual run, and when a change touches `images/luckfox-aura/`,
+   `tools/aura_image.py`, `tools/fetch_drive_file.py` or `binaries.yml`.
+2. **Files.** The job gives `gige-bridge-<label>-luckfox-aura-emmc.zip` (the full `update.img`) and
+   `gige-bridge-<label>-luckfox-aura-emmc.raucb` (a signed RAUC bundle). `SHA256SUMS` lists them
+   and a tag release holds them.
+3. **Layout.** The eMMC keeps the LuckFox `env`, `idblock` and `uboot`, then `misc`, two kernel
+   slots, two root slots and a `userdata` partition with the rest. Each root slot is read-only
+   squashfs. Only `userdata` is written in use. The layout is in
+   [`images/luckfox-aura/README.md`](../../images/luckfox-aura/README.md).
+4. **Boot counting.** U-Boot uses its Android A/B code (`CONFIG_ANDROID_AB`) with the A/B state in
+   `misc`. It sets `root=` to the slot that it boots and falls back to the other slot after 7 boots
+   that do not mark the slot good. The RAUC custom back end
+   `/usr/lib/rauc/rockchip-ab` reads and writes that state. The start-up script
+   `S98rauc-mark-good` marks the slot good.
+5. **Updates.** RAUC writes the slot that is not in use. One bundle holds the kernel and the root
+   file system, with the program in the root file system. RAUC does not update U-Boot.
+6. **Signing.** The secrets `AURA_RAUC_KEY` and `AURA_RAUC_CERT` give the bundle key and the
+   certificate that goes into the image. Without them, the job makes a development key for each run
+   and keeps it in the runner only. No private key goes into the repository.
+7. **SDK.** The job downloads `Luckfox_Aura_SDK_202611.tar.gz` from Google Drive with
+   `tools/fetch_drive_file.py`, checks the SHA-256 that LuckFox publishes, and keeps it in the
+   Actions cache. The repository variable `AURA_SDK_DRIVE_ID` can set the Drive file.
+
+## Reason
+
+- The user, in words: "add a BuildRoot image for a LuckFox Aura as a build binary", then "Add A/B
+  to the build".
+- A deployed device loses power with no shutdown. A read-only root and an update to the other slot
+  keep the device bootable after a power loss at any time.
+- The partition layout is hard to change after devices go out, so the first image has A/B.
+- The Rockchip U-Boot of the SDK already has A/B boot counting. The RAUC back end uses it, so the
+  image needs no U-Boot script of its own.
+- Google Drive limits the downloads of a public file. The cache and a copy of the file keep the
+  build working.
+
+## Consequences
+
+- The image job takes hours. It does not run on each push.
+- A device accepts only bundles signed by the key of its image. A device from a run with a
+  development key cannot take a later bundle.
+- The image does not start `gige-bridge` yet.
+
+## Evidence
+
+- Code facts, Rockchip U-Boot (`next-dev`): `common/android_ab.c` `ab_decrease_tries` lowers the
+  tries of a slot that is not marked successful at each boot. `AvbABData` is at offset 2048 of
+  `misc`, with the slot data at bytes 8 and 12 and a big-endian CRC32 at byte 28.
+- `tools/tests/test_aura_image.py` runs the back end on a test `misc` file under `sh` and `bash`,
+  and under BusyBox when it is installed.
+
+## Alternatives rejected
+
+- **SWUpdate.** More to configure, and the GPL licence. It is worth it only for a local upload page.
+- **Mender.** It needs a server, and its Buildroot support trails its Yocto support.
+- **Debian.** A read-write root and a package manager do not suit a device that loses power with
+  no shutdown.
+- **A separate partition for the program.** One bundle for each release tells what each device
+  runs.
+- **U-Boot `bootcount` with a boot script.** The Rockchip A/B code already does the count.
+
+## Open work
+
+See [open-work.md](../open-work.md).

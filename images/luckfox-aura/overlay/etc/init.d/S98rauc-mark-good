@@ -1,0 +1,20 @@
+#!/bin/sh
+# Marks the slot that booted as good when the start-up gets this far. U-Boot then stops counting
+# boot tries for this slot. If the system fails before this script for 7 boots, U-Boot falls back
+# to the other slot.
+
+case "$1" in
+start)
+	mkdir -p /userdata/rauc
+	if rauc status mark-good booted; then
+		echo "rauc: booted slot marked good"
+	else
+		echo "rauc: could not mark the booted slot good" >&2
+	fi
+	;;
+stop | restart | reload) ;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
