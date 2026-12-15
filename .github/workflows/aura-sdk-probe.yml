@@ -92,3 +92,75 @@ jobs:
           name: aura-sdk-probe
           path: ${{ runner.temp }}/probe
           retention-days: 3
+
+  image:
+    # Reads the prebuilt LuckFox Buildroot eMMC image: partition table, U-Boot strings and the
+    # Buildroot config inside it. A smaller download than the SDK.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      IMG_ID: 1yTJ1lFXzdO1U7LnIf_iCp9Ssyncxk6Rt
+    steps:
+      - name: Download the image
+        run: |
+          mkdir -p "$RUNNER_TEMP/img-dl"
+          cat > "$RUNNER_TEMP/gdrive-fetch.sh" <<'SCRIPT'
+          #!/usr/bin/env bash
+          # Download a public Google Drive file. Large files return an HTML page with a form first; this
+          # reads the hidden fields of that form and asks again with them.
+          set -euo pipefail
+          id="$1"; out="$2"
+          base="https://drive.usercontent.google.com/download"
+          curl -fsSL --retry 3 -c "$out.cookies" -o "$out" "$base?id=$id&export=download"
+          if file "$out" | grep -q 'HTML'; then
+            echo "Drive sent a page, not the file. Its form fields:"
+            grep -oE 'name="[a-z_]+" value="[^"]*"' "$out" | sed 's/^/  /'
+            params="$(grep -oE 'name="[a-z_]+" value="[^"]*"' "$out" | sed -E 's/name="([a-z_]+)" value="([^"]*)"/\1=\2/' | paste -sd'&')"
+            if [ -z "$params" ]; then
+              echo "::error::No form on the Drive page:"; sed 's/<[^>]*>/ /g' "$out" | tr -s ' ' | head -c 1500; exit 1
+            fi
+            curl -fL --retry 3 -b "$out.cookies" -o "$out" "$base?$params"
+            if file "$out" | grep -q 'HTML'; then
+              echo "::error::Drive still sent a page:"; sed 's/<[^>]*>/ /g' "$out" | tr -s ' ' | head -c 1500; exit 1
+            fi
+          fi
+          rm -f "$out.cookies"
+          ls -la "$out"
+          SCRIPT
+          cd "$RUNNER_TEMP/img-dl"
+          bash "$RUNNER_TEMP/gdrive-fetch.sh" "$IMG_ID" img.zip
+          sha256sum img.zip
+      - name: Read the image
+        run: |
+          out="$RUNNER_TEMP/probe-img"; mkdir -p "$out"
+          cd "$RUNNER_TEMP/img-dl"
+          unzip -l img.zip > "$out/zip-list.txt"
+          mkdir x && cd x && unzip -q ../img.zip
+          find . -type f -exec ls -la {} \; > "$out/files.txt"
+          for f in $(find . -type f -size -2M); do echo "== $f"; file "$f"; done > "$out/small-files.txt" 2>&1
+          find . -iname '*.txt' -size -200k -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; > "$out/txt-files.txt" 2>&1 || true
+          env_img="$(find . -iname 'env.img' | head -1)"
+          if [ -n "$env_img" ]; then strings "$env_img" > "$out/env-strings.txt"; fi
+          ub="$(find . -iname 'uboot.img' | head -1)"
+          if [ -n "$ub" ]; then
+            strings -n 6 "$ub" | grep -iE 'android|_ab|slot|misc|bootcount|avb|bootargs|boot_a|system_a|rootfs|blkdevparts|CONFIG_|bootcmd|boot_android|distro|fit' | sort -u | head -400 > "$out/uboot-strings.txt"
+          fi
+          fw="$(find . -iname '*.img' -size +100M | head -1)"
+          echo "big=$fw" > "$out/big.txt"
+          for f in $(find . -iname 'boot.img' -o -iname 'rootfs.img' -o -iname 'oem.img' -o -iname 'userdata.img'); do echo "== $f"; file "$f"; done >> "$out/big.txt"
+          rootfs="$(find . -iname 'rootfs.img' | head -1)"
+          if [ -n "$rootfs" ] && file "$rootfs" | grep -qi 'ext[234]'; then
+            sudo mkdir -p /mnt/r && sudo mount -o loop,ro "$rootfs" /mnt/r
+            ls -la /mnt/r /mnt/r/etc > "$out/rootfs-ls.txt" 2>&1
+            cat /mnt/r/etc/fstab /mnt/r/etc/inittab /mnt/r/etc/os-release > "$out/rootfs-etc.txt" 2>&1 || true
+            ls /mnt/r/etc/init.d >> "$out/rootfs-etc.txt" 2>&1 || true
+            file /mnt/r/bin/busybox /mnt/r/lib/libc.so* /mnt/r/lib/ld-* >> "$out/rootfs-etc.txt" 2>&1 || true
+            ls /mnt/r/usr/bin /mnt/r/usr/sbin | head -400 > "$out/rootfs-bins.txt" 2>&1 || true
+            sudo umount /mnt/r
+          fi
+          ls -la "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aura-image-probe
+          path: ${{ runner.temp }}/probe-img
+          retention-days: 3
