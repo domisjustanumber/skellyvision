@@ -307,9 +307,20 @@ jobs:
           echo "RAUC_KEYS=$keys" >> "$GITHUB_ENV"
       - name: Prepare the SDK
         run: |
-          build_sh="$(find "$WORK/sdk" -path '*/project/build.sh' -not -path '*/.repo/*' -print -quit)"
-          test -n "$build_sh"
-          top="$(dirname "$(dirname "$build_sh")")"
+          # The SDK top is the folder with project/build.sh and project/cfg.
+          top=""
+          while IFS= read -r build_sh; do
+            if [[ -d "$(dirname "$build_sh")/cfg" ]]; then top="$(dirname "$(dirname "$build_sh")")"; break; fi
+          done < <(find "$WORK/sdk" -path '*/project/build.sh' -not -path '*/.repo/*' | sort)
+          if [[ -z "$top" ]]; then
+            echo "::error::No project/build.sh with project/cfg in the SDK"
+            find "$WORK/sdk" -path '*/project/build.sh' -not -path '*/.repo/*'
+            find "$WORK/sdk" -name 'BoardConfig*.mk' -not -path '*/.repo/*' | head -40
+            ls -la "$WORK/sdk" "$WORK/sdk"/*/ | head -80
+            exit 1
+          fi
+          echo "SDK top: $top"
+          find "$top/project/cfg" -name 'BoardConfig*.mk' | sort
           python3 tools/aura_image.py --sdk "$top" --bridge "$BRIDGE" \
             --keyring "$RAUC_KEYS/cert.pem" --label "$LABEL" --overlay-dest "$WORK/overlay" \
             > "$RUNNER_TEMP/prepare.txt"
