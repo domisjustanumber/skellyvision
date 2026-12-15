@@ -11,6 +11,7 @@ export RK_SQUASHFS_COMP=xz
 # No oem partition: the applications go into the root file system, so one update changes them all.
 export RK_BUILD_APP_TO_OEM_PARTITION=n
 
-# RAUC does the updates, not the rk_ota tool of the SDK.
-export RK_ENABLE_OTA=n
-export RK_ENABLE_RECOVERY=n
+# RAUC does the updates, not the rk_ota tool of the SDK. The build script of the SDK thinks that
+# a value of "n" is on, so these values are empty.
+export RK_ENABLE_OTA=
+export RK_ENABLE_RECOVERY=
