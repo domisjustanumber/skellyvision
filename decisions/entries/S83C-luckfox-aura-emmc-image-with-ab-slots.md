@@ -43,7 +43,11 @@
 
 ## Consequences
 
-- The image job takes hours. It does not run on each push.
+- The image job takes approximately one hour with its cache, and more without it. It does not run
+  on each push.
+- The SDK steps run in an Ubuntu 22.04 container, because the SDK needs Python 2 and the tools of
+  its Quick Start list. The build script of the SDK thinks that a value of `n` is on, so the board
+  config leaves a switch empty to set it off.
 - A device accepts only bundles signed by the key of its image. A device from a run with a
   development key cannot take a later bundle.
 - The image does not start `gige-bridge` yet.
@@ -55,6 +59,9 @@
   `misc`, with the slot data at bytes 8 and 12 and a big-endian CRC32 at byte 28.
 - `tools/tests/test_aura_image.py` runs the back end on a test `misc` file under `sh` and `bash`,
   and under BusyBox when it is installed.
+- CI, Binaries run 49614486727 at commit `35d87cc` (2026-12-15): the job made a 147 MB `update.img`
+  with the A/B partition table, and a `verity` RAUC bundle that `rauc info` verified against the
+  development certificate. This run did not test the image on a device.
 
 ## Alternatives rejected
 
