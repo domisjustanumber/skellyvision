@@ -22,23 +22,42 @@ jobs:
       - name: Download the SDK from Google Drive
         run: |
           mkdir -p "$RUNNER_TEMP/sdk-dl"
+          cat > "$RUNNER_TEMP/gdrive-fetch.sh" <<'SCRIPT'
+          #!/usr/bin/env bash
+          # Download a public Google Drive file. Large files return an HTML page with a form first; this
+          # reads the hidden fields of that form and asks again with them.
+          set -euo pipefail
+          id="$1"; out="$2"
+          base="https://drive.usercontent.google.com/download"
+          curl -fsSL --retry 3 -c "$out.cookies" -o "$out" "$base?id=$id&export=download"
+          if file "$out" | grep -q 'HTML'; then
+            echo "Drive sent a page, not the file. Its form fields:"
+            grep -oE 'name="[a-z_]+" value="[^"]*"' "$out" | sed 's/^/  /'
+            params="$(grep -oE 'name="[a-z_]+" value="[^"]*"' "$out" | sed -E 's/name="([a-z_]+)" value="([^"]*)"/\1=\2/' | paste -sd'&')"
+            if [ -z "$params" ]; then
+              echo "::error::No form on the Drive page:"; sed 's/<[^>]*>/ /g' "$out" | tr -s ' ' | head -c 1500; exit 1
+            fi
+            curl -fL --retry 3 -b "$out.cookies" -o "$out" "$base?$params"
+            if file "$out" | grep -q 'HTML'; then
+              echo "::error::Drive still sent a page:"; sed 's/<[^>]*>/ /g' "$out" | tr -s ' ' | head -c 1500; exit 1
+            fi
+          fi
+          rm -f "$out.cookies"
+          ls -la "$out"
+          SCRIPT
           cd "$RUNNER_TEMP/sdk-dl"
-          time curl -fL --retry 3 -o sdk.sha256 "https://drive.usercontent.google.com/download?id=$SHA_ID&export=download&confirm=t"
-          cat sdk.sha256
-          time curl -fL --retry 3 -o sdk.tar.gz "https://drive.usercontent.google.com/download?id=$SDK_ID&export=download&confirm=t"
-          ls -la
-          file sdk.tar.gz
-          sha256sum sdk.tar.gz
+          time bash "$RUNNER_TEMP/gdrive-fetch.sh" "$SDK_ID" sdk.tar.gz
+          echo "b9a95edbd9b17efef477509926874b498549e9df2712a2bcd6bb60d6b3283b2c  sdk.tar.gz" | sha256sum -c -
       - name: Extract
         run: |
-          mkdir -p /mnt/sdk && sudo chown "$USER" /mnt/sdk
-          time tar -xzf "$RUNNER_TEMP/sdk-dl/sdk.tar.gz" -C /mnt/sdk
-          du -sh /mnt/sdk
+          mkdir -p "$HOME/sdk"
+          time tar -xzf "$RUNNER_TEMP/sdk-dl/sdk.tar.gz" -C $HOME/sdk
+          du -sh $HOME/sdk
           df -h / /mnt
       - name: Collect the layout
         run: |
           out="$RUNNER_TEMP/probe"; mkdir -p "$out"
-          cd /mnt/sdk
+          cd "$HOME/sdk"
           find . -maxdepth 4 -not -path '*/.git/*' -not -path '*/.repo/*' | sort > "$out/tree4.txt"
           du -xh --max-depth=4 . 2>/dev/null | sort -h | tail -150 > "$out/du.txt"
           top="$(find . -maxdepth 3 -name build.sh -path '*project*' | head -1 | xargs dirname | xargs dirname)"
@@ -57,6 +76,16 @@ jobs:
           find . -path '*buildroot*' -maxdepth 6 -name 'rauc*' >> "$out/br-defconfigs.txt" 2>/dev/null || true
           ls sysdrv/source/buildroot >> "$out/br-defconfigs.txt" 2>&1 || true
           find . -maxdepth 5 -type d -name 'arm-rockchip*' -o -maxdepth 5 -type d -name 'aarch64-rockchip*' > "$out/toolchain.txt" 2>/dev/null || true
+          find sysdrv/source -path '*u-boot*' \( -name '*android_ab*' -o -name '*avb_ab*' -o -name 'rk_avb*' -o -name 'boot_rkimg.c' -o -name 'android_bootloader.c' -o -name 'bootcount*' -o -name 'rockchip-common.h' -o -name 'env_*.c' -o -name 'rkimg.h' -o -name 'android_ab.h' \) -size -400k > "$out/uboot-ab-files.txt" 2>/dev/null || true
+          find sysdrv/source -path '*u-boot*/configs/*' -name 'rv1126b*' >> "$out/uboot-ab-files.txt" 2>/dev/null || true
+          find sysdrv/source -path '*u-boot*/include/configs/*' -name 'rv1126b*' >> "$out/uboot-ab-files.txt" 2>/dev/null || true
+          tar -czf "$out/uboot-ab.tar.gz" -T "$out/uboot-ab-files.txt" 2>/dev/null || true
+          find sysdrv/source -path '*kernel*/arch/arm64/boot/dts/rockchip/*' -name 'rv1126b*' > "$out/kernel-dts.txt" 2>/dev/null || true
+          find sysdrv/source -path '*kernel*/arch/arm64/configs/*' -name '*rv1126b*' -o -path '*kernel*/arch/arm64/configs/*' -name '*luckfox*' >> "$out/kernel-dts.txt" 2>/dev/null || true
+          tar -czf "$out/sysdrv-make.tar.gz" sysdrv/Makefile sysdrv/Makefile.param sysdrv/tools/board/Makefile.tools.board.mk 2>/dev/null || true
+          ls -la tools/linux/toolchain tools/linux > "$out/toolchain.txt" 2>&1 || true
+          ls -la sysdrv/source/buildroot sysdrv/source/kernel sysdrv/source/uboot >> "$out/ls.txt" 2>&1 || true
+          find sysdrv/source/buildroot -maxdepth 2 >> "$out/br-defconfigs.txt" 2>&1 || true
           ls -la "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
