@@ -1,0 +1,65 @@
+# Temporary probe: reads the layout of the LuckFox Aura SDK so that the image build can use it.
+# It writes no release and uses no secret. Delete this branch when the image build is in a PR.
+name: Aura SDK probe
+
+on:
+  push:
+    branches: ["agent/aura-sdk-probe"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SDK_ID: 1nWhKqLDIJKadaF8e3G7eukHuy8nBIfd5
+      SHA_ID: 14cyQ0allU9mR6d9FYCGkdPpKj48Ra0I9
+    steps:
+      - name: Disk before
+        run: df -h / /mnt; nproc; free -g
+      - name: Download the SDK from Google Drive
+        run: |
+          mkdir -p "$RUNNER_TEMP/sdk-dl"
+          cd "$RUNNER_TEMP/sdk-dl"
+          time curl -fL --retry 3 -o sdk.sha256 "https://drive.usercontent.google.com/download?id=$SHA_ID&export=download&confirm=t"
+          cat sdk.sha256
+          time curl -fL --retry 3 -o sdk.tar.gz "https://drive.usercontent.google.com/download?id=$SDK_ID&export=download&confirm=t"
+          ls -la
+          file sdk.tar.gz
+          sha256sum sdk.tar.gz
+      - name: Extract
+        run: |
+          mkdir -p /mnt/sdk && sudo chown "$USER" /mnt/sdk
+          time tar -xzf "$RUNNER_TEMP/sdk-dl/sdk.tar.gz" -C /mnt/sdk
+          du -sh /mnt/sdk
+          df -h / /mnt
+      - name: Collect the layout
+        run: |
+          out="$RUNNER_TEMP/probe"; mkdir -p "$out"
+          cd /mnt/sdk
+          find . -maxdepth 4 -not -path '*/.git/*' -not -path '*/.repo/*' | sort > "$out/tree4.txt"
+          du -xh --max-depth=4 . 2>/dev/null | sort -h | tail -150 > "$out/du.txt"
+          top="$(find . -maxdepth 3 -name build.sh -path '*project*' | head -1 | xargs dirname | xargs dirname)"
+          echo "top=$top" > "$out/top.txt"
+          cd "$top"
+          ls -la . sysdrv sysdrv/source sysdrv/source/* > "$out/ls.txt" 2>&1 || true
+          find . -name '.repo' -maxdepth 2 >> "$out/ls.txt"
+          tar -czf "$out/cfg.tar.gz" project/cfg project/build.sh project/scripts .BoardConfig.mk 2>/dev/null || tar -czf "$out/cfg.tar.gz" project/cfg project/build.sh project/scripts
+          find . -path '*sysdrv/source/uboot*' \( -name '*rv1126b*defconfig' -o -name 'rv1126b*.h' -o -name 'rockchip-common.h' -o -name 'evb_rv1126b*' \) > "$out/uboot-files.txt" 2>/dev/null || true
+          tar -czf "$out/uboot-cfg.tar.gz" -T "$out/uboot-files.txt" 2>/dev/null || true
+          find . -path '*sysdrv/source/uboot*' -name '*.c' -path '*common*' | xargs grep -ln 'bootcount\|ANDROID_AB\|sys_bootargs' 2>/dev/null > "$out/uboot-grep.txt" || true
+          grep -rn 'sys_bootargs' --include='*.c' sysdrv/source/uboot 2>/dev/null | head -50 >> "$out/uboot-grep.txt" || true
+          grep -rln 'CONFIG_ENV_IS_IN\|ENV_OFFSET' sysdrv/source/uboot/u-boot/configs/*rv1126b* 2>/dev/null >> "$out/uboot-grep.txt" || true
+          find . -path '*kernel*' -name '*rv1126b*luckfox*' -o -path '*kernel*' -name '*rv1126b*aura*' > "$out/kernel-dts.txt" 2>/dev/null || true
+          find . -path '*buildroot*' -maxdepth 6 -name '*defconfig*' -path '*luckfox*' > "$out/br-defconfigs.txt" 2>/dev/null || true
+          find . -path '*buildroot*' -maxdepth 6 -name 'rauc*' >> "$out/br-defconfigs.txt" 2>/dev/null || true
+          ls sysdrv/source/buildroot >> "$out/br-defconfigs.txt" 2>&1 || true
+          find . -maxdepth 5 -type d -name 'arm-rockchip*' -o -maxdepth 5 -type d -name 'aarch64-rockchip*' > "$out/toolchain.txt" 2>/dev/null || true
+          ls -la "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aura-sdk-probe
+          path: ${{ runner.temp }}/probe
+          retention-days: 3
