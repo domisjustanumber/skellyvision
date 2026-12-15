@@ -259,6 +259,18 @@ jobs:
           mkdir -p "$WORK/sdk"
           tar -xzf "$WORK/dl/sdk.tar.gz" -C "$WORK/sdk"
           rm "$WORK/dl/sdk.tar.gz"
+          find "$WORK/sdk" -maxdepth 3 -not -path '*/.repo/*/*' | sort | head -60
+          # The Rockchip SDK archive can hold only the repo mirror (.repo). Then the sources come
+          # from a local repo sync, with no network.
+          if [[ -z "$(find "$WORK/sdk" -path '*/project/build.sh' -print -quit)" ]]; then
+            repo_dir="$(dirname "$(find "$WORK/sdk" -maxdepth 3 -type d -name .repo -print -quit)")"
+            test -x "$repo_dir/.repo/repo/repo"
+            git config --global user.name "SkellyVision CI"
+            git config --global user.email "ci@invalid"
+            git config --global color.ui false
+            (cd "$repo_dir" && ./.repo/repo/repo sync -l -j"$(nproc)")
+          fi
+          du -sh "$WORK/sdk"
           df -h /mnt
       # The real key and certificate come from the secrets AURA_RAUC_KEY and AURA_RAUC_CERT. Without
       # them, the job makes a development key for this run only. A device that has the image of this
@@ -286,9 +298,15 @@ jobs:
           echo "RAUC_KEYS=$keys" >> "$GITHUB_ENV"
       - name: Prepare the SDK
         run: |
-          top="$(dirname "$(dirname "$(find "$WORK/sdk" -maxdepth 4 -path '*/project/build.sh' | head -1)")")"
-          board="$(python3 tools/aura_image.py --sdk "$top" --bridge "$BRIDGE" \
-            --keyring "$RAUC_KEYS/cert.pem" --label "$LABEL" --overlay-dest "$WORK/overlay" | tail -1)"
+          build_sh="$(find "$WORK/sdk" -path '*/project/build.sh' -not -path '*/.repo/*' -print -quit)"
+          test -n "$build_sh"
+          top="$(dirname "$(dirname "$build_sh")")"
+          python3 tools/aura_image.py --sdk "$top" --bridge "$BRIDGE" \
+            --keyring "$RAUC_KEYS/cert.pem" --label "$LABEL" --overlay-dest "$WORK/overlay" \
+            > "$RUNNER_TEMP/prepare.txt"
+          cat "$RUNNER_TEMP/prepare.txt"
+          board="$(tail -1 "$RUNNER_TEMP/prepare.txt")"
+          test -n "$board"
           echo "SDK_TOP=$top" >> "$GITHUB_ENV"
           echo "BOARD=$board" >> "$GITHUB_ENV"
           echo "Board config: $board"
