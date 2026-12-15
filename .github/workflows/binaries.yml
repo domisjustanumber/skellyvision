@@ -381,6 +381,15 @@ jobs:
           # link that the menu makes, to the board config of tools/aura_image.py.
           ln -rfs "$(find project/cfg -name "$BOARD")" .BoardConfig.mk
           ls -la .BoardConfig.mk
+          # The cmake of the SDK (tools/linux/cmake) has no Templates folder, and CPack needs it.
+          # Take the Templates of the cmake in the container.
+          "$SDK_RUN" bash -euc '
+            for share in tools/linux/cmake/share/cmake-*; do
+              [[ -d "$share" && ! -d "$share/Templates" ]] || continue
+              cp -r /usr/share/cmake-*/Templates "$share/"
+              echo "Added the cmake Templates to $share"
+            done
+          '
           "$SDK_RUN" ./build.sh all
           # The A/B state of U-Boot is in misc. A zero misc partition clears the state that an
           # earlier image left there, and U-Boot starts again with slot A.
