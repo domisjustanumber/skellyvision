@@ -277,8 +277,8 @@ jobs:
             echo "Signing with the release key"
           else
             openssl req -x509 -newkey rsa:4096 -nodes -days 365 \
-              -subj "/O=SkellyVision/CN=SkellyVision development $LABEL" \
-              -keyout "$keys/key.pem" -out "$keys/cert.pem" 2>/dev/null
+              -subj "/O=SkellyVision/CN=SkellyVision development" \
+              -keyout "$keys/key.pem" -out "$keys/cert.pem"
             echo "::warning::No AURA_RAUC_KEY secret. The bundle has a development key for this run only."
           fi
           chmod 600 "$keys/key.pem"
