@@ -207,6 +207,55 @@ Set the same MTU on the laptop interface. Run `check-net` again. It must show th
 If the kernel has no traffic control, the `tc` command fails. The stock LuckFox image is an example.
 Then the bridge paces in userspace.
 
+### U1. Check each USB 3.0 cable
+
+Do this check for each cable and each camera on a USB 3.0 port, before step A3. You can also do it on
+the laptop. A cable can have the correct link speed and still lose frames. The bridge log does not
+show this loss ([ADR-41QJ](../decisions/entries/41QJ-usb-3-0-cables-that-lose-frames.md)).
+
+1. Connect the camera with the cable. Stop each other program that uses the camera.
+2. Read the link speed. For a camera on port `4-1`, run:
+
+   ```sh
+   cat /sys/bus/usb/devices/4-1/speed
+   ```
+
+   The value must be 5000 or more. If it is 480, turn the Type-C plug over and read the value again.
+   The port name can change with the speed. If the value stays 480, use a different cable.
+3. Record for 15 seconds at the highest frame rate that you will use. Set `--frames` to 15 times the
+   frame rate. For example, at 120 fps:
+
+   ```sh
+   ./gige-bridge-aarch64 record --usb-port 4-1 --width 1920 --height 1080 --fps 120 \
+     --exposure-us 4000 --frames 1800 > cable-1.json
+   ```
+
+   `sequence_gaps` must be 0. If you will use more than one mode, do this step for each mode.
+4. If `sequence_gaps` is not 0, look for lost USB packets with the trace of the `uvcvideo` driver.
+   Run these commands as root, with the same mode as in step 3:
+
+   ```sh
+   T=/sys/module/uvcvideo/parameters/trace
+   OLD=$(cat $T)
+   dmesg -n 1                    # keep the trace off the console
+   cat /dev/kmsg > /tmp/usb-trace.log & K=$!
+   sleep 1
+   N=$(wc -l < /tmp/usb-trace.log)   # older messages, which do not count
+   echo 0x80 > $T
+   ./gige-bridge-aarch64 record --usb-port 4-1 --width 1920 --height 1080 --fps 120 \
+     --exposure-us 4000 --frames 1800 > cable-1-trace.json
+   echo $OLD > $T
+   sleep 1
+   kill $K
+   tail -n +$((N+1)) /tmp/usb-trace.log | grep -c "isochronous frame lost"
+   ```
+
+   Lines with `USB isochronous frame lost (-71)` show that the USB link lost packets. Use
+   a different cable, and do the check again from step 1. If there are gaps and no such lines, the
+   cause is different. Send us the two files.
+
+Send back: the link speed and the JSON report of each cable.
+
 ### A3. Record on the board
 
 Do step L2 again on the board, with the same cameras and modes. Use `--out` with a folder on the
@@ -258,6 +307,7 @@ Send back: the three files. Also tell us the mode of each camera.
 | L2 | JSON report and `timing.csv` of each recording |
 | L3 | `bridge-laptop.log`, `rx-laptop.jsonl` |
 | A1 | `aura-system.txt` |
+| U1 | Link speed and JSON report of each cable |
 | A3 | JSON report and `timing.csv` of each recording |
 | A4 | `bridge-aura.log`, `aura-top.txt`, `rx-aura.jsonl` |
 | A5 | `bridge-aura-max.log`, `aura-top-max.txt`, `rx-aura-max.jsonl`, the camera modes |
