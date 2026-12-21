@@ -7,7 +7,8 @@
 use std::fmt::Write as _;
 
 use super::consts::*;
-use super::regs::{DeviceState, chunk, feat};
+use super::regs::{DeviceState, chunk, compression_value, feat};
+use crate::frame::PayloadKind;
 
 /// PFNC pixel format values (verify per camera).
 pub mod pfnc {
@@ -351,20 +352,24 @@ pub fn generate(state: &DeviceState) -> String {
     let mut d = Doc { s: String::new() };
     let sb = feat::SOURCE_BASE;
 
+    // An encoding source (spec `phase2-csi.md`, section 6) adds the H264 compression mode and
+    // the encoder features.
+    let has_h264 = state.sources.iter().any(|s| s.payload == PayloadKind::H264);
+
     // Root and categories.
-    d.category(
-        "Root",
-        "The features of the bridge.",
-        &[
-            "DeviceControl",
-            "SourceControl",
-            "ImageFormatControl",
-            "AcquisitionControl",
-            "TransportLayerControl",
-            "ChunkDataControl",
-            "BridgeStatistics",
-        ],
-    );
+    let mut root = vec![
+        "DeviceControl",
+        "SourceControl",
+        "ImageFormatControl",
+        "AcquisitionControl",
+        "TransportLayerControl",
+        "ChunkDataControl",
+        "BridgeStatistics",
+    ];
+    if has_h264 {
+        root.push("BridgeEncoderControl");
+    }
+    d.category("Root", "The features of the bridge.", &root);
     d.category(
         "DeviceControl",
         "Device identity, time and throughput.",
@@ -754,14 +759,68 @@ pub fn generate(state: &DeviceState) -> String {
         Access::Ro,
         true,
     );
+    let mut modes: Vec<(&str, u64)> = vec![("JPEG", compression_value(PayloadKind::Jpeg) as u64)];
+    if has_h264 {
+        modes.push(("H264", compression_value(PayloadKind::H264) as u64));
+    }
     d.enumeration(
         "ImageCompressionMode",
         "Standard",
-        "The compression of the payload. Always JPEG.",
-        &[("JPEG", 1)],
+        "The compression of the payload: JPEG from a UVC camera, H264 from a CSI camera or a Y8 replay.",
+        &modes,
         "ImageCompressionModeReg",
         true,
     );
+    if has_h264 {
+        d.category(
+            "BridgeEncoderControl",
+            "The H.264 encoder of the selected source. Change it only while the source does not acquire.",
+            &[
+                "BridgeEncoderGopLength",
+                "BridgeEncoderQpMin",
+                "BridgeEncoderQpMax",
+                "BridgeEncoderMaxBitrate",
+            ],
+        );
+        for (name, addr, tip, min, max, unit) in [
+            (
+                "BridgeEncoderGopLength",
+                feat::ENCODER_GOP,
+                "Frames from one IDR frame to the next. 1 makes each frame an IDR frame.",
+                "1",
+                "1000",
+                None,
+            ),
+            (
+                "BridgeEncoderQpMin",
+                feat::ENCODER_QP_MIN,
+                "The lowest QP of the rate control.",
+                "1",
+                "51",
+                None,
+            ),
+            (
+                "BridgeEncoderQpMax",
+                feat::ENCODER_QP_MAX,
+                "The highest QP of the rate control.",
+                "1",
+                "51",
+                None,
+            ),
+            (
+                "BridgeEncoderMaxBitrate",
+                feat::ENCODER_MAX_BITRATE,
+                "The highest bitrate of the encoder.",
+                "1000000",
+                "200000000",
+                Some("bps"),
+            ),
+        ] {
+            let reg = format!("{name}Reg");
+            d.int_reg(&reg, sb + addr, Index::Source, 4, Access::Rw, false);
+            d.integer(name, "Custom", tip, &reg, Some(min), Some(max), unit, false);
+        }
+    }
     let mode_names: Vec<(String, u64)> = state
         .mode_list
         .iter()
@@ -1209,7 +1268,7 @@ pub fn generate(state: &DeviceState) -> String {
     d.chunk_port("ChunkBridgeTimestampSourcePort", chunk::ID_TIMESTAMP_SOURCE);
     d.chunk_int(
         "ChunkBridgeTimestampSource",
-        "0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure.",
+        "0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure, 3 = CSI frame start.",
         "ChunkBridgeTimestampSourcePort",
         0,
         4,

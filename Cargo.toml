@@ -12,6 +12,12 @@ default = ["v4l2"]
 # Linux: V4L2 capture of real cameras. Without it a Linux build can only replay recorded JPEG
 # files. Windows builds always have Media Foundation capture.
 v4l2 = ["dep:v4l"]
+# Linux on a Rockchip SoC: CSI capture and the hardware H.264 encoder (MPP), loaded at run time
+# (spec specs/phase2-csi.md).
+rockchip = ["v4l2", "dep:libloading"]
+# Tests only: the x264 test encoder, through the ffmpeg program. Never in a release build,
+# because x264 is GPL-2.0 (spec specs/phase2-csi.md).
+test-x264 = []
 
 [dependencies]
 anyhow = "1"
@@ -29,6 +35,7 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 v4l = { version = "0.14", optional = true, default-features = false, features = ["v4l2"] }
+libloading = { version = "0.8", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.61"

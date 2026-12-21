@@ -35,7 +35,7 @@ use super::modes::{
 use crate::camera::uvc_clock::{ClockConfig, ClockSample, UvcClock, next_timestamp};
 use crate::camera::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::monotonic_ns;
-use crate::frame::{Frame, TimestampSource, UvcDebug};
+use crate::frame::{Frame, PayloadKind, TimestampSource, UvcDebug};
 
 const FIRST: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
@@ -397,6 +397,7 @@ impl MfCamera {
             usb_port: None,
             device: None,
             camera_id: Some(id.clone()),
+            payload: PayloadKind::Jpeg,
         };
         log::info!(
             "camera {id}: {:?}, {} MJPEG sizes, exposure {} to {} us{}",
@@ -534,7 +535,8 @@ impl MfCamera {
         self.last_ts = ts;
         Frame {
             sequence,
-            jpeg: s.data,
+            kind: PayloadKind::Jpeg,
+            data: s.data,
             timestamp_ns: ts,
             timestamp_source: source,
             exposure_us: self.applied.exposure_us,

@@ -29,7 +29,7 @@ use crate::camera::uvc_clock::{ClockConfig, ClockSample, UvcClock, next_timestam
 use crate::camera::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::monotonic_ns;
 use crate::config::{CameraConfig, CameraSource};
-use crate::frame::{Frame, TimestampSource, UvcDebug, VideoMode};
+use crate::frame::{Frame, PayloadKind, TimestampSource, UvcDebug, VideoMode};
 
 /// V4L2 control ids (linux/v4l2-controls.h).
 pub mod cid {
@@ -267,7 +267,10 @@ pub fn find_nodes(src: &CameraSource) -> Result<Nodes> {
             n.insert(0, path.clone());
             pick_nodes(&n, port)
         }
-        CameraSource::Replay(_) | CameraSource::CameraId(_) => {
+        CameraSource::Replay(_)
+        | CameraSource::Y8Replay(_)
+        | CameraSource::Csi { .. }
+        | CameraSource::CameraId(_) => {
             bail!("a replay source or a camera ID is not a V4L2 camera")
         }
     }
@@ -539,6 +542,7 @@ impl V4l2Camera {
                 usb_port: nodes.port.clone(),
                 device: Some(nodes.capture.clone()),
                 camera_id: None,
+                payload: PayloadKind::Jpeg,
             },
             intervals: modes
                 .into_iter()
@@ -846,7 +850,8 @@ impl Camera for V4l2Camera {
             self.last_ts = ts;
             return Ok(Some(Frame {
                 sequence: d.sequence.wrapping_sub(seq0) as u64,
-                jpeg,
+                kind: PayloadKind::Jpeg,
+                data: jpeg,
                 timestamp_ns: ts,
                 timestamp_source: source,
                 exposure_us: self.controls.exposure_us,

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * An OV9281 module (Raspberry Pi pinout, 2 lanes, own 24 MHz oscillator) on the first CSI
+ * port of the LuckFox Aura (RV1126B), captured by VICAP with no ISP
+ * (spec specs/phase2-csi.md, section 3).
+ *
+ * Include this file at the end of the board DTS of the Aura SDK. The node names come from
+ * rv1126b.dtsi and rv1126b-evb-cam-csi0.dtsi of the Rockchip kernel, develop-6.1. The values
+ * marked VERIFY depend on the Aura board: check them against the board DTS of the SDK and the
+ * Aura schematic before the first boot.
+ *
+ * The sensor driver is the mainline ov9282 driver of Linux v6.6 (see kernel/README.md),
+ * which has 8-bit mono output. The ov9282 and ov9281 drivers of the Rockchip kernel give
+ * 10-bit output only.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+
+/ {
+	/* A Raspberry Pi camera module has its own 24 MHz oscillator. */
+	ov9281_osc: ov9281-osc {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+};
+
+/*
+ * The connector CSI0 of the Aura is on I2C bus 4 (schematic, and the live device tree).
+ * VERIFY: the board DTS has the node mia1321_0@60 on this bus. Disable it, because it has the same
+ * address.
+ */
+&i2c4 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	ov9281: camera@60 {
+		compatible = "ovti,ov9281";
+		reg = <0x60>;
+		clocks = <&ov9281_osc>;
+		/*
+		 * CSI0_IO1 of the connector (schematic). The driver sets it high to turn the sensor
+		 * on.
+		 */
+		reset-gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_HIGH>;
+
+		port {
+			ov9281_out: endpoint {
+				remote-endpoint = <&csi_dphy_input_ov9281>;
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <400000000>;
+			};
+		};
+	};
+};
+
+/* The first D-PHY, 2 lanes. */
+&csi2_dphy0 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			csi_dphy_input_ov9281: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&ov9281_out>;
+				data-lanes = <1 2>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			csidphy0_out_ov9281: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&mipi0_csi2_input_ov9281>;
+			};
+		};
+	};
+};
+
+&mipi0_csi2 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi0_csi2_input_ov9281: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&csidphy0_out_ov9281>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi0_csi2_output_ov9281: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&cif_mipi_in_ov9281>;
+			};
+		};
+	};
+};
+
+/* VICAP writes the raw frames to memory. The ISP stays off: no sditf link. */
+&rkcif {
+	status = "okay";
+};
+
+&rkcif_mmu {
+	status = "okay";
+};
+
+&rkcif_mipi_lvds {
+	status = "okay";
+
+	port {
+		cif_mipi_in_ov9281: endpoint {
+			remote-endpoint = <&mipi0_csi2_output_ov9281>;
+		};
+	};
+};

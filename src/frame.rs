@@ -16,15 +16,31 @@ pub enum TimestampSource {
     Fallback = 1,
     /// Auto exposure: the exposure in the chunk is the last commanded value.
     AutoExposure = 2,
+    /// CSI camera: the frame-start time of the capture interface, minus the exposure and the
+    /// per-model delay (spec `phase2-csi.md`, section 5).
+    CsiFrameStart = 3,
 }
 
-/// One JPEG frame from a camera, with its timing.
+/// What the bytes of a [`Frame`] are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub enum PayloadKind {
+    /// A JPEG frame, exactly as a UVC camera sent it.
+    #[default]
+    Jpeg,
+    /// One H.264 access unit in Annex B form: SPS, PPS and one IDR picture (spec
+    /// `phase2-csi.md`, section 4).
+    H264,
+}
+
+/// One frame from a camera, with its timing.
 #[derive(Debug, Clone)]
 pub struct Frame {
     /// The capture sequence number of the camera. It starts at 0 for each acquisition.
     pub sequence: u64,
-    /// The JPEG bytes, exactly as the camera sent them.
-    pub jpeg: Vec<u8>,
+    /// What [`Frame::data`] is.
+    pub kind: PayloadKind,
+    /// The JPEG bytes exactly as the camera sent them, or the H.264 access unit of the encoder.
+    pub data: Vec<u8>,
     /// Start of exposure, in CLOCK_MONOTONIC nanoseconds.
     pub timestamp_ns: u64,
     pub timestamp_source: TimestampSource,
@@ -222,7 +238,8 @@ mod tests {
     fn frame(seq: u64) -> Frame {
         Frame {
             sequence: seq,
-            jpeg: vec![],
+            kind: PayloadKind::Jpeg,
+            data: vec![],
             timestamp_ns: 0,
             timestamp_source: TimestampSource::Recovered,
             exposure_us: 0.0,

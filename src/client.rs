@@ -306,16 +306,32 @@ pub struct ReceivedFrame {
 }
 
 impl ReceivedFrame {
-    /// The JPEG bytes: the first chunk, or the whole payload with no chunks.
-    pub fn jpeg(&self) -> &[u8] {
+    /// Whether the block is an H.264 block.
+    pub fn is_h264(&self) -> bool {
+        self.payload_type & !PAYLOAD_TYPE_EXTENDED_CHUNK == PAYLOAD_TYPE_H264
+    }
+
+    /// The frame bytes, JPEG or H.264: the first chunk, or the whole payload with no chunks.
+    /// With chunks, the bytes can end with up to 3 bytes of padding.
+    pub fn data(&self) -> &[u8] {
+        let id = if self.is_h264() {
+            chunk::ID_H264
+        } else {
+            chunk::ID_JPEG
+        };
         if self.payload_type & PAYLOAD_TYPE_EXTENDED_CHUNK != 0 {
             gvsp::parse_chunks(&self.payload)
-                .and_then(|c| c.into_iter().find(|(id, _)| *id == chunk::ID_JPEG))
+                .and_then(|c| c.into_iter().find(|(i, _)| *i == id))
                 .map(|(_, d)| d)
                 .unwrap_or(&[])
         } else {
             &self.payload
         }
+    }
+
+    /// The JPEG bytes of a JPEG block. The same as [`ReceivedFrame::data`].
+    pub fn jpeg(&self) -> &[u8] {
+        self.data()
     }
 
     pub fn chunk(&self, id: u32) -> Option<&[u8]> {
@@ -377,7 +393,7 @@ impl Partial {
             payload.extend_from_slice(&d);
         }
         let _ = self.stride;
-        ReceivedFrame {
+        let mut f = ReceivedFrame {
             block_id,
             payload_type: self.payload_type,
             timestamp: self.timestamp,
@@ -387,7 +403,12 @@ impl Partial {
             resent: self.resent,
             first_ns: self.first_ns,
             last_ns: self.last_ns,
+        };
+        // The H.264 leader has no timestamp: take it from ChunkTimestamp.
+        if f.is_h264() {
+            f.timestamp = f.chunk_u64(chunk::ID_TIMESTAMP).unwrap_or(0);
         }
+        f
     }
 }
 
@@ -490,8 +511,13 @@ impl StreamReceiver {
             GVSP_FORMAT_LEADER if body.len() >= 32 => {
                 p.have_leader = true;
                 p.payload_type = u16::from_be_bytes([body[2], body[3]]);
-                p.timestamp = u64::from_be_bytes(body[4..12].try_into().unwrap());
-                p.size = u64::from_be_bytes(body[12..20].try_into().unwrap()) as usize;
+                if p.payload_type & !PAYLOAD_TYPE_EXTENDED_CHUNK == PAYLOAD_TYPE_H264 {
+                    // The H.264 leader: payload data size at 4, no timestamp.
+                    p.size = u64::from_be_bytes(body[4..12].try_into().unwrap()) as usize;
+                } else {
+                    p.timestamp = u64::from_be_bytes(body[4..12].try_into().unwrap());
+                    p.size = u64::from_be_bytes(body[12..20].try_into().unwrap()) as usize;
+                }
             }
             GVSP_FORMAT_PAYLOAD => {
                 if self.drop_packet == Some(h.packet_id) && self.dropped.insert(h.block_id) {

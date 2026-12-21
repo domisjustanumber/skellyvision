@@ -8,6 +8,7 @@ pub mod camera;
 pub mod client;
 pub mod clock;
 pub mod config;
+pub mod encode;
 pub mod frame;
 pub mod gev;
 pub mod net;

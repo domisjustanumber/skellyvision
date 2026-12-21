@@ -54,6 +54,12 @@ enum Cmd {
         /// Windows: the camera ID that `cameras` prints.
         #[arg(long, group = "camera")]
         camera_id: Option<String>,
+        /// Rockchip: the VICAP video node of a CSI camera. The frames are encoded to H.264.
+        #[arg(long, group = "camera")]
+        csi_video: Option<PathBuf>,
+        /// Rockchip: the sensor subdevice node of the CSI camera.
+        #[arg(long, requires = "csi_video")]
+        csi_subdev: Option<PathBuf>,
         #[arg(long)]
         width: Option<u32>,
         #[arg(long)]
@@ -198,6 +204,8 @@ fn main() -> Result<()> {
             usb_port,
             device,
             camera_id,
+            csi_video,
+            csi_subdev,
             width,
             height,
             fps,
@@ -212,6 +220,8 @@ fn main() -> Result<()> {
             usb_port,
             device,
             camera_id,
+            csi_video,
+            csi_subdev,
             width,
             height,
             fps,
@@ -329,6 +339,8 @@ struct RecordArgs {
     usb_port: Option<String>,
     device: Option<PathBuf>,
     camera_id: Option<String>,
+    csi_video: Option<PathBuf>,
+    csi_subdev: Option<PathBuf>,
     width: Option<u32>,
     height: Option<u32>,
     fps: f64,
@@ -347,8 +359,9 @@ fn record(a: RecordArgs) -> Result<()> {
     use gige_bridge::frame::{TimestampSource, nearest_rate};
     use std::io::Write;
 
-    if a.usb_port.is_none() && a.device.is_none() && a.camera_id.is_none() {
-        bail!("give --usb-port or --device (Linux), or --camera-id (Windows)");
+    if a.usb_port.is_none() && a.device.is_none() && a.camera_id.is_none() && a.csi_video.is_none()
+    {
+        bail!("give --usb-port, --device or --csi-video (Linux), or --camera-id (Windows)");
     }
     let cfg = CameraConfig {
         channel: 0,
@@ -356,6 +369,16 @@ fn record(a: RecordArgs) -> Result<()> {
         device: a.device,
         camera_id: a.camera_id,
         replay: None,
+        y8_replay: None,
+        csi_video: a.csi_video,
+        csi_subdev: a.csi_subdev,
+        csi_clock: Default::default(),
+        dma_heap: None,
+        encoder: None,
+        gop: None,
+        qp_min: None,
+        qp_max: None,
+        max_bitrate_mbps: None,
         width: a.width,
         height: a.height,
         fps: Some(a.fps),
@@ -364,7 +387,7 @@ fn record(a: RecordArgs) -> Result<()> {
         exposure_auto: a.exposure_auto,
         model_offset_ns: a.model_offset_ns,
         fallback_latency_ns: a.fallback_latency_ns,
-        pixel_format: "YCbCr422_8".into(),
+        pixel_format: None,
         replay_rates: None,
     };
     let mut cam = open_camera(&cfg)?;
@@ -375,7 +398,7 @@ fn record(a: RecordArgs) -> Result<()> {
         a.height.unwrap_or(first.height),
     );
     let fps = nearest_rate(&info.modes, w, h, a.fps)
-        .with_context(|| format!("the camera has no {w}x{h} MJPEG mode"))?;
+        .with_context(|| format!("the camera has no {w}x{h} mode"))?;
     if let Some(d) = &a.out {
         std::fs::create_dir_all(d)?;
     }
@@ -399,6 +422,7 @@ fn record(a: RecordArgs) -> Result<()> {
             gain: a.gain,
             exposure_auto: a.exposure_auto,
         },
+        encoder: cfg.encoder_settings(),
     })?;
     log::info!(
         "recording {} frames of {w}x{h} at {fps} fps from {:?}",
@@ -421,11 +445,15 @@ fn record(a: RecordArgs) -> Result<()> {
         if f.timestamp_source == TimestampSource::Recovered {
             recovered += 1;
         }
-        sizes.push(f.jpeg.len() as u64);
+        sizes.push(f.data.len() as u64);
         ts.push(f.timestamp_ns);
         lat.push((f.arrival_ns as f64 - f.timestamp_ns as f64) / 1e6);
         if let Some(d) = &a.out {
-            std::fs::write(d.join(format!("frame_{:06}.jpg", f.sequence)), &f.jpeg)?;
+            let ext = match f.kind {
+                gige_bridge::frame::PayloadKind::Jpeg => "jpg",
+                gige_bridge::frame::PayloadKind::H264 => "h264",
+            };
+            std::fs::write(d.join(format!("frame_{:06}.{ext}", f.sequence)), &f.data)?;
         }
         if let Some(c) = &mut csv {
             let u = f.uvc_debug.unwrap_or_default();
@@ -439,7 +467,7 @@ fn record(a: RecordArgs) -> Result<()> {
                 u.pts,
                 u.scr_stc,
                 u.scr_sof,
-                f.jpeg.len()
+                f.data.len()
             )?;
         }
     }
