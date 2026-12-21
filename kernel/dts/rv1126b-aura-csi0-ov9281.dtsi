@@ -26,8 +26,12 @@
 	};
 };
 
-/* VERIFY: the I2C bus of the first CSI connector of the Aura. */
-&i2c3 {
+/*
+ * The connector CSI0 of the Aura is on I2C bus 4 (schematic, and the live device tree).
+ * VERIFY: the board DTS has the node mia1321_0@60 on this bus. Disable it, because it has the same
+ * address.
+ */
+&i2c4 {
 	clock-frequency = <400000>;
 	status = "okay";
 
@@ -36,10 +40,10 @@
 		reg = <0x60>;
 		clocks = <&ov9281_osc>;
 		/*
-		 * VERIFY: the GPIO on the CAM_GPIO pin of the connector. The driver sets it high to
-		 * turn the sensor on.
+		 * CSI0_IO1 of the connector (schematic). The driver sets it high to turn the sensor
+		 * on.
 		 */
-		reset-gpios = <&gpio4 RK_PA7 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_HIGH>;
 
 		port {
 			ov9281_out: endpoint {

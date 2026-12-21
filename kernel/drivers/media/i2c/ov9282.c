@@ -2,6 +2,9 @@
 /*
  * OmniVision ov9282 Camera Sensor Driver
  *
+ * From Linux v6.6, changed for the Rockchip kernel 6.1 in Dec 2026. kernel/README.md lists the
+ * changes.
+ *
  * Copyright (C) 2021 Intel Corporation
  */
 #include <asm/unaligned.h>
@@ -75,8 +78,8 @@
 /* Pixel rate */
 #define OV9282_PIXEL_RATE_10BIT		(OV9282_LINK_FREQ * 2 * \
 					 OV9282_NUM_DATA_LANES / 10)
-#define OV9282_PIXEL_RATE_8BIT		(OV9282_LINK_FREQ * 2 * \
-					 OV9282_NUM_DATA_LANES / 8)
+/* The PLL multiplier is 0x50 for 10-bit and 0x60 for 8-bit: 160 MHz x 96 / 80. */
+#define OV9282_PIXEL_RATE_8BIT		192000000
 
 /*
  * OV9282 native and active pixel array size.
@@ -936,8 +939,21 @@ static int ov9282_get_selection(struct v4l2_subdev *sd,
 
 		return 0;
 
+	/* VICAP reads this as the area to keep of the picture that the sensor sends. */
+	case V4L2_SEL_TGT_CROP_BOUNDS: {
+		struct ov9282 *ov9282 = to_ov9282(sd);
+
+		mutex_lock(&ov9282->mutex);
+		sel->r.top = 0;
+		sel->r.left = 0;
+		sel->r.width = ov9282->cur_mode->width;
+		sel->r.height = ov9282->cur_mode->height;
+		mutex_unlock(&ov9282->mutex);
+
+		return 0;
+	}
+
 	case V4L2_SEL_TGT_CROP_DEFAULT:
-	case V4L2_SEL_TGT_CROP_BOUNDS:
 		sel->r.top = OV9282_PIXEL_ARRAY_TOP;
 		sel->r.left = OV9282_PIXEL_ARRAY_LEFT;
 		sel->r.width = OV9282_PIXEL_ARRAY_WIDTH;
@@ -1196,7 +1212,41 @@ static const struct v4l2_subdev_core_ops ov9282_core_ops = {
 	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
 };
 
+static int ov9282_get_mbus_config(struct v4l2_subdev *sd, unsigned int pad,
+				  struct v4l2_mbus_config *config)
+{
+	struct ov9282 *ov9282 = to_ov9282(sd);
+
+	memset(config, 0, sizeof(*config));
+	config->type = V4L2_MBUS_CSI2_DPHY;
+	config->bus.mipi_csi2.num_data_lanes = OV9282_NUM_DATA_LANES;
+	config->bus.mipi_csi2.flags = ov9282->noncontinuous_clock ?
+		V4L2_MBUS_CSI2_NONCONTINUOUS_CLOCK : 0;
+
+	return 0;
+}
+
+/* The interval that the blanking controls give: line length x frame length / pixel rate. */
+static int ov9282_g_frame_interval(struct v4l2_subdev *sd,
+				   struct v4l2_subdev_frame_interval *fi)
+{
+	struct ov9282 *ov9282 = to_ov9282(sd);
+	u64 pixels, rate;
+
+	mutex_lock(&ov9282->mutex);
+	pixels = (u64)(ov9282->cur_mode->width + ov9282->hblank_ctrl->cur.val) *
+		 (ov9282->cur_mode->height + ov9282->vblank_ctrl->cur.val);
+	rate = *ov9282->pixel_rate->p_cur.p_s64;
+	mutex_unlock(&ov9282->mutex);
+
+	fi->interval.numerator = div64_u64(pixels * 1000000, rate);
+	fi->interval.denominator = 1000000;
+
+	return 0;
+}
+
 static const struct v4l2_subdev_video_ops ov9282_video_ops = {
+	.g_frame_interval = ov9282_g_frame_interval,
 	.s_stream = ov9282_set_stream,
 };
 
@@ -1207,6 +1257,7 @@ static const struct v4l2_subdev_pad_ops ov9282_pad_ops = {
 	.get_fmt = ov9282_get_pad_format,
 	.set_fmt = ov9282_set_pad_format,
 	.get_selection = ov9282_get_selection,
+	.get_mbus_config = ov9282_get_mbus_config,
 };
 
 static const struct v4l2_subdev_ops ov9282_subdev_ops = {
@@ -1512,7 +1563,7 @@ static const struct of_device_id ov9282_of_match[] = {
 MODULE_DEVICE_TABLE(of, ov9282_of_match);
 
 static struct i2c_driver ov9282_driver = {
-	.probe = ov9282_probe,
+	.probe_new = ov9282_probe,
 	.remove = ov9282_remove,
 	.driver = {
 		.name = "ov9282",

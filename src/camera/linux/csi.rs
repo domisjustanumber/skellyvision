@@ -11,8 +11,8 @@
 //! frame interval of the subdevice. This module is for sensor drivers in the style of the
 //! mainline `ov9282` driver. The VEYE `mvcam` driver comes in build step 3.
 //!
-//! Everything here is untested on hardware until the Aura arrives. The facts marked "verify"
-//! in the spec apply.
+//! An OV9281 on the LuckFox Aura uses this path (decision BDC0). The facts marked "verify" in the
+//! spec still apply.
 
 use std::ffi::CString;
 use std::io;
@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use v4l::v4l_sys::{
-    v4l2_buffer, v4l2_capability, v4l2_control, v4l2_format, v4l2_plane, v4l2_queryctrl,
-    v4l2_requestbuffers,
+    v4l2_buffer, v4l2_capability, v4l2_control, v4l2_ext_control, v4l2_ext_controls, v4l2_format,
+    v4l2_plane, v4l2_queryctrl, v4l2_requestbuffers,
 };
 use v4l::v4l2;
 
@@ -405,7 +405,6 @@ impl CsiCamera {
             },
         };
         let sfd = sub_path.as_deref().map(open_rw).transpose()?;
-        let timing = sfd.as_ref().and_then(|s| read_timing(s.as_raw_fd()));
         let sizes = sfd
             .as_ref()
             .map(|s| enum_sizes(s.as_raw_fd()))
@@ -416,16 +415,24 @@ impl CsiCamera {
                 video.display()
             );
         }
-        let modes: Vec<VideoMode> = sizes
-            .iter()
-            .map(|&(w, h)| VideoMode {
+        // The pixel rate and the blanking depend on the format, so set each mode to read them. The
+        // largest mode is last, and its timing gives the exposure range.
+        let mut timing = None;
+        let mut modes: Vec<VideoMode> = Vec::new();
+        for &(w, h) in sizes.iter().rev() {
+            if let Some(s) = &sfd {
+                set_sensor_format(s.as_raw_fd(), w, h)?;
+                timing = read_timing(s.as_raw_fd());
+            }
+            modes.push(VideoMode {
                 width: w,
                 height: h,
                 fps: timing
                     .map(|t| rates_up_to(t.max_fps(w, h)))
                     .unwrap_or_else(|| vec![30.0]),
-            })
-            .collect();
+            });
+        }
+        modes.reverse();
         let (exp_range, gain_range) = match &sfd {
             Some(s) => {
                 let w = sizes[0].0;
@@ -513,23 +520,8 @@ impl CsiCamera {
     /// Sets the format of the sensor and of the video node. Returns the bytes per line.
     fn set_format(&mut self, width: u32, height: u32) -> Result<u32> {
         if let Some(s) = &self.subdev {
-            let mut f = SubdevFormat {
-                which: SUBDEV_FORMAT_ACTIVE,
-                ..Default::default()
-            };
-            let _ = xioctl(s.as_raw_fd(), ioc::SUBDEV_G_FMT, &mut f);
-            f.format.width = width;
-            f.format.height = height;
-            f.format.code = MBUS_Y8_1X8;
-            xioctl(s.as_raw_fd(), ioc::SUBDEV_S_FMT, &mut f)
-                .context("set the sensor format to 8-bit mono")?;
-            if (f.format.width, f.format.height) != (width, height) {
-                bail!(
-                    "the sensor gave {}x{}, not {width}x{height}",
-                    f.format.width,
-                    f.format.height
-                );
-            }
+            set_sensor_format(s.as_raw_fd(), width, height)?;
+            self.timing = read_timing(s.as_raw_fd());
         }
         let mut fmt: v4l2_format = zeroed();
         fmt.type_ = self.buf_type();
@@ -629,6 +621,36 @@ impl CsiCamera {
     }
 }
 
+/// Sets a sensor subdevice to 8-bit mono at one frame size.
+fn set_sensor_format(fd: RawFd, width: u32, height: u32) -> Result<()> {
+    let mut f = SubdevFormat {
+        which: SUBDEV_FORMAT_ACTIVE,
+        ..Default::default()
+    };
+    let _ = xioctl(fd, ioc::SUBDEV_G_FMT, &mut f);
+    f.format.width = width;
+    f.format.height = height;
+    f.format.code = MBUS_Y8_1X8;
+    xioctl(fd, ioc::SUBDEV_S_FMT, &mut f).context("set the sensor format to 8-bit mono")?;
+    let got = (f.format.width, f.format.height, f.format.code);
+    if got != (width, height, MBUS_Y8_1X8) {
+        bail!(
+            "the sensor gave {}x{} in format {:#x}, not {width}x{height} in 8-bit mono",
+            got.0,
+            got.1,
+            got.2
+        );
+    }
+    // A driver keeps the horizontal blanking of the mode before, when the new mode allows it. The
+    // lowest value gives the shortest line, so the highest frame rate.
+    if let Some(q) = query(fd, cid::HBLANK)
+        && get_ctrl(fd, cid::HBLANK) != Some(q.minimum as i64)
+    {
+        set_ctrl(fd, cid::HBLANK, q.minimum).context("set the horizontal blanking")?;
+    }
+    Ok(())
+}
+
 /// Sets a control.
 fn set_ctrl(fd: RawFd, id: u32, value: i32) -> io::Result<()> {
     let mut c = v4l2_control { id, value };
@@ -642,6 +664,18 @@ fn get_ctrl(fd: RawFd, id: u32) -> Option<i64> {
     Some(c.value as i64)
 }
 
+/// Reads a 64-bit control. `VIDIOC_G_CTRL` refuses one, and `VIDIOC_QUERYCTRL` gives it as 0.
+fn get_ctrl_i64(fd: RawFd, id: u32) -> Option<i64> {
+    let mut c: v4l2_ext_control = zeroed();
+    c.id = id;
+    let mut all: v4l2_ext_controls = zeroed();
+    all.count = 1;
+    all.controls = &mut c;
+    vioctl(fd, v4l2::vidioc::VIDIOC_G_EXT_CTRLS, &mut all).ok()?;
+    // SAFETY: the kernel fills `value64` for a 64-bit control.
+    Some(unsafe { c.__bindgen_anon_1.value64 })
+}
+
 fn query(fd: RawFd, id: u32) -> Option<v4l2_queryctrl> {
     let mut q: v4l2_queryctrl = zeroed();
     q.id = id;
@@ -650,18 +684,16 @@ fn query(fd: RawFd, id: u32) -> Option<v4l2_queryctrl> {
 }
 
 /// The pixel rate, blanking and vertical blanking range of a sensor, where its driver has
-/// them. `V4L2_CID_PIXEL_RATE` is a 64-bit control; `VIDIOC_G_CTRL` reads its low 32 bits,
-/// which hold pixel rates up to 4.29 GHz.
+/// them. They are for the format that the sensor has now.
 fn read_timing(fd: RawFd) -> Option<LineTiming> {
-    let pixel_rate = get_ctrl(fd, cid::PIXEL_RATE)
-        .or_else(|| query(fd, cid::PIXEL_RATE).map(|q| q.default_value as i64))?;
+    let pixel_rate = get_ctrl_i64(fd, cid::PIXEL_RATE)?;
     let hblank = get_ctrl(fd, cid::HBLANK)?;
     let vb = query(fd, cid::VBLANK)?;
     if pixel_rate <= 0 {
         return None;
     }
     Some(LineTiming {
-        pixel_rate: pixel_rate as u32 as f64,
+        pixel_rate: pixel_rate as f64,
         hblank: hblank.max(0) as u32,
         vblank_min: vb.minimum.max(0) as u32,
         vblank_max: vb.maximum.max(0) as u32,
@@ -875,6 +907,21 @@ mod tests {
             vblank_min: 22,
             vblank_max: 0xFFFF - 800,
         }
+    }
+
+    #[test]
+    fn ov9281_rates_at_the_shortest_line() {
+        // The 8-bit timing of the OV9281, measured on the Aura (decision BDC0).
+        let t = LineTiming {
+            pixel_rate: 192e6,
+            hblank: 176,
+            vblank_min: 110,
+            vblank_max: 51540,
+        };
+        assert_eq!(t.max_fps(1280, 800).floor(), 144.0);
+        let lines = 800 + t.vblank_for(1280, 800, 120.0);
+        let fps = 1.0 / (t.line_s(1280) * lines as f64);
+        assert!((fps - 120.0).abs() < 0.1, "{fps}");
     }
 
     #[test]

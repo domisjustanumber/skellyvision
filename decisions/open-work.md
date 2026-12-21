@@ -20,8 +20,10 @@ task. Delete an item when its work is done. The PR that closes an item records t
   [ADR-X947](entries/X947-encoder-budget-and-csi-modes.md),
   [ADR-K1FC](entries/K1FC-csi-sensor-detection-at-boot.md) and
   [ADR-27A5](entries/27A5-one-led-timing-rig.md) into it.
-- Test build step 1 on the Aura: the OV9281 driver and device tree, VICAP capture into the
-  flat-chroma DMA buffers, and the MPP encoder. Then check the facts of section 12 of the spec.
+- Build an Aura image with the OV9281 driver built in and its device tree, and test it. The capture and
+  the MPP encoder work with a trial driver
+  ([ADR-BDC0](entries/BDC0-ov9281-over-csi-on-the-luckfox-aura.md)). Then check the other facts of
+  section 12 of the spec.
 - Add H.264 block assembly to the viva-genicam fork.
 - Build the aarch64 release program with the feature `rockchip`, so that the Aura program has CSI
   capture and MPP.

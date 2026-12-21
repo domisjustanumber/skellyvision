@@ -10,3 +10,4 @@ accepted entry uses, or that a later measurement replaces, is in [historical.md]
 
 | # | Decision | Status |
 |---|----------|--------|
+| [BDC0](entries/BDC0-ov9281-over-csi-on-the-luckfox-aura.md) | An OV9281 on `CSI0` of the LuckFox Aura streams 8-bit H.264 at 1280x800 and 120 fps with no loss; the changes that the driver needs | evidence |

@@ -8,7 +8,7 @@ MIT and does not include these files.
 
 | File | What it is |
 |---|---|
-| `drivers/media/i2c/ov9282.c` | The `ov9282` sensor driver of Linux v6.6, with no change. It also drives the OV9281. |
+| `drivers/media/i2c/ov9282.c` | The `ov9282` sensor driver of Linux v6.6, with the changes below. It also drives the OV9281. |
 | `dts/rv1126b-aura-csi0-ov9281.dtsi` | The device tree of one OV9281 module on the first CSI port, captured by VICAP with no ISP |
 | `config/csi.config` | The kernel config fragment that builds the driver |
 
@@ -23,24 +23,30 @@ output:
 
 The `ov9282` driver of Linux v6.6 adds 8-bit output (`MEDIA_BUS_FMT_Y8_1X8`), the modes
 1280x800, 1280x720 and 640x400, and the compatible string `ovti,ov9281`. The bridge needs 8-bit
-output, so this folder holds that driver. The copy is from the tag v6.6 of the Linux kernel
+output, so this folder holds that driver, with changes. The source is the tag v6.6 of the Linux kernel
 (commit `ffc253263a1375a65fa6c9f62a893e9767fbebfa`), file `drivers/media/i2c/ov9282.c`, with the
 SHA-256 `86cba11a50c0e5a39dbac577e6dc16fc2d76cc565a651301de9acb2b1a872f9f`.
 
-Verify these points on the Aura:
+The changes to the v6.6 driver, from the tests on the Aura
+([ADR-BDC0](../decisions/entries/BDC0-ov9281-over-csi-on-the-luckfox-aura.md)):
 
-- The driver builds on the kernel of the Aura SDK. The v6.6 driver uses the subdevice state API
-  of kernel 6.1, so a build with no change is expected.
-- The VICAP driver of Rockchip accepts a sensor that has none of the private Rockchip ioctls
-  (`RKMODULE_*`) and no `get_mbus_config`. If it does not, the port adds these to the driver.
+- `.probe_new` replaces `.probe`, because the I2C probe of kernel 6.1 has two arguments.
+- `get_mbus_config` and `g_frame_interval` are new. The CSI receiver and VICAP need them. VICAP does
+  not need the private Rockchip ioctls (`RKMODULE_*`).
+- `V4L2_SEL_TGT_CROP_BOUNDS` gives the size of the picture. VICAP does not take the 8-pixel border
+  of the pixel array.
+- The 8-bit pixel rate is 192 MHz, not 200 MHz. The PLL values of the driver give 192 MHz.
+
+The driver must be built into the kernel. VICAP links a sensor only during the start of the kernel,
+so a module that loads later gives no picture.
 
 ## Use with the Aura SDK
 
 1. Copy `drivers/media/i2c/ov9282.c` over the file of the same path in the kernel of the SDK.
 2. Add the lines of `config/csi.config` to the kernel config of the SDK.
 3. Include `dts/rv1126b-aura-csi0-ov9281.dtsi` at the end of the board DTS of the Aura.
-4. Check each value marked `VERIFY` in the DTS against the board DTS of the SDK and the
-   schematic of the Aura: the I2C bus of the CSI connector, and the GPIO on its `CAM_GPIO` pin.
+4. Check each value marked `VERIFY` in the DTS against the board DTS of the SDK. The board DTS has
+   an `mia1321` camera at the same I2C address. Disable that node.
 5. Build the image, then run `gige-bridge record --csi-video /dev/videoN --frames 30 --out DIR`
    on the Aura. `media-ctl -p` shows which video node is `stream_cif_mipi_id0`.
 

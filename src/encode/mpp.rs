@@ -130,8 +130,13 @@ struct Mpp {
     packet_get_length: unsafe extern "C" fn(MppHandle) -> usize,
 }
 
-/// The library names to try, in order.
-const LIBRARY_NAMES: [&str; 2] = ["librockchip_mpp.so.1", "librockchip_mpp.so"];
+/// The library names to try, in order. The stock LuckFox image has the library in `/oem/usr/lib`,
+/// which is not a folder that the loader searches.
+const LIBRARY_NAMES: [&str; 3] = [
+    "librockchip_mpp.so.1",
+    "librockchip_mpp.so",
+    "/oem/usr/lib/librockchip_mpp.so.1",
+];
 
 impl Mpp {
     fn load() -> Result<Self> {
