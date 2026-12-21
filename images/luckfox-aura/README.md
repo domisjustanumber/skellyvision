@@ -16,7 +16,10 @@ The job makes two files:
 - The Buildroot system of LuckFox, with these changes:
   - The root file system is read-only squashfs.
   - RAUC updates the system.
-  - The program `gige-bridge` is in `/usr/bin`. The image does not start it yet.
+  - The program `gige-bridge` is in `/usr/bin`. The image starts it when it has a config file
+    ([section Start the bridge](#start-the-bridge)).
+  - The demo camera program `rkipc` of LuckFox does not start, because it takes the CSI cameras.
+- The kernel has an OV9281 camera on each of the two CSI connectors.
 - The kernel has traffic control and the fq qdisc, for packet pacing
   ([section Packet pacing](#packet-pacing)).
 - Two slots, A and B. Each slot has a kernel partition (`boot_a`, `boot_b`) and a root partition
@@ -33,6 +36,23 @@ The eMMC partitions, in sequence:
 | `boot_a`, `boot_b` | 64 MiB each | Kernel and device tree |
 | `system_a`, `system_b` | 1536 MiB each | Root file system |
 | `userdata` | the rest | Data (ext4) |
+
+## Start the bridge
+
+The start-up script `S60gige-bridge` starts the bridge when `/userdata/bridge.toml` is there. For two
+OV9281 cameras on `CSI0` and `CSI1`:
+
+```sh
+cp /usr/share/gige-bridge/two-csi-cameras.toml /userdata/bridge.toml
+/etc/init.d/S60gige-bridge restart
+```
+
+- For USB cameras, write a config with the ports that `gige-bridge cameras` shows.
+- To stop the bridge at each start, delete or rename the file.
+- The script starts the bridge again 5 s after it stops with an error.
+- The log of the bridge is in `/var/log/messages`.
+- The CSI cameras have fixed names: `/dev/csi0-video` and `/dev/csi0-sensor`, `/dev/csi1-video` and
+  `/dev/csi1-sensor`.
 
 ## Packet pacing
 
@@ -126,6 +146,8 @@ The CI build does not test the image on an Aura. Check these items on the first 
 - `tc qdisc show dev eth0` shows `qdisc fq` and `flow_limit 10000p`. `gige-bridge check-net -i eth0`
   shows `qdisc: fq (kernel pacing available)`.
 - While the bridge streams large frames, `tc -s qdisc show dev eth0` shows no `flows_plimit` drops.
+- With `/userdata/bridge.toml`, both CSI cameras stream after a start with no manual step. The board also
+  starts with one CSI camera or none.
 - The Wi-Fi, camera and media modules of LuckFox load with the changed kernel.
 - SSH works, and its host keys stay the same after an update.
 - The root password is the LuckFox default. Set a new one before the devices go out.

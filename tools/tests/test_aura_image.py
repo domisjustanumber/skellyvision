@@ -6,7 +6,10 @@ import os
 import shutil
 import struct
 import subprocess
+import time
+import tomllib
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 import aura_image as ai
@@ -14,6 +17,7 @@ import pytest
 
 REPO_ROOT = Path(ai.__file__).resolve().parents[1]
 IMAGE_DIR = REPO_ROOT / "images" / "luckfox-aura"
+KERNEL_PARTS = REPO_ROOT / "kernel"
 BACKEND = IMAGE_DIR / "overlay" / "usr" / "lib" / "rauc" / "rockchip-ab"
 
 LUCKFOX_TABLE = "32K(env),512K@32K(idblock),256K(uboot),32K(meta),32M(boot),512M(oem),256M(userdata),6G(rootfs)"
@@ -21,6 +25,7 @@ BASE_CONFIG = f"""#!/bin/bash
 export RK_BOOT_MEDIUM=emmc
 export LF_TARGET_ROOTFS=buildroot
 export RK_UBOOT_DEFCONFIG=rv1126b_defconfig
+export RK_KERNEL_DTS=rv1126b-luckfox-aura.dts
 export RK_UBOOT_DEFCONFIG_FRAGMENT=rv1126b-ipc.config
 export RK_BUILDROOT_DEFCONFIG=luckfox_64bit_defconfig
 export RK_PARTITION_CMD_IN_ENV="{LUCKFOX_TABLE}"
@@ -118,6 +123,10 @@ def _fake_sdk(root: Path) -> Path:
     kernel = sdk / "sysdrv" / "source" / "kernel"
     (kernel / "arch" / "arm64" / "configs").mkdir(parents=True)
     (kernel / "arch" / "arm64" / "Kconfig").write_text("")
+    (kernel / "drivers" / "media" / "i2c").mkdir(parents=True)
+    (kernel / ai.KERNEL_DRIVER).write_text("/* the driver of the SDK */\n")
+    (kernel / ai.KERNEL_DTS_DIR).mkdir(parents=True)
+    (kernel / ai.KERNEL_DTS_DIR / "rv1126b-luckfox-aura.dts").write_text("/dts-v1/;\n")
     br = sdk / "sysdrv" / "tools" / "board" / "buildroot"
     br.mkdir(parents=True)
     (br / "luckfox_64bit_defconfig").write_text("BR2_aarch64=y\n")
@@ -133,15 +142,30 @@ def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
     overlay = tmp_path / "overlay"
 
     board = ai.prepare(
-        tmp_path / "sdk", IMAGE_DIR, bridge, keyring, "0.1.0+gabc1234", overlay
+        tmp_path / "sdk",
+        IMAGE_DIR,
+        bridge,
+        keyring,
+        "0.1.0+gabc1234",
+        overlay,
+        kernel_parts=KERNEL_PARTS,
     )
 
     assert board == sdk / "project" / "cfg" / "BoardConfig_IPC" / ai.BOARD_CONFIG_NAME
     assert "system_a" in ai.parse_exports(board.read_text())["RK_PARTITION_CMD_IN_ENV"]
     assert (sdk / "sysdrv/source/uboot/u-boot/configs" / ai.UBOOT_FRAGMENT).is_file()
-    assert (
-        sdk / "sysdrv/source/kernel/arch/arm64/configs" / ai.KERNEL_FRAGMENT
-    ).is_file()
+    kernel = sdk / "sysdrv" / "source" / "kernel"
+    fragment = (kernel / "arch/arm64/configs" / ai.KERNEL_FRAGMENT).read_text()
+    assert "CONFIG_NET_SCH_FQ=y\n" in fragment
+    assert "CONFIG_VIDEO_OV9282=y\n" in fragment
+    assert (kernel / ai.KERNEL_DRIVER).read_text() == (
+        KERNEL_PARTS / ai.KERNEL_DRIVER
+    ).read_text()
+    dts = kernel / ai.KERNEL_DTS_DIR / "rv1126b-luckfox-aura.dts"
+    wanted = [f'#include "{name}"' for name in ai.CAMERA_DTSI]
+    assert [x for x in dts.read_text().splitlines() if "#include" in x] == wanted
+    for name in ai.CAMERA_DTSI:
+        assert (dts.parent / name).is_file()
     defconfig = (
         sdk / "sysdrv/tools/board/buildroot/luckfox_64bit_defconfig"
     ).read_text()
@@ -154,11 +178,27 @@ def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
 
     # A second run gives the same result: the new BoardConfig is not a base, and the defconfig
     # keeps one block.
-    ai.prepare(tmp_path / "sdk", IMAGE_DIR, bridge, keyring, "0.1.0+gabc1234", overlay)
+    ai.prepare(
+        tmp_path / "sdk",
+        IMAGE_DIR,
+        bridge,
+        keyring,
+        "0.1.0+gabc1234",
+        overlay,
+        kernel_parts=KERNEL_PARTS,
+    )
     defconfig = (
         sdk / "sysdrv/tools/board/buildroot/luckfox_64bit_defconfig"
     ).read_text()
     assert defconfig.count(ai.BEGIN_MARK) == 1
+    assert [x for x in dts.read_text().splitlines() if "#include" in x] == wanted
+
+
+def test_camera_parts_stop_without_the_board_dts(tmp_path: Path) -> None:
+    kernel = _fake_sdk(tmp_path) / "sysdrv" / "source" / "kernel"
+    for name in ("", "other-board.dts"):
+        with pytest.raises(ai.PrepareError, match="board DTS"):
+            ai.add_camera_parts(kernel, KERNEL_PARTS, name)
 
 
 def test_prepare_stops_when_the_base_is_not_clear(tmp_path: Path) -> None:
@@ -323,6 +363,116 @@ def test_fq_failure_does_not_stop_the_start_up(
 
 def test_start_up_scripts_run_in_a_safe_sequence() -> None:
     # rcS runs the scripts in the sequence of their names, one after the other.
-    assert FQ_SCRIPT.name < "S98rauc-mark-good"
+    assert FQ_SCRIPT.name < BRIDGE_SCRIPT.name < "S98rauc-mark-good"
     for script in INIT_DIR.iterdir():
         assert os.access(script, os.X_OK), script.name
+
+
+# The start-up script of the bridge. A shell script stands in for the program.
+
+BRIDGE_SCRIPT = INIT_DIR / "S60gige-bridge"
+
+
+def _bridge_env(tmp_path: Path, program: str) -> dict[str, str]:
+    fake = tmp_path / "gige-bridge"
+    fake.write_text(f'#!/bin/sh\necho "$*" >>"{tmp_path}/calls"\n{program}\n')
+    fake.chmod(0o755)
+    return {
+        **os.environ,
+        "BRIDGE_CONFIG": str(tmp_path / "bridge.toml"),
+        "BRIDGE_PROGRAM": str(fake),
+        "BRIDGE_PIDFILE": str(tmp_path / "pid"),
+        "BRIDGE_LOG": str(tmp_path / "log"),
+        "BRIDGE_WAIT": "0.1",
+    }
+
+
+def _bridge(shell: list[str], action: str, env: dict[str, str]) -> str:
+    result = subprocess.run(
+        [*shell, str(BRIDGE_SCRIPT), action],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0
+    return result.stdout
+
+
+def _wait_for(done: Callable[[], bool]) -> None:
+    end = time.monotonic() + 10
+    while not done():
+        assert time.monotonic() < end
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_bridge_does_not_start_without_a_config(
+    shell: list[str], tmp_path: Path
+) -> None:
+    out = _bridge(shell, "start", _bridge_env(tmp_path, "exit 0"))
+    assert "not started" in out
+    assert not (tmp_path / "pid").exists()
+    assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_bridge_starts_again_after_an_error_and_stops(
+    shell: list[str], tmp_path: Path
+) -> None:
+    env = _bridge_env(tmp_path, "exit 3")
+    (tmp_path / "bridge.toml").touch()
+    calls = tmp_path / "calls"
+    _bridge(shell, "start", env)
+    _wait_for(lambda: calls.exists() and len(calls.read_text().splitlines()) >= 3)
+    assert calls.read_text().splitlines()[0] == f"run -c {tmp_path}/bridge.toml"
+    assert "already started" in _bridge(shell, "start", env)
+    pid = int((tmp_path / "pid").read_text())
+    _bridge(shell, "stop", env)
+    assert not (tmp_path / "pid").exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_bridge_stop_ends_the_program_with_sigterm(
+    shell: list[str], tmp_path: Path
+) -> None:
+    env = _bridge_env(
+        tmp_path,
+        f"""trap 'echo done >>"{tmp_path}/end"; exit 0' TERM
+while :; do sleep 0.05; done""",
+    )
+    (tmp_path / "bridge.toml").touch()
+    _bridge(shell, "start", env)
+    _wait_for((tmp_path / "calls").exists)
+    time.sleep(0.2)
+    _bridge(shell, "stop", env)
+    assert (tmp_path / "end").read_text() == "done\n"
+    assert len((tmp_path / "calls").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_module_script_runs_in_its_folder(shell: list[str], tmp_path: Path) -> None:
+    ko = tmp_path / "ko"
+    ko.mkdir()
+    (ko / "insmod_ko.sh").write_text("pwd >out\n")
+    env = {**os.environ, "APP_ROOTS": f"{tmp_path}/none {ko}"}
+    script = INIT_DIR / "S21appinit"
+    subprocess.run([*shell, str(script), "start"], env=env, check=True)
+    assert (ko / "out").read_text().strip() == str(ko)
+    env["APP_ROOTS"] = str(tmp_path / "none")
+    subprocess.run([*shell, str(script), "start"], env=env, check=True)
+
+
+def test_example_config_uses_the_names_of_the_udev_rules() -> None:
+    overlay = IMAGE_DIR / "overlay"
+    rules = (overlay / "etc/udev/rules.d/70-csi-cameras.rules").read_text()
+    example = overlay / "usr/share/gige-bridge/two-csi-cameras.toml"
+    cameras = tomllib.loads(example.read_text())["camera"]
+    assert [c["channel"] for c in cameras] == [0, 1]
+    for camera in cameras:
+        for key in ("csi_video", "csi_subdev"):
+            name = camera[key].removeprefix("/dev/")
+            assert f'SYMLINK+="{name}"' in rules

@@ -7,6 +7,8 @@ needs:
 - a new BoardConfig next to the LuckFox one, with the A/B partition table and the lines of
   `images/luckfox-aura/board.mk`;
 - the U-Boot and kernel fragments in the SDK source trees;
+- the parts of `kernel/` for the CSI cameras: the sensor driver over the one of the SDK, its line in
+  the kernel fragment, and its device tree files, which the board DTS includes at its end;
 - the lines of `images/luckfox-aura/buildroot.config` at the end of the LuckFox Buildroot defconfig;
 - a staged overlay with the files of `images/luckfox-aura/overlay`, the `gige-bridge` program,
   the RAUC keyring and the release label.
@@ -26,9 +28,19 @@ from pathlib import Path
 BOARD_CONFIG_NAME = "BoardConfig-SkellyVision-AB.mk"
 UBOOT_FRAGMENT = "skellyvision-ab.config"
 KERNEL_FRAGMENT = "skellyvision.config"
+KERNEL_DRIVER = "drivers/media/i2c/ov9282.c"
+KERNEL_DTS_DIR = "arch/arm64/boot/dts/rockchip"
+# In this sequence: the first file removes the cameras of the board DTS that the second replaces.
+CAMERA_DTSI = [
+    "rv1126b-aura-stock-cameras-off.dtsi",
+    "rv1126b-aura-csi0-ov9281.dtsi",
+    "rv1126b-aura-csi1-ov9281.dtsi",
+]
 DEFAULT_BUILDROOT_DEFCONFIG = "luckfox_defconfig"
 BEGIN_MARK = "# >>> skellyvision image (tools/aura_image.py)"
 END_MARK = "# <<< skellyvision image"
+DTS_BEGIN_MARK = "/* >>> skellyvision image (tools/aura_image.py) */"
+DTS_END_MARK = "/* <<< skellyvision image */"
 
 # The partitions of the LuckFox table that the A/B table replaces. Each other partition must come
 # before them, and stays where it is.
@@ -203,22 +215,24 @@ def render_board_config(base_text: str, board_mk: str) -> str:
     )
 
 
-def append_block(text: str, block: str) -> str:
+def append_block(
+    text: str, block: str, begin: str = BEGIN_MARK, end_mark: str = END_MARK
+) -> str:
     """Return `text` with `block` between the marks at its end. An earlier block is replaced."""
-    start = text.find(BEGIN_MARK)
+    start = text.find(begin)
     if start != -1:
-        end = text.find(END_MARK, start)
+        end = text.find(end_mark, start)
         if end == -1:
             raise PrepareError("a begin mark with no end mark")
-        text = text[:start] + text[end + len(END_MARK) :].lstrip("\n")
+        text = text[:start] + text[end + len(end_mark) :].lstrip("\n")
     return (
         text.rstrip("\n")
         + "\n"
-        + BEGIN_MARK
+        + begin
         + "\n"
         + block.rstrip("\n")
         + "\n"
-        + END_MARK
+        + end_mark
         + "\n"
     )
 
@@ -263,6 +277,25 @@ def _source_tree(sdk: Path, kind: str, marker: str) -> Path:
     return found[0]
 
 
+def add_camera_parts(kernel: Path, parts: Path, dts_name: str) -> Path:
+    """Put the CSI camera parts of `parts` in the kernel source. Return the changed board DTS."""
+    driver = kernel / KERNEL_DRIVER
+    if not driver.is_file():
+        raise PrepareError(f"the SDK kernel has no {KERNEL_DRIVER}")
+    dts_dir = kernel / KERNEL_DTS_DIR
+    dts = dts_dir / f"{Path(dts_name).name.removesuffix('.dts')}.dts"
+    if not dts_name or not dts.is_file():
+        raise PrepareError(f"board DTS {dts_name!r} not found in {KERNEL_DTS_DIR}")
+    shutil.copy2(parts / KERNEL_DRIVER, driver)
+    for name in CAMERA_DTSI:
+        shutil.copy2(parts / "dts" / name, dts_dir / name)
+    includes = "\n".join(f'#include "{name}"' for name in CAMERA_DTSI)
+    dts.write_text(
+        append_block(dts.read_text(), includes, DTS_BEGIN_MARK, DTS_END_MARK)
+    )
+    return dts
+
+
 def prepare(
     sdk: Path,
     image_dir: Path,
@@ -271,6 +304,7 @@ def prepare(
     label: str,
     overlay_dest: Path,
     base_name: str | None = None,
+    kernel_parts: Path = Path("kernel"),
 ) -> Path:
     """Change the SDK as the module docstring says. Return the path of the new BoardConfig."""
     sdk = find_sdk_root(sdk)
@@ -286,10 +320,12 @@ def prepare(
     uboot = _source_tree(sdk, "uboot", "configs/rv1126b_defconfig")
     shutil.copy2(image_dir / "uboot-ab.config", uboot / "configs" / UBOOT_FRAGMENT)
     kernel = _source_tree(sdk, "kernel", "arch/arm64/Kconfig")
-    shutil.copy2(
-        image_dir / "kernel.config",
-        kernel / "arch" / "arm64" / "configs" / KERNEL_FRAGMENT,
+    (kernel / "arch" / "arm64" / "configs" / KERNEL_FRAGMENT).write_text(
+        (image_dir / "kernel.config").read_text()
+        + "\n"
+        + (kernel_parts / "config" / "csi.config").read_text()
     )
+    dts = add_camera_parts(kernel, kernel_parts, values.get("RK_KERNEL_DTS", ""))
 
     stage_overlay(image_dir / "overlay", overlay_dest, bridge, keyring, label)
     defconfig = values.get("RK_BUILDROOT_DEFCONFIG") or DEFAULT_BUILDROOT_DEFCONFIG
@@ -303,6 +339,7 @@ def prepare(
         path.write_text(append_block(path.read_text(), block))
 
     print(f"Base BoardConfig: {base.relative_to(sdk)}", file=sys.stderr)
+    print(f"Board DTS: {dts.relative_to(sdk)}", file=sys.stderr)
     print(
         f"Partitions: {parse_exports(board.read_text())['RK_PARTITION_CMD_IN_ENV']}",
         file=sys.stderr,
@@ -318,6 +355,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sdk", type=Path, required=True, help="the extracted SDK")
     parser.add_argument("--image-dir", type=Path, default=Path("images/luckfox-aura"))
+    parser.add_argument(
+        "--kernel-parts",
+        type=Path,
+        default=Path("kernel"),
+        help="the folder with the CSI camera parts",
+    )
     parser.add_argument(
         "--bridge", type=Path, required=True, help="the aarch64 gige-bridge program"
     )
@@ -343,6 +386,7 @@ def main(argv: list[str] | None = None) -> int:
             args.label,
             args.overlay_dest,
             args.base_config,
+            args.kernel_parts,
         )
     except PrepareError as error:
         print(f"aura_image: {error}", file=sys.stderr)

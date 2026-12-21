@@ -9,6 +9,7 @@ MIT and does not include these files.
 | File | What it is |
 |---|---|
 | `drivers/media/i2c/ov9282.c` | The `ov9282` sensor driver of Linux v6.6, with the changes below. It also drives the OV9281. |
+| `dts/rv1126b-aura-stock-cameras-off.dtsi` | Removes the two cameras of the LuckFox board DTS from the first CSI port |
 | `dts/rv1126b-aura-csi0-ov9281.dtsi` | The device tree of one OV9281 module on the first CSI port, captured by VICAP with no ISP |
 | `dts/rv1126b-aura-csi1-ov9281.dtsi` | The same for the second CSI port. The two files can be used together. |
 | `config/csi.config` | The kernel config fragment that builds the driver |
@@ -44,12 +45,13 @@ after the driver is loaded does work ([ADR-B3K8](../decisions/entries/B3K8-two-o
 
 ## Use with the Aura SDK
 
+`tools/aura_image.py` does steps 1 to 3 for the image of
+[`images/luckfox-aura`](../images/luckfox-aura/README.md). Do them by hand for another image.
+
 1. Copy `drivers/media/i2c/ov9282.c` over the file of the same path in the kernel of the SDK.
 2. Add the lines of `config/csi.config` to the kernel config of the SDK.
-3. Include `dts/rv1126b-aura-csi0-ov9281.dtsi`, `dts/rv1126b-aura-csi1-ov9281.dtsi` or both at the end of the board DTS of the Aura.
-4. Check each value marked `VERIFY` in the DTS against the board DTS of the SDK. The board DTS has
-   an `mia1321` camera at the same I2C address. Disable that node.
-5. Build the image, then run `gige-bridge record --csi-video /dev/videoN --frames 30 --out DIR`
+3. Include `dts/rv1126b-aura-stock-cameras-off.dtsi`, and then `dts/rv1126b-aura-csi0-ov9281.dtsi`, `dts/rv1126b-aura-csi1-ov9281.dtsi` or both at the end of the board DTS of the Aura.
+4. Build the image, then run `gige-bridge record --csi-video /dev/videoN --frames 30 --out DIR`
    on the Aura. `media-ctl -p` shows which video node is `stream_cif_mipi_id0`.
 
 ## Later parts

@@ -382,7 +382,9 @@ impl CsiCamera {
         }
         let (sub_path, sub_name) = match subdev {
             Some(p) => {
-                let name = p
+                // The path can be a link, for example a fixed name that udev makes.
+                let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                let name = real
                     .file_name()
                     .and_then(|n| {
                         std::fs::read_to_string(

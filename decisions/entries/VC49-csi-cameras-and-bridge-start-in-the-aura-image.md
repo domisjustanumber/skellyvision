@@ -1,0 +1,53 @@
+# VC49 — The LuckFox Aura image has the CSI cameras and can start the bridge
+
+**Status:** proposed, 2026-12-21 (user asked for an image with both CSI cameras that starts the bridge
+when a config file is there).
+
+## Decision
+
+1. `tools/aura_image.py` puts the parts of `kernel/` in the SDK kernel: the `ov9282` driver, built in,
+   and an OV9281 on each of the two CSI ports. It removes the `imx415` and the `mia1321` of the LuckFox
+   board DTS.
+2. The aarch64 program has the feature `rockchip`, in the release files and in the image.
+3. The start-up script `S60gige-bridge` starts the bridge when `/userdata/bridge.toml` is there. With no
+   file, it does nothing. It starts the bridge again 5 s after the bridge stops.
+4. udev rules give fixed names to the nodes of each connector: `/dev/csi0-video`, `/dev/csi0-sensor`,
+   `/dev/csi1-video` and `/dev/csi1-sensor`. The image has an example config with these names.
+5. The script `S21appinit` replaces the LuckFox script of the same name. It loads the kernel modules of
+   the board. It does not start the LuckFox demo program `rkipc` and its web server.
+
+## Reason
+
+- VICAP links a sensor only when its driver is there at the start of the kernel
+  ([ADR-BDC0](BDC0-ov9281-over-csi-on-the-luckfox-aura.md)).
+- The `mia1321` has the I2C address of the OV9281. VICAP also waits for each sensor of the device tree.
+- `rkipc` takes the first CSI camera when it finds one. The bridge then cannot use it.
+- The numbers of `/dev/videoN` and `/dev/v4l-subdevN` depend on the sequence of the start.
+- The bridge stops with an error when the interface has no address yet. A new start corrects this.
+- The settings of a device are on `userdata`, so an update does not change them.
+
+## Consequences
+
+- The LuckFox web page, its RTSP stream and its start-up sound are not in use in this image.
+- A device tree with one sensor type on each port agrees with a part of
+  [ADR-K1FC](K1FC-csi-sensor-detection-at-boot.md). An empty port is not tested.
+- The image does not start the bridge until a person or a tool writes the config file.
+
+## Evidence
+
+- The udev rules and the script ran on the stock image of the Aura, from a temporary folder. The four
+  names pointed to the correct nodes, and the script started a test program again after an error.
+- The labels of the two LuckFox cameras come from the device tree of the stock image.
+- `tools/tests/test_aura_image.py` runs the scripts under `sh`, `bash` and BusyBox.
+- No run tested the image on a device.
+
+## Alternatives rejected
+
+- **Start the bridge always, with a default config.** A device with USB cameras then gets a bridge that
+  stops again and again.
+- **The `RkLunch` script with no `rkipc` program.** The script also writes to the read-only root file
+  system.
+
+## Open work
+
+See [open-work.md](../open-work.md).

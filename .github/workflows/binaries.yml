@@ -72,7 +72,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           BASE_REF: ${{ github.base_ref }}
         run: |
-          paths=(images/luckfox-aura tools/aura_image.py tools/check_image_config.py tools/fetch_drive_file.py .github/workflows/binaries.yml)
+          paths=(images/luckfox-aura kernel tools/aura_image.py tools/check_image_config.py tools/fetch_drive_file.py .github/workflows/binaries.yml)
           build=false
           if [[ "$GITHUB_REF" == refs/tags/* || "$EVENT" == workflow_dispatch ]]; then
             build=true
@@ -123,7 +123,11 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/zig/bin/python" cargo-zigbuild==0.24.1 ziglang==0.17.1
           echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - name: Build
-        run: cargo zigbuild --release --locked --target "$TARGET.$GLIBC"
+        # The aarch64 program has CSI capture and the MPP encoder. It loads MPP only when it uses it.
+        run: |
+          features=()
+          if [[ "${{ matrix.arch }}" == aarch64 ]]; then features=(--features rockchip); fi
+          cargo zigbuild --release --locked "${features[@]}" --target "$TARGET.$GLIBC"
       - name: Check the glibc floor
         run: |
           bin="target/$TARGET/release/gige-bridge"
@@ -414,13 +418,14 @@ jobs:
           image=images/luckfox-aura
           src="$SDK_TOP/sysdrv/source"
           python3 tools/check_image_config.py "$image/kernel.config" "$src/objs_kernel/.config"
+          python3 tools/check_image_config.py kernel/config/csi.config "$src/objs_kernel/.config"
           br="$(find "$src/buildroot" -maxdepth 2 -path '*/buildroot-*/.config' | head -1)"
           python3 tools/check_image_config.py "$image/buildroot.config" "${br:-no-buildroot-config}"
           uboot="$(find "$src/uboot" -maxdepth 2 -name .config | head -1)"
           python3 tools/check_image_config.py "$image/uboot-ab.config" "${uboot:-no-uboot-config}" ||
             echo "::warning::The U-Boot .config does not have each line of uboot-ab.config"
           "$SDK_RUN" unsquashfs -ll "$IMG/system.img" > "$RUNNER_TEMP/system.txt"
-          for f in sbin/tc etc/init.d/S45fq-pacing usr/bin/gige-bridge; do
+          for f in sbin/tc etc/init.d/S45fq-pacing etc/init.d/S60gige-bridge usr/bin/gige-bridge; do
             if ! grep -qE " squashfs-root/$f( |\$)" "$RUNNER_TEMP/system.txt"; then
               echo "::error::The root file system has no /$f"
               exit 1

@@ -1,0 +1,25 @@
+# Two OV9281 cameras on the CSI connectors of the LuckFox Aura. To use it:
+#   cp /usr/share/gige-bridge/two-csi-cameras.toml /userdata/bridge.toml
+#   /etc/init.d/S60gige-bridge restart
+# With one camera, delete the other [[camera]] block.
+interface = "eth0"
+
+[[camera]]
+channel = 0
+csi_video = "/dev/csi0-video"
+csi_subdev = "/dev/csi0-sensor"
+width = 1280
+height = 800
+fps = 120
+exposure_us = 2000
+gain = 2
+
+[[camera]]
+channel = 1
+csi_video = "/dev/csi1-video"
+csi_subdev = "/dev/csi1-sensor"
+width = 1280
+height = 800
+fps = 120
+exposure_us = 2000
+gain = 2
