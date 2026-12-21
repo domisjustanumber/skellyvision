@@ -409,7 +409,7 @@ fn record(a: RecordArgs) -> Result<()> {
     let mut ts = Vec::new();
     let mut lat = Vec::new();
     let mut recovered = 0usize;
-    let mut last_seq = None;
+    let mut skips = gige_bridge::camera::skips::SkipCounter::default();
     let mut gaps = 0u64;
     let t0 = std::time::Instant::now();
     while sizes.len() < a.frames && !STOP.load(Ordering::Relaxed) {
@@ -417,12 +417,7 @@ fn record(a: RecordArgs) -> Result<()> {
             log::warn!("no frame for 2 s");
             continue;
         };
-        if let Some(l) = last_seq
-            && f.sequence > l + 1
-        {
-            gaps += f.sequence - l - 1;
-        }
-        last_seq = Some(f.sequence);
+        gaps += skips.add(f.sequence);
         if f.timestamp_source == TimestampSource::Recovered {
             recovered += 1;
         }

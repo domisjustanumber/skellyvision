@@ -214,6 +214,12 @@ Drops:
 - Each stream has a 2-frame send queue. When full, the oldest frame is dropped and counted.
 - Block IDs follow capture order, so every drop is a visible gap.
 
+Capture warnings ([ADR-2P2H](../decisions/entries/2P2H-warnings-for-a-slow-usb-link-and-skipped-frames.md)):
+
+- The bridge counts the frames that are lost between the camera and the bridge, from the gaps in the capture sequence. A frame that the driver marks as damaged is not sent, and is in this count. The frames before the first frame of a stream are not in it.
+- The bridge logs a warning for these frames, at most once in 10 s for each camera. The statistics log has the count as `frames_skipped`. No GenICam feature has it.
+- On Linux, the bridge logs a warning when it opens a USB 3 camera on a link of 480 Mbit/s or less. When the kernel does not show for certain that the camera is a USB 3 camera, the text says that it can be one.
+
 Camera mapping and config:
 
 - Cameras map to stream channels by USB port path, with serial number used only where it is unique (cheap cameras often share serials).
