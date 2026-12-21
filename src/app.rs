@@ -217,7 +217,9 @@ impl Bridge {
             (Some(i), Some(false)) => log::warn!(
                 "interface {i} has no fq qdisc: the bridge paces in userspace. To use fq: sudo tc qdisc replace dev {i} root fq"
             ),
-            (Some(i), None) => log::warn!("could not read the qdisc of {i} (no tc?)"),
+            (Some(i), None) => log::warn!(
+                "could not read the qdisc of {i} (tc is not installed, or the kernel has no traffic control): the bridge paces in userspace"
+            ),
             _ => {}
         }
 

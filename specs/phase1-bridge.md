@@ -127,8 +127,8 @@ Register addresses are from the Wireshark GVCP dissector and Aravis. Verify them
 The kernel's default V4L2 timestamp is host time when the first USB packet of a frame arrives. That is after exposure, readout, JPEG encoding and USB transfer, even though uvcvideo flags it as start of exposure. Instead:
 
 1. Open each camera's UVC metadata node (V4L2\_META\_FMT\_UVC). Each block gives host monotonic time, the host USB frame number, and the raw payload header: PTS (device clock at start of raw frame capture) and SCR (device clock plus device USB frame number).
-2. Fit device clock to host monotonic time over a rolling window, using SCR to USB frame number to host time pairs. This is the method uvcvideo uses with its hw\_timestamps option, done in userspace so we can handle per-device quirks. The device clock rate comes from the camera's dwClockFrequency.
-3. Convert each frame's PTS to host monotonic time. That gives the start-of-exposure estimate.
+2. Fit device clock to host monotonic time over a rolling window, using SCR to USB frame number to host time pairs. This is the method uvcvideo uses with its hw\_timestamps option, done in userspace so we can handle per-device quirks. The bridge measures the device clock rate. It uses the camera's dwClockFrequency only to accept a fit with a large spread, because a camera can declare a wrong rate ([ADR-ND1X](../decisions/entries/ND1X-linux-camera-control-and-frame-times.md)).
+3. Convert each frame's PTS to host monotonic time. That gives the start-of-exposure estimate. The PTS comes from the last block of the frame, because the first packets can have the PTS of the previous frame ([ADR-ND1X](../decisions/entries/ND1X-linux-camera-control-and-frame-times.md)). When a recovered time is earlier than the last fallback time, the timestamps hold for up to 200 ms, until the recovered time passes them.
 4. Fallback: if PTS or SCR are missing, zero, or fail sanity checks (non-monotonic, implausible rate), use first-packet host time minus a per-model latency.
 5. Apply a fixed per-camera-model offset measured once with the LED test tool. This corrects for cameras whose PTS marks something other than true start of exposure.
 6. Mark every frame with how its timestamp was made (section 7).
@@ -142,7 +142,11 @@ On Windows ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modu
 Exposure control:
 
 - Manual exposure is the default (ExposureAuto Off), so exposure time is known per frame.
-- ExposureTime in microseconds maps to V4L2 exposure\_time\_absolute, which has 100 µs steps.
+- ExposureTime in microseconds maps to V4L2 exposure\_time\_absolute, which has 100 µs steps. ChunkExposureTime and ChunkGain report the values that the bridge sent to the camera.
+- On Linux ([ADR-ND1X](../decisions/entries/ND1X-linux-camera-control-and-frame-times.md)):
+  - The bridge sets auto or manual exposure before the stream starts. It sets the exposure and the gain after the first frame, because some cameras ignore an exposure that is set earlier. It then discards that frame and the next 4 frames.
+  - The bridge sets exposure\_dynamic\_framerate to 0. It sets backlight\_compensation to 0 in manual exposure, and to the default of the camera in auto exposure.
+  - The capture queue has 8 buffers.
 - On Windows, exposure is a power of 2 in seconds. ExposureTime moves to the nearest step of the camera, and the feature and ChunkExposureTime report the value in use.
 - Auto exposure stays available, but its frames report the last commanded value and flag it.
 
@@ -225,6 +229,7 @@ Hot-plug:
 
 - If a camera disappears mid-stream, its channel stops and, with the event channel, sends a lost-camera event. Other channels keep running.
 - When a camera reappears on the same port, it reopens on the same channel with its last settings.
+- When a stream does not start, or gives no frame for 2 s and for 10 frame times, the bridge opens the camera again. It tries once each second ([ADR-ND1X](../decisions/entries/ND1X-linux-camera-control-and-frame-times.md)).
 - On Windows, a camera that does not answer a Media Foundation call in 5 s is lost in the same way. The bridge leaves its objects alone and opens the camera again.
 - A different camera model on that port is reported as an error until restart, because the XML's mode list is built at start-up.
 
