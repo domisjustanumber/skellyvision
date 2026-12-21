@@ -8,6 +8,11 @@ receivers such as SkellyCam.
 Status: the Phase 1 bridge code is written. The tests pass on recorded JPEG files. It is not
 tested on real cameras or on the LuckFox Aura yet.
 
+Phase 2 adds MIPI CSI cameras on the Aura. The bridge encodes their frames to all-intra H.264 on
+the hardware encoder ([Phase 2 spec](specs/phase2-csi.md)). Build step 1 is written: the encode
+path passes its tests on the laptop with the x264 test encoder, and the CSI capture and the
+hardware encoder are not tested on the Aura yet.
+
 ## Build and run
 
 ```sh
@@ -26,6 +31,19 @@ On Windows, the program captures with Media Foundation. To build it on Linux, in
 `cargo build --release --target x86_64-pc-windows-gnu`. On Windows, select a camera with
 `camera_id` from `gige-bridge cameras`. The [test plan](docs/phase1-test-plan.md) has the Windows
 steps.
+
+### CSI cameras on the Aura
+
+```sh
+cargo build --release --features rockchip --target aarch64-unknown-linux-gnu
+gige-bridge record --csi-video /dev/video0 --frames 30 --out frames   # on the Aura
+```
+
+The feature `rockchip` adds CSI capture through VICAP and the hardware encoder (MPP, loaded at
+run time). The Aura kernel needs the parts in [`kernel/`](kernel/README.md). A camera entry with
+`csi_video` in the config makes a CSI source. A camera entry with `y8_replay` (a folder of 8-bit
+PGM files) runs the same encode path on any system. To test it without the Aura, build with the
+feature `test-x264`; it needs the `ffmpeg` program with libx264, and it is for tests only.
 
 SkellyCam receives the bridge with viva-genicam. The test `tests/viva_genicam.rs` checks the
 bridge with the same library.
@@ -54,6 +72,8 @@ To give the work to a Claude Code session:
 ## Links
 
 - [Phase 1 spec](specs/phase1-bridge.md)
+- [Phase 2 spec: CSI cameras and H.264](specs/phase2-csi.md)
+- [Kernel parts for CSI cameras](kernel/README.md)
 - [SkellyCam receiver brief](docs/skellycam-receiver-brief.md)
 - [Phase 1 test plan](docs/phase1-test-plan.md)
 - [Decision log](decisions/README.md)

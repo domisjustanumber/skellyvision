@@ -19,6 +19,8 @@ with one stream channel for each camera. It passes each JPEG frame through with 
 each frame a start-of-exposure timestamp. A receiver, for example SkellyCam, uses the frames for
 motion capture. The bridge is written in Rust. It runs first on a Linux laptop, then on a LuckFox
 Aura (Rockchip RV1126B). [`specs/phase1-bridge.md`](specs/phase1-bridge.md) is the Phase 1 spec.
+On the Aura it also takes MIPI CSI cameras, and encodes their frames to H.264 on the hardware
+encoder. [`specs/phase2-csi.md`](specs/phase2-csi.md) is the Phase 2 spec.
 
 | Path | Role |
 |---|---|
@@ -30,7 +32,8 @@ Aura (Rockchip RV1126B). [`specs/phase1-bridge.md`](specs/phase1-bridge.md) is t
 | `plans/` | A local working folder. Git ignores it. |
 | `CITATIONS.md`, `references.bib` | The form of a citation, and the sources of a published or decided thing ([section 5](#5-decision-log)) |
 | `research/` | The research notes and their sources. A module: its `AGENTS.md` holds the rules of a note. Its log is in `research/decisions/`. |
-| `specs/` | The normative documents. Today this is the Phase 1 spec, [`phase1-bridge.md`](specs/phase1-bridge.md). |
+| `specs/` | The normative documents: the Phase 1 spec, [`phase1-bridge.md`](specs/phase1-bridge.md), and the Phase 2 spec for CSI cameras and H.264, [`phase2-csi.md`](specs/phase2-csi.md). |
+| `kernel/` | The kernel parts for CSI cameras on the Aura: driver copies and ports, device tree and config. GPL-2.0-only ([`README.md`](kernel/README.md)). |
 | `pyproject.toml`, `uv.lock` | The Python dev group for the doc checks only. The bridge code is Rust. |
 | `.agents/skills/` | The skills ([section 2](#2-skills)). [`README.md`](.agents/skills/README.md) gives the source of each skill. |
 | `LICENSE` | The MIT licence |
@@ -93,11 +96,14 @@ A blocked request fails the test.
 
 ## 4. Project Rules
 
-- [`specs/phase1-bridge.md`](specs/phase1-bridge.md) is normative. A change to it needs a decision entry.
-- Section 10 of the spec is the contract with the SkellyCam receiver. Tell the user before you change it.
-- The bridge must pass each MJPEG frame through. It must not decode, transcode or encode a frame.
-- Phase 1 code must not depend on Rockchip hardware. The same code must run on a Linux laptop.
-- Keep the Phase 2 action registers free in the register map (spec section 5).
+- [`specs/phase1-bridge.md`](specs/phase1-bridge.md) and [`specs/phase2-csi.md`](specs/phase2-csi.md) are normative. A change to one of them needs a decision entry.
+- Section 10 of the Phase 1 spec is the contract with the SkellyCam receiver. Tell the user before you change it.
+- The bridge must pass each MJPEG frame of a USB camera through. It must not decode, transcode or encode it.
+- The bridge encodes only the raw frames of a CSI camera or a Y8 replay, to H.264 ([ADR-7CBK](decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md)).
+- Put Rockchip code only behind the cargo feature `rockchip`. A build without it must run on a Linux laptop ([ADR-6C6V](decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md)).
+- Keep x264 only behind the feature `test-x264`. A release build must not have it, because x264 is GPL-2.0.
+- Put each kernel part in `kernel/`, with a GPL-2.0-only SPDX tag ([ADR-9RMD](decisions/entries/9RMD-csi-sensor-drivers-and-the-gpl-folder.md)).
+- Keep the Phase 3 action registers free in the register map (Phase 1 spec section 5).
 - Mark a fact from a public source "verify" until the implementation checks it.
 Do not change code that your task does not need.
 

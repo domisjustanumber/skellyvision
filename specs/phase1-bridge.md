@@ -24,8 +24,8 @@ Out of scope for Phase 1:
 - Multicast streaming.
 - IP configuration over GVCP (persistent IP, DHCP, LLA control). The OS sets the IP; the bootstrap registers report it.
 - Any decoding, transcoding or re-encoding of frames.
-- CSI cameras and H.264 (Phase 3).
-- Hardware triggers, strobe and action commands (Phase 2).
+- CSI cameras and H.264 (Phase 2, [`phase2-csi.md`](phase2-csi.md); [ADR-6C6V](../decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md)).
+- Hardware triggers, strobe and action commands (Phase 3).
 
 ## 2. Cameras and hardware targets
 
@@ -97,7 +97,7 @@ Nice to have:
 - FORCEIP (0x0004).
 - Event channel (EVENT / EVENTDATA), used for lost-camera and frame-drop events.
 
-Later (Phase 2), with room kept now:
+Later (Phase 3, [ADR-6C6V](../decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md)), with room kept now:
 
 - ACTION (0x0100) and scheduled actions. Keep the action device key (0x090C) and the group key and mask registers (0x9800 + 0x10·i) free in the register map.
 
@@ -148,7 +148,7 @@ Exposure control:
 
 ### LED test tool (in Phase 1)
 
-A small tool that flashes an LED at known times while cameras film it, then compares each frame's recovered start of exposure with the true flash time. It reports the per-model offset and the jitter. On the laptop the LED is driven by a USB microcontroller that reports its flash times; on the Aura it can be a GPIO. Exact hardware is decided at implementation.
+A small tool that flashes an LED at known times while cameras film it, then compares each frame's recovered start of exposure with the true flash time. It reports the per-model offset and the jitter. The rig is one LED on a PWM of the Aura, with no microcontroller ([`phase2-csi.md`](phase2-csi.md#9-tests-and-the-timing-rig), [ADR-27A5](../decisions/entries/27A5-one-led-timing-rig.md)). USB cameras are measured on the Aura, and their offsets are used again on Windows and the laptop.
 
 ### Syncing the host to the bridge clock
 
@@ -181,7 +181,7 @@ Must have:
 - Throughput: DeviceLinkThroughputLimit and DeviceLinkThroughputLimitMode.
 - Chunks:
   - ChunkModeActive, ChunkSelector, ChunkEnable, ChunkTimestamp, ChunkExposureTime, ChunkGain.
-  - A custom ChunkBridgeTimestampSource: 0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure (last commanded value).
+  - A custom ChunkBridgeTimestampSource: 0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure (last commanded value), 3 = CSI frame start ([ADR-4CFV](../decisions/entries/4CFV-csi-timestamps-from-frame-start.md)).
 - Bridge statistics (custom, read-only, per source): measured bitrate, frames captured, frames sent, frames dropped at the bridge, and timestamp fallbacks.
 
 Nice to have:
@@ -244,6 +244,7 @@ SkellyCam plans this work. These are the requirements its side must meet to use 
 7. Detect block ID gaps and report dropped frames per camera.
 8. Decode JPEG with SkellyCam's existing decode path. The bridge never decodes.
 9. Show per-camera stats: fps, bitrate, drops and the timestamp source mix.
+10. For a CSI source (Phase 2, [ADR-7CBK](../decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md)): accept the GVSP H.264 payload type with extended chunks, take the timestamp of each frame from ChunkTimestamp (the H.264 leader has none), and decode each access unit as standard 4:2:0 H.264. A `Mono8` source has flat chroma, so the receiver uses the luma plane.
 
 This receiver code should be generic enough to grow into support for other GigE Vision cameras later.
 
@@ -277,12 +278,11 @@ Acceptance tests:
 
 ## 13. Hooks for later phases
 
-- Phase 2 (triggers):
+- Phase 2 (CSI and H.264): the spec is [`phase2-csi.md`](phase2-csi.md) ([ADR-6C6V](../decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md)).
+  - The H.264 payload type (0x0008) needs the same receiver fix, so the viva-genicam fork in section 10 covers H.264 too ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)).
+- Phase 3 (triggers):
   - Action commands, scheduled actions and GPIO trigger output. Registers are reserved now.
   - The Aura's GMAC has IEEE 1588 timestamping, so PTP-scheduled triggers are possible later.
-- Phase 3 (CSI and H.264):
-  - The H.264 payload type (0x0008) needs the same receiver fix, so the viva-genicam fork in section 10 covers H.264 too ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)).
-  - The RV1126B's H.264 encoder is rated 4K30, the same pixel rate as 1080p120, so one 1080p120 stream may work (untested).
 
 ## Sources
 
