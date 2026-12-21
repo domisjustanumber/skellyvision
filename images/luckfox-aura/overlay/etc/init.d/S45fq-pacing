@@ -1,0 +1,43 @@
+#!/bin/sh
+# Sets the fq qdisc on each Ethernet interface, so that the kernel paces the packets of
+# gige-bridge (spec section 8). The bridge reads the qdisc one time, when it starts. So this
+# script must run before the script that starts the bridge.
+#
+# When fq cannot be set, the bridge paces in userspace. So this script always exits with 0, and
+# each tc call has a time limit: the start-up must get to S98rauc-mark-good.
+#
+# flow_limit: fq drops the packets of a socket above this number, and the sender gets no error.
+# The default is 100. One JPEG frame can have more packets. With 10000, the send buffer of the
+# socket fills first, and the bridge waits.
+#
+# FQ_TC and FQ_SYS_NET change the tc program and the interface folder, for tests.
+
+TC="${FQ_TC:-/sbin/tc}"
+SYS_NET="${FQ_SYS_NET:-/sys/class/net}"
+
+set_fq() {
+	found=0
+	for path in "$SYS_NET"/eth* "$SYS_NET"/en*; do
+		[ -e "$path" ] || continue
+		found=1
+		dev="${path##*/}"
+		if timeout 10 "$TC" qdisc replace dev "$dev" root fq flow_limit 10000; then
+			echo "fq: set on $dev"
+		else
+			echo "fq: could not set it on $dev, gige-bridge paces in userspace" >&2
+		fi
+	done
+	[ "$found" -eq 1 ] || echo "fq: no Ethernet interface" >&2
+}
+
+case "$1" in
+start)
+	set_fq
+	;;
+stop | restart | reload) ;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
+exit 0

@@ -15,4 +15,12 @@ task. Delete an item when its work is done. The PR that closes an item records t
   RAUC ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
 - Check the image on an Aura: boot, an update from A to B, and the fall-back after failed boots.
   The list is in [`images/luckfox-aura/README.md`](../images/luckfox-aura/README.md#check-on-the-hardware).
-- Start `gige-bridge` at boot with its settings on `userdata`.
+- Start `gige-bridge` at boot with its settings on `userdata`. Its start-up script must run after
+  `S45fq-pacing` ([ADR-Q5NX](entries/Q5NX-kernel-packet-pacing-in-the-aura-image.md)).
+
+## Packet pacing
+
+- Test kernel pacing with frames of more than 100 packets, with `flow_limit 100` and with
+  `flow_limit 10000`. If the first test loses packets, add `flow_limit 10000` to the fq command in the
+  messages of `src/app.rs` and `src/main.rs` and in `docs/phase1-test-plan.md`
+  ([ADR-Q5NX](entries/Q5NX-kernel-packet-pacing-in-the-aura-image.md)).

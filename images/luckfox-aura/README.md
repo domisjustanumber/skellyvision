@@ -17,6 +17,8 @@ The job makes two files:
   - The root file system is read-only squashfs.
   - RAUC updates the system.
   - The program `gige-bridge` is in `/usr/bin`. The image does not start it yet.
+- The kernel has traffic control and the fq qdisc, for packet pacing
+  ([section Packet pacing](#packet-pacing)).
 - Two slots, A and B. Each slot has a kernel partition (`boot_a`, `boot_b`) and a root partition
   (`system_a`, `system_b`). An update writes the slot that is not in use.
 - A data partition, `userdata`, mounted on `/userdata`. It holds the RAUC state and the SSH host
@@ -31,6 +33,25 @@ The eMMC partitions, in sequence:
 | `boot_a`, `boot_b` | 64 MiB each | Kernel and device tree |
 | `system_a`, `system_b` | 1536 MiB each | Root file system |
 | `userdata` | the rest | Data (ext4) |
+
+## Packet pacing
+
+The bridge spreads the packets of each frame over the frame interval. The kernel does this when the
+Ethernet interface has the fq qdisc. Without fq, the bridge does it in userspace.
+
+- `kernel.config` sets `CONFIG_NET_SCHED` and `CONFIG_NET_SCH_FQ`. The LuckFox kernel does not have
+  them.
+- The start-up script `S45fq-pacing` sets fq on each interface with a name that starts with `eth` or
+  `en`. When it cannot, it writes a message and the start-up continues.
+- The script sets `flow_limit 10000`. The default of fq is 100 packets for each stream. fq drops the
+  packets above that number, and the bridge gets no error.
+- The script and the bridge use the program `/sbin/tc` of iproute2.
+- The bridge reads the qdisc one time, at its start. A script that starts the bridge must have a
+  number above 45.
+
+After the build, CI compares the kernel, Buildroot and U-Boot settings of this folder with the final
+`.config` of each. A lost kernel or Buildroot setting stops the job. A lost U-Boot setting gives a
+warning.
 
 ## Power loss
 
@@ -102,5 +123,9 @@ The CI build does not test the image on an Aura. Check these items on the first 
 - `rauc install` of a bundle, then a reboot, boots slot B.
 - A slot that does not start falls back to the other slot after 7 boots.
 - The LuckFox start-up scripts do not write to the read-only root file system.
+- `tc qdisc show dev eth0` shows `qdisc fq` and `flow_limit 10000p`. `gige-bridge check-net -i eth0`
+  shows `qdisc: fq (kernel pacing available)`.
+- While the bridge streams large frames, `tc -s qdisc show dev eth0` shows no `flows_plimit` drops.
+- The Wi-Fi, camera and media modules of LuckFox load with the changed kernel.
 - SSH works, and its host keys stay the same after an update.
 - The root password is the LuckFox default. Set a new one before the devices go out.

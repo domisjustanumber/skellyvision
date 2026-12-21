@@ -260,3 +260,69 @@ def test_backend_refuses_unknown_arguments(misc: Misc) -> None:
     assert misc.run("set-state", "A", "maybe").returncode != 0
     assert misc.run("frobnicate").returncode != 0
     assert misc.slots() == ([15, 0, 1], [14, 0, 1])
+
+
+# The start-up script that sets the fq qdisc. A fake tc stands in for the program, and a folder
+# for /sys/class/net.
+
+INIT_DIR = IMAGE_DIR / "overlay" / "etc" / "init.d"
+FQ_SCRIPT = INIT_DIR / "S45fq-pacing"
+
+
+def _run_fq(
+    shell: list[str], tmp_path: Path, tc: str | None, interfaces: list[str]
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    net = tmp_path / "net"
+    net.mkdir()
+    for name in interfaces:
+        (net / name).mkdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    calls = tmp_path / "calls"
+    calls.touch()
+    if tc is not None:
+        (tools / "tc").write_text(f'#!/bin/sh\necho "$*" >>"{calls}"\n{tc}\n')
+        (tools / "tc").chmod(0o755)
+    result = subprocess.run(
+        [*shell, str(FQ_SCRIPT), "start"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "FQ_TC": str(tools / "tc"), "FQ_SYS_NET": str(net)},
+        check=False,
+    )
+    return result, calls.read_text().splitlines()
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_fq_is_set_on_the_ethernet_interfaces_only(
+    shell: list[str], tmp_path: Path
+) -> None:
+    result, calls = _run_fq(
+        shell, tmp_path, "exit 0", ["lo", "eth0", "end1", "wlan0", "usb0"]
+    )
+    assert result.returncode == 0
+    assert calls == [
+        "qdisc replace dev eth0 root fq flow_limit 10000",
+        "qdisc replace dev end1 root fq flow_limit 10000",
+    ]
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+@pytest.mark.parametrize(
+    ("tc", "interfaces"),
+    [("exit 2", ["eth0"]), (None, ["eth0"]), ("exit 0", ["lo"])],
+    ids=["no fq in the kernel", "no tc", "no interface"],
+)
+def test_fq_failure_does_not_stop_the_start_up(
+    shell: list[str], tmp_path: Path, tc: str | None, interfaces: list[str]
+) -> None:
+    result, _ = _run_fq(shell, tmp_path, tc, interfaces)
+    assert result.returncode == 0
+    assert result.stderr
+
+
+def test_start_up_scripts_run_in_a_safe_sequence() -> None:
+    # rcS runs the scripts in the sequence of their names, one after the other.
+    assert FQ_SCRIPT.name < "S98rauc-mark-good"
+    for script in INIT_DIR.iterdir():
+        assert os.access(script, os.X_OK), script.name
