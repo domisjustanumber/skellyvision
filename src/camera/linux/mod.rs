@@ -3,6 +3,8 @@
 //!
 //! A camera is found by its USB port path or its video device node (spec section 9).
 
+#[cfg(feature = "rockchip")]
+pub mod csi;
 pub mod usb;
 pub mod uvc_meta;
 #[cfg(feature = "v4l2")]
@@ -43,7 +45,10 @@ mod backend {
                     "camera on channel {}: camera_id is for Windows. On Linux, use usb_port or device",
                     cfg.channel
                 ),
-                CameraSource::Replay(_) => bail!("a replay entry is not a V4L2 camera"),
+                CameraSource::Replay(_) | CameraSource::Y8Replay(_) => {
+                    bail!("a replay entry is not a V4L2 camera")
+                }
+                CameraSource::Csi { .. } => bail!("a CSI entry is not a UVC camera"),
             }
         }
     }

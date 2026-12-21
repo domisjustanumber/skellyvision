@@ -9,16 +9,23 @@
 //! | [`linux`]   | Linux    | V4L2, with the UVC metadata node             |
 //! | [`windows`] | Windows  | Media Foundation, with the source reader     |
 //! | [`replay`]  | all      | A folder of JPEG files, for tests            |
+//! | [`y8_replay`] | all    | A folder of 8-bit PGM files, encoded to H.264, for tests |
+//! | [`linux::csi`] | Linux, feature `rockchip` | CSI cameras through VICAP, encoded to H.264 |
+//!
+//! The raw sources ([`y8_replay`], [`linux::csi`]) give NV12 pictures, and
+//! [`encoded::EncodedCamera`] turns them into H.264 frames (spec `phase2-csi.md`).
 //!
 //! The rest of the bridge sees only [`Backend`] and [`Camera`]. A new module (for example macOS
 //! AVFoundation) adds one folder and one line in [`native_backend`].
 
+pub mod encoded;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod replay;
 pub mod uvc_clock;
 #[cfg(any(windows, test))]
 pub mod windows;
+pub mod y8_replay;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,7 +37,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 
 use crate::config::{CameraConfig, CameraSource};
-use crate::frame::{Frame, FrameQueue, SourceStats, TimestampSource, VideoMode};
+use crate::encode::{EncoderKind, EncoderSettings, new_encoder};
+use crate::frame::{Frame, FrameQueue, PayloadKind, SourceStats, TimestampSource, VideoMode};
 use crate::gev::regs::CameraStatus;
 
 /// What the bridge knows about a camera when it opens it.
@@ -50,6 +58,8 @@ pub struct CameraInfo {
     pub device: Option<PathBuf>,
     /// The Windows camera ID (spec section 9), if the camera has one.
     pub camera_id: Option<String>,
+    /// What the frames of the camera are: JPEG from a UVC camera, or H.264 from an encoder.
+    pub payload: PayloadKind,
 }
 
 impl CameraInfo {
@@ -100,10 +110,43 @@ pub fn open_camera(cfg: &CameraConfig) -> Result<Box<dyn Camera>> {
             &dir,
             cfg.replay_rates.as_deref().unwrap_or(&[]),
         )?)),
+        CameraSource::Y8Replay(dir) => {
+            let raw = y8_replay::Y8Replay::open(&dir, cfg.replay_rates.as_deref().unwrap_or(&[]))?;
+            Ok(Box::new(encoded::EncodedCamera::new(
+                Box::new(raw),
+                new_encoder(encoder_kind(cfg)?)?,
+            )))
+        }
+        CameraSource::Csi { video, subdev } => {
+            #[cfg(all(target_os = "linux", feature = "rockchip"))]
+            {
+                let raw = linux::csi::CsiCamera::open(&video, subdev.as_deref(), cfg)?;
+                return Ok(Box::new(encoded::EncodedCamera::new(
+                    Box::new(raw),
+                    new_encoder(encoder_kind(cfg)?)?,
+                )));
+            }
+            #[allow(unreachable_code)]
+            {
+                let _ = (video, subdev);
+                bail!("this build has no CSI capture: build with the feature `rockchip` on Linux")
+            }
+        }
         _ => match native_backend() {
             Some(b) => b.open(cfg),
             None => bail!("this build has no camera capture module, only replay"),
         },
+    }
+}
+
+/// The encoder of a config entry: the one it names, else the one of this build.
+fn encoder_kind(cfg: &CameraConfig) -> Result<EncoderKind> {
+    match cfg.encoder.or_else(EncoderKind::default_for_build) {
+        Some(k) => Ok(k),
+        None => bail!(
+            "camera on channel {}: this build has no H.264 encoder (features `rockchip` or `test-x264`)",
+            cfg.channel
+        ),
     }
 }
 
@@ -122,6 +165,8 @@ pub struct StartParams {
     pub height: u32,
     pub fps: f64,
     pub controls: Controls,
+    /// The encoder settings. Only a source that encodes uses them.
+    pub encoder: EncoderSettings,
 }
 
 /// One camera.
@@ -372,6 +417,7 @@ mod tests {
                 gain: 1.0,
                 exposure_auto: false,
             },
+            encoder: EncoderSettings::default(),
         }));
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(

@@ -67,7 +67,10 @@ mod backend {
                     "camera on channel {}: usb_port and device are for Linux. On Windows, use camera_id (run `gige-bridge cameras`)",
                     cfg.channel
                 ),
-                CameraSource::Replay(_) => bail!("a replay entry is not a Media Foundation camera"),
+                CameraSource::Replay(_) | CameraSource::Y8Replay(_) => {
+                    bail!("a replay entry is not a Media Foundation camera")
+                }
+                CameraSource::Csi { .. } => bail!("CSI cameras need Linux on a Rockchip SoC"),
             }
         }
     }

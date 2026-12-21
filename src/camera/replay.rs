@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 
 use super::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::{monotonic_ns, sleep_until_ns};
-use crate::frame::{Frame, TimestampSource, VideoMode};
+use crate::frame::{Frame, PayloadKind, TimestampSource, VideoMode};
 
 /// The JPEG files of a folder, in name order. At most `limit` files are read.
 pub fn read_jpeg_folder(dir: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
@@ -112,6 +112,7 @@ impl ReplayCamera {
                 usb_port: None,
                 device: Some(dir.to_path_buf()),
                 camera_id: None,
+                payload: PayloadKind::Jpeg,
             },
             files,
             params: None,
@@ -165,7 +166,8 @@ impl Camera for ReplayCamera {
         let exposure_ns = (self.controls.exposure_us * 1000.0) as u64;
         let f = Frame {
             sequence: self.sequence,
-            jpeg: self.files[i].clone(),
+            kind: PayloadKind::Jpeg,
+            data: self.files[i].clone(),
             timestamp_ns: self.next_ns.saturating_sub(exposure_ns),
             timestamp_source: TimestampSource::Recovered,
             exposure_us: self.controls.exposure_us,
@@ -231,6 +233,7 @@ pub(crate) mod tests {
                 gain: 0.0,
                 exposure_auto: false,
             },
+            encoder: Default::default(),
         })
         .unwrap();
         let t0 = monotonic_ns();
@@ -242,7 +245,7 @@ pub(crate) mod tests {
         }
         let dt = monotonic_ns() - t0;
         assert!((95_000_000..200_000_000).contains(&dt), "{dt}");
-        assert_eq!(frames[1].jpeg.len(), 2000);
+        assert_eq!(frames[1].data.len(), 2000);
         assert_eq!(frames[10].sequence, 10);
         let step = frames[10].timestamp_ns - frames[0].timestamp_ns;
         assert_eq!(step, 100_000_000);

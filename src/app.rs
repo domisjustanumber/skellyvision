@@ -27,7 +27,7 @@ pub use crate::camera::open_camera;
 /// not offer falls back to its first mode.
 fn source_regs(cfg: &CameraConfig, info: &CameraInfo) -> Result<SourceRegs> {
     if info.modes.is_empty() {
-        bail!("camera on channel {} offers no MJPEG mode", cfg.channel);
+        bail!("camera on channel {} offers no mode", cfg.channel);
     }
     let first = &info.modes[0];
     let (mut w, mut h, mut fps) = (first.width, first.height, first.fps[0]);
@@ -64,9 +64,11 @@ fn source_regs(cfg: &CameraConfig, info: &CameraInfo) -> Result<SourceRegs> {
         gain,
         info.exposure_range,
         info.gain_range,
-        pfnc::from_name(&cfg.pixel_format).unwrap_or(pfnc::YCBCR422_8),
+        pfnc::from_name(&cfg.pixel_format_name()).unwrap_or(pfnc::YCBCR422_8),
     );
     s.exposure_auto = cfg.exposure_auto;
+    s.payload = info.payload;
+    s.encoder = cfg.encoder_settings();
     s.exposure_steps = info.exposure_steps_us.clone();
     Ok(s)
 }
@@ -142,6 +144,7 @@ impl StreamControl for Streams {
                                 height: s.height,
                                 fps: s.fps,
                                 controls: controls_of(s),
+                                encoder: s.encoder,
                             },
                             st.channels[i].destination(),
                         )

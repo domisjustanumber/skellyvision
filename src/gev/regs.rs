@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use super::consts::*;
-use crate::frame::{SourceStats, VideoMode, mode_is_valid, nearest_rate};
+use crate::encode::EncoderSettings;
+use crate::frame::{PayloadKind, SourceStats, VideoMode, mode_is_valid, nearest_rate};
 
 /// The device-level feature registers.
 pub mod feat {
@@ -48,7 +49,7 @@ pub mod feat {
     pub const ACQUISITION_MODE: u32 = 0x2C;
     pub const ACQUISITION_START: u32 = 0x30;
     pub const ACQUISITION_STOP: u32 = 0x34;
-    /// ImageCompressionMode: only 1 = JPEG.
+    /// ImageCompressionMode: 1 = JPEG (a UVC camera), 2 = H264 (an encoding source).
     pub const COMPRESSION_MODE: u32 = 0x38;
     /// BridgeCameraStatus: see [`super::CameraStatus`].
     pub const CAMERA_STATUS: u32 = 0x3C;
@@ -67,6 +68,15 @@ pub mod feat {
     pub const GAIN_MAX: u32 = 0x88;
     pub const WIDTH_MAX: u32 = 0x90;
     pub const HEIGHT_MAX: u32 = 0x94;
+    /// The encoder features of an encoding source (spec `phase2-csi.md`, section 6). They can
+    /// change only while the source does not acquire.
+    /// BridgeEncoderGopLength: frames from one IDR frame to the next.
+    pub const ENCODER_GOP: u32 = 0x98;
+    /// BridgeEncoderQpMin and BridgeEncoderQpMax.
+    pub const ENCODER_QP_MIN: u32 = 0x9C;
+    pub const ENCODER_QP_MAX: u32 = 0xA0;
+    /// BridgeEncoderMaxBitrate, in bits per second.
+    pub const ENCODER_MAX_BITRATE: u32 = 0xA4;
     /// BridgeModeList, a 1024-byte string: "1280x720@120,60;1920x1080@60".
     pub const MODE_LIST: u32 = 0x400;
     pub const MODE_LIST_LEN: u32 = 1024;
@@ -91,6 +101,8 @@ pub mod chunk {
     pub const ID_GAIN: u32 = 0xB000_0004;
     pub const ID_TIMESTAMP_SOURCE: u32 = 0xB000_0005;
     pub const ID_UVC_DEBUG: u32 = 0xB000_0006;
+    /// The H.264 access unit of a frame from an encoding source (spec `phase2-csi.md`).
+    pub const ID_H264: u32 = 0xB000_0007;
 }
 
 /// The state of the camera of a source, as `BridgeCameraStatus` reports it.
@@ -183,6 +195,10 @@ pub struct SourceRegs {
     pub pixel_format: u32,
     pub payload_size: u32,
     pub acquiring: bool,
+    /// JPEG from a UVC camera, or H.264 from an encoder.
+    pub payload: PayloadKind,
+    /// The encoder settings of an encoding source.
+    pub encoder: EncoderSettings,
     /// The high word of an f64 register, written by WRITEREG before its low word.
     pending_high: Option<(u32, u32)>,
 }
@@ -214,6 +230,8 @@ impl SourceRegs {
             pixel_format,
             payload_size: 0,
             acquiring: false,
+            payload: PayloadKind::Jpeg,
+            encoder: EncoderSettings::default(),
             pending_high: None,
         };
         s.payload_size = worst_case_jpeg_size(width, height);
@@ -243,6 +261,14 @@ fn format_rate(f: f64) -> String {
 
 /// PayloadSize: a worst-case JPEG size. A JPEG of a camera image is far below 2 bytes per pixel,
 /// so the bridge uses width x height x 2 plus room for the chunks.
+/// The value of ImageCompressionMode for a kind of payload.
+pub fn compression_value(p: PayloadKind) -> u32 {
+    match p {
+        PayloadKind::Jpeg => 1,
+        PayloadKind::H264 => 2,
+    }
+}
+
 pub fn worst_case_jpeg_size(width: u32, height: u32) -> u32 {
     width.saturating_mul(height).saturating_mul(2) + 4096
 }
@@ -614,7 +640,11 @@ impl DeviceState {
             feat::PAYLOAD_SIZE => s.payload_size,
             feat::ACQUISITION_MODE => 0,
             feat::ACQUISITION_START | feat::ACQUISITION_STOP => 0,
-            feat::COMPRESSION_MODE => 1,
+            feat::COMPRESSION_MODE => compression_value(s.payload),
+            feat::ENCODER_GOP => s.encoder.gop,
+            feat::ENCODER_QP_MIN => s.encoder.qp_min,
+            feat::ENCODER_QP_MAX => s.encoder.qp_max,
+            feat::ENCODER_MAX_BITRATE => s.encoder.max_bitrate_bps.min(u32::MAX as u64) as u32,
             feat::CAMERA_STATUS => self.camera_status[src].load(Ordering::Relaxed),
             feat::VIDEO_MODE => self
                 .mode_list
@@ -843,6 +873,32 @@ impl DeviceState {
                 s.fps = e.fps;
                 s.payload_size = worst_case_jpeg_size(s.width, s.height);
                 Ok(vec![Effect::ModeChanged(src)])
+            }
+            feat::ENCODER_GOP
+            | feat::ENCODER_QP_MIN
+            | feat::ENCODER_QP_MAX
+            | feat::ENCODER_MAX_BITRATE => {
+                if s.payload != PayloadKind::H264 {
+                    return Err(status::WRITE_PROTECT);
+                }
+                if s.acquiring {
+                    return Err(status::ACCESS_DENIED);
+                }
+                let mut e = s.encoder;
+                match off {
+                    feat::ENCODER_GOP => e.gop = v,
+                    feat::ENCODER_QP_MIN => e.qp_min = v,
+                    feat::ENCODER_QP_MAX => e.qp_max = v,
+                    _ => e.max_bitrate_bps = v as u64,
+                }
+                let c = e.clamped();
+                // A value that the clamp changes is out of range, but QP min may move up to
+                // QP max only when QP max is the value that changed.
+                if c != e && !(off == feat::ENCODER_QP_MAX && c.qp_max == e.qp_max) {
+                    return Err(status::INVALID_PARAMETER);
+                }
+                s.encoder = c;
+                Ok(vec![])
             }
             feat::EXPOSURE_AUTO => {
                 s.exposure_auto = match v {

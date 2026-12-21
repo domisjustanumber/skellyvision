@@ -334,6 +334,7 @@ dependencies = [
  "clap",
  "env_logger",
  "libc",
+ "libloading",
  "log",
  "quick-xml 0.37.5",
  "serde",
