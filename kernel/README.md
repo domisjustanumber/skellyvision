@@ -10,6 +10,7 @@ MIT and does not include these files.
 |---|---|
 | `drivers/media/i2c/ov9282.c` | The `ov9282` sensor driver of Linux v6.6, with the changes below. It also drives the OV9281. |
 | `dts/rv1126b-aura-csi0-ov9281.dtsi` | The device tree of one OV9281 module on the first CSI port, captured by VICAP with no ISP |
+| `dts/rv1126b-aura-csi1-ov9281.dtsi` | The same for the second CSI port. The two files can be used together. |
 | `config/csi.config` | The kernel config fragment that builds the driver |
 
 ## The OV9281 driver
@@ -37,14 +38,15 @@ The changes to the v6.6 driver, from the tests on the Aura
   of the pixel array.
 - The 8-bit pixel rate is 192 MHz, not 200 MHz. The PLL values of the driver give 192 MHz.
 
-The driver must be built into the kernel. VICAP links a sensor only during the start of the kernel,
-so a module that loads later gives no picture.
+The driver must be built into the kernel. When the device tree has the sensor at the start, VICAP
+does not link a sensor whose driver loads later. A device tree overlay that turns on the whole CSI port
+after the driver is loaded does work ([ADR-B3K8](../decisions/entries/B3K8-two-ov9281-over-csi-at-once.md)).
 
 ## Use with the Aura SDK
 
 1. Copy `drivers/media/i2c/ov9282.c` over the file of the same path in the kernel of the SDK.
 2. Add the lines of `config/csi.config` to the kernel config of the SDK.
-3. Include `dts/rv1126b-aura-csi0-ov9281.dtsi` at the end of the board DTS of the Aura.
+3. Include `dts/rv1126b-aura-csi0-ov9281.dtsi`, `dts/rv1126b-aura-csi1-ov9281.dtsi` or both at the end of the board DTS of the Aura.
 4. Check each value marked `VERIFY` in the DTS against the board DTS of the SDK. The board DTS has
    an `mia1321` camera at the same I2C address. Disable that node.
 5. Build the image, then run `gige-bridge record --csi-video /dev/videoN --frames 30 --out DIR`
