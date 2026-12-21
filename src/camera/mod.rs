@@ -16,6 +16,7 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod replay;
+pub mod skips;
 pub mod uvc_clock;
 #[cfg(any(windows, test))]
 pub mod windows;
@@ -32,6 +33,7 @@ use anyhow::{Result, bail};
 use crate::config::{CameraConfig, CameraSource};
 use crate::frame::{Frame, FrameQueue, SourceStats, TimestampSource, VideoMode};
 use crate::gev::regs::CameraStatus;
+use skips::{SkipCounter, SkipLog};
 
 /// What the bridge knows about a camera when it opens it.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -216,6 +218,8 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
     let mut last_try = Instant::now();
     let mut last_frame = Instant::now();
     let mut start_error = String::new();
+    let mut skips = SkipCounter::default();
+    let mut skip_log = SkipLog::default();
     set_status(
         &status,
         if camera.is_some() {
@@ -300,6 +304,7 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
                 Ok(()) => {
                     streaming = true;
                     last_frame = Instant::now();
+                    skips = SkipCounter::default();
                     start_error.clear();
                     set_status(&status, CameraStatus::Streaming);
                     log::info!(
@@ -330,6 +335,17 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
             Ok(Some(mut f)) => {
                 last_frame = Instant::now();
                 stats.frames_captured.fetch_add(1, Ordering::Relaxed);
+                let skipped = skips.add(f.sequence);
+                stats.frames_skipped.fetch_add(skipped, Ordering::Relaxed);
+                if let Some((n, of)) = skip_log.add(skipped, last_frame) {
+                    let i = cam.info();
+                    log::warn!(
+                        "source {index}: {:?} on port {} skipped {n} of the last {of} frames. \
+                         A bad USB cable, hub or adapter can cause this, or a busy computer",
+                        i.model,
+                        i.usb_port.as_deref().unwrap_or("unknown")
+                    );
+                }
                 if f.timestamp_source == TimestampSource::Fallback {
                     stats.timestamp_fallbacks.fetch_add(1, Ordering::Relaxed);
                 }
@@ -488,5 +504,90 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// A camera that gives frames with these sequence numbers, and is then gone.
+    struct ScriptedCamera {
+        info: CameraInfo,
+        sequences: std::vec::IntoIter<u64>,
+    }
+
+    impl Camera for ScriptedCamera {
+        fn info(&self) -> &CameraInfo {
+            &self.info
+        }
+        fn start(&mut self, _: &StartParams) -> Result<()> {
+            Ok(())
+        }
+        fn stop(&mut self) {}
+        fn apply(&mut self, _: &Controls) -> Result<()> {
+            Ok(())
+        }
+        fn next_frame(&mut self, _: Duration) -> Result<Option<Frame>> {
+            let Some(sequence) = self.sequences.next() else {
+                bail!("the camera is gone");
+            };
+            Ok(Some(Frame {
+                sequence,
+                jpeg: vec![],
+                timestamp_ns: 0,
+                timestamp_source: TimestampSource::Recovered,
+                exposure_us: 0.0,
+                gain: 0.0,
+                arrival_ns: 0,
+                uvc_debug: None,
+            }))
+        }
+    }
+
+    #[test]
+    fn runner_counts_skipped_frames_but_not_across_a_new_open() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("0.jpg"), fake_jpeg(64, 48, 200)).unwrap();
+        let info = ReplayCamera::open(dir.path(), &[100.0])
+            .unwrap()
+            .info()
+            .clone();
+        let scripted = |info: &CameraInfo, sequences: Vec<u64>| -> Box<dyn Camera> {
+            Box::new(ScriptedCamera {
+                info: info.clone(),
+                sequences: sequences.into_iter(),
+            })
+        };
+        let stats = Arc::new(SourceStats::default());
+        let opened = std::sync::atomic::AtomicBool::new(false);
+        let again = info.clone();
+        let mut r = spawn_runner(RunnerParts {
+            index: 0,
+            camera: Some(scripted(&info, vec![0, 1, 4])),
+            opener: Box::new(move || {
+                if opened.swap(true, Ordering::Relaxed) {
+                    bail!("no camera");
+                }
+                // The new stream starts higher than the end of the old one.
+                Ok(scripted(&again, vec![100, 101, 103]))
+            }),
+            expected_model: info.model,
+            queue: Arc::new(FrameQueue::new(2)),
+            stats: stats.clone(),
+            status: Arc::new(AtomicU32::new(0)),
+        });
+        r.send(SourceCmd::Start(StartParams {
+            width: 64,
+            height: 48,
+            fps: 100.0,
+            controls: Controls {
+                exposure_us: 500.0,
+                gain: 1.0,
+                exposure_auto: false,
+            },
+        }));
+        let end = Instant::now() + Duration::from_secs(6);
+        while stats.frames_captured.load(Ordering::Relaxed) < 6 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        r.quit();
+        assert_eq!(stats.snapshot().frames_captured, 6);
+        assert_eq!(stats.snapshot().frames_skipped, 3);
     }
 }

@@ -151,6 +151,8 @@ impl FrameQueue {
 #[derive(Debug, Default)]
 pub struct SourceStats {
     pub frames_captured: AtomicU64,
+    /// Frames lost between the camera and the bridge. Only the log has this count.
+    pub frames_skipped: AtomicU64,
     pub frames_sent: AtomicU64,
     pub frames_dropped: AtomicU64,
     pub timestamp_fallbacks: AtomicU64,
@@ -177,6 +179,7 @@ impl SourceStats {
         let sum = self.latency_sum_ns.load(Ordering::Relaxed);
         StatsSnapshot {
             frames_captured: self.frames_captured.load(Ordering::Relaxed),
+            frames_skipped: self.frames_skipped.load(Ordering::Relaxed),
             frames_sent: sent,
             frames_dropped: self.frames_dropped.load(Ordering::Relaxed),
             timestamp_fallbacks: self.timestamp_fallbacks.load(Ordering::Relaxed),
@@ -199,6 +202,7 @@ impl SourceStats {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StatsSnapshot {
     pub frames_captured: u64,
+    pub frames_skipped: u64,
     pub frames_sent: u64,
     pub frames_dropped: u64,
     pub timestamp_fallbacks: u64,

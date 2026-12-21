@@ -518,6 +518,9 @@ impl V4l2Camera {
                 u.speed_mbps,
                 clock_hz
             );
+            if let Some(w) = usb::slow_link_warning(u, &model) {
+                log::warn!("{w}");
+            }
         }
         Ok(Self {
             info: CameraInfo {
