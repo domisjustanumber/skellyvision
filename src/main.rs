@@ -304,7 +304,9 @@ fn check_net(interface: &str) -> Result<()> {
         Some(false) => println!(
             "  qdisc: not fq. For kernel pacing: sudo tc qdisc replace dev {interface} root fq"
         ),
-        None => println!("  qdisc: unknown (is tc installed?)"),
+        None => println!(
+            "  qdisc: unknown (tc is not installed, or the kernel has no traffic control). The bridge paces in userspace"
+        ),
     }
     Ok(())
 }

@@ -83,10 +83,7 @@ fn least_squares(pts: &[(f64, f64)]) -> Option<Line> {
 /// Least squares, then again without the points far from the first line.
 fn robust_fit(pts: &[(f64, f64)], min_tol: f64) -> Option<Line> {
     let l = least_squares(pts)?;
-    let mut r: Vec<f64> = pts.iter().map(|(x, y)| (y - l.at(*x)).abs()).collect();
-    r.sort_by(f64::total_cmp);
-    let mad = r[r.len() / 2];
-    let tol = (4.0 * mad).max(min_tol);
+    let tol = (4.0 * median_distance(pts, &l)).max(min_tol);
     let kept: Vec<(f64, f64)> = pts
         .iter()
         .copied()
@@ -96,6 +93,13 @@ fn robust_fit(pts: &[(f64, f64)], min_tol: f64) -> Option<Line> {
         return Some(l);
     }
     least_squares(&kept)
+}
+
+/// The median distance of the points from a line.
+fn median_distance(pts: &[(f64, f64)], l: &Line) -> f64 {
+    let mut r: Vec<f64> = pts.iter().map(|(x, y)| (y - l.at(*x)).abs()).collect();
+    r.sort_by(f64::total_cmp);
+    r[r.len() / 2]
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -150,12 +154,22 @@ pub struct UvcClock {
     resets: u64,
 }
 
-const SOF_WRAP: i64 = 2048;
+/// The part of a USB frame number that every counter has. The device counter wraps at 2048. The
+/// host counter wraps at 2048 on xHCI, but at 256, 512 or 1024 on EHCI, where it is the size of the
+/// periodic schedule. All of these are multiples of 256, so only the low 8 bits are compared.
+const SOF_COMMON: i64 = 256;
+/// The largest median distance of the device frame numbers from their fit, in frames. A device
+/// that counts in other units is far above it.
+const MAX_SOF_SPREAD: f64 = 1.0;
 const FRAME_NS: f64 = 1_000_000.0;
 
 fn fold_sof(d: i64) -> i64 {
-    let d = d.rem_euclid(SOF_WRAP);
-    if d >= SOF_WRAP / 2 { d - SOF_WRAP } else { d }
+    let d = d.rem_euclid(SOF_COMMON);
+    if d >= SOF_COMMON / 2 {
+        d - SOF_COMMON
+    } else {
+        d
+    }
 }
 
 impl UvcClock {
@@ -189,9 +203,9 @@ impl UvcClock {
                     return;
                 }
                 let dns = s.host_ns.saturating_sub(prev.host_ns) as f64;
-                let raw = (s.host_sof as i64 - prev.host_sof as i64).rem_euclid(SOF_WRAP);
-                let k = ((dns / FRAME_NS - raw as f64) / SOF_WRAP as f64).round() as i64;
-                let host_f = last.host_f + raw + k * SOF_WRAP;
+                let raw = (s.host_sof as i64 - prev.host_sof as i64).rem_euclid(SOF_COMMON);
+                let k = ((dns / FRAME_NS - raw as f64) / SOF_COMMON as f64).round() as i64;
+                let host_f = last.host_f + raw + k * SOF_COMMON;
                 let dstc = s.stc.wrapping_sub(prev.stc) as i32 as i64;
                 if dstc < 0 || dns > 10e9 {
                     // The device clock went back, or a long gap: start again.
@@ -266,7 +280,8 @@ impl UvcClock {
         } else if let (Some(a), Some(b)) = (robust_fit(&pa, 1.5), robust_fit(&pb, 50_000.0)) {
             let hz = 1000.0 / a.slope;
             let b_ok = (b.slope / FRAME_NS - 1.0).abs() < 1e-3;
-            if a.slope > 0.0 && self.rate_ok(hz) && b_ok {
+            let a_ok = median_distance(&pa, &a) <= MAX_SOF_SPREAD;
+            if a.slope > 0.0 && self.rate_ok(hz) && a_ok && b_ok {
                 return Some(Model {
                     method: Method::Sof,
                     a: Line {
@@ -383,7 +398,7 @@ pub(crate) mod sim {
             let f = ((t - self.t0) as f64 / (FRAME_NS * (1.0 + self.bus_ppm * 1e-6))).floor()
                 as i64
                 + self.frame0;
-            (f.rem_euclid(SOF_WRAP)) as u16
+            f.rem_euclid(2048) as u16
         }
 
         /// A sample that the device takes at `t_dev` and the host handles after a delay.
@@ -456,6 +471,38 @@ mod tests {
         // The rate is in bus time, which runs 15 ppm fast here; one window gives a few ppm.
         let hz = c.clock_hz().unwrap();
         assert!((hz / 48e6 - 1.0 - 25e-6).abs() < 2e-5, "{hz}");
+    }
+
+    #[test]
+    fn sof_method_works_when_the_host_frame_number_wraps_early() {
+        // The host frame number of an EHCI controller wraps at the size of its periodic schedule:
+        // 512 on the RV1126B.
+        for wrap in [256, 512, 1024, 2048] {
+            let mut sim = base(13);
+            let mut c = UvcClock::new(ClockConfig {
+                nominal_hz: Some(48e6),
+                ..Default::default()
+            });
+            let mut t = sim.t0 + 1_000;
+            let mut next_frame = sim.t0 + 1_000_000_000;
+            let mut worst = 0.0f64;
+            while t < sim.t0 + 6_000_000_000 {
+                let mut s = sim.sample(t);
+                s.host_sof %= wrap;
+                c.add(s);
+                if t >= next_frame {
+                    let start = t - 8_000_000;
+                    let (got, m) = c.convert(sim.stc(start)).unwrap();
+                    assert_eq!(m, Method::Sof, "wrap {wrap}");
+                    let err = (got as f64 - start as f64).abs();
+                    assert!(err < 60_000.0, "wrap {wrap}: error {err} ns");
+                    worst = worst.max(err);
+                    next_frame += 8_333_333;
+                }
+                t += 1_000_000 + (sim.rand() * 200_000.0) as u64;
+            }
+            println!("wrap {wrap}: worst {worst} ns");
+        }
     }
 
     #[test]
