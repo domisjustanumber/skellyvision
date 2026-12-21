@@ -5,8 +5,10 @@ Ethernet interface as a single GigE Vision device, with one stream channel per c
 through as JPEG with start-of-exposure timestamps, for low-cost multi-camera motion capture with
 receivers such as SkellyCam.
 
-Status: the Phase 1 bridge code is written. The tests pass on recorded JPEG files. It is not
-tested on real cameras or on the LuckFox Aura yet.
+Status: the Phase 1 bridge code is written. The tests pass on recorded JPEG files. The
+first 10-minute runs with two cameras on the LuckFox Aura lost no frame
+([ADR-R2Y4](decisions/entries/R2Y4-first-10-minute-runs-on-the-luckfox-aura.md)). Windows, large
+frames and the absolute timestamp accuracy are not tested yet.
 
 ## Build and run
 

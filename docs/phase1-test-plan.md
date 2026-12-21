@@ -204,6 +204,9 @@ sudo tc qdisc replace dev eth0 root fq  # kernel pacing
 Set the same MTU on the laptop interface. Run `check-net` again. It must show the MTU and
 `qdisc: fq`.
 
+If the kernel has no traffic control, the `tc` command fails. The stock LuckFox image is an example.
+Then the bridge paces in userspace.
+
 ### A3. Record on the board
 
 Do step L2 again on the board, with the same cameras and modes. Use `--out` with a folder on the
@@ -265,6 +268,6 @@ Send back: the three files. Also tell us the mode of each camera.
   section 6). Until we have it, set `model_offset_ns = 0`.
 - Generic segmentation offload (GSO) for the stream packets.
 - The event channel and the event when a camera is lost.
-- Tests on real cameras, on Windows, on the Aura, and with kernel pacing (fq). The test machine
-  had no cameras and no `tc`. The Windows program was built on Linux, and its tests could not run
-  under Wine there.
+- Tests on Windows and tests with kernel pacing (fq). The Windows program was built on Linux, and
+  its tests could not run under Wine there. The first results on the Aura are in
+  [ADR-R2Y4](../decisions/entries/R2Y4-first-10-minute-runs-on-the-luckfox-aura.md).
