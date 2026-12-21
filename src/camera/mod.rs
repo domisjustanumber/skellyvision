@@ -190,6 +190,13 @@ pub fn spawn_runner(parts: RunnerParts) -> SourceRunner {
     }
 }
 
+/// How long a streaming camera can give no frame before the bridge opens it again: 10 frames, and
+/// 2 s or more.
+fn stall_limit(p: &StartParams) -> Duration {
+    let frame_s = (1.0 / p.fps.max(0.1)).max(p.controls.exposure_us * 1e-6);
+    Duration::from_secs_f64((10.0 * frame_s).clamp(2.0, 100.0))
+}
+
 fn set_status(s: &AtomicU32, v: CameraStatus) {
     s.store(v as u32, Ordering::Relaxed);
 }
@@ -207,6 +214,8 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
     let mut wanted: Option<StartParams> = None;
     let mut streaming = false;
     let mut last_try = Instant::now();
+    let mut last_frame = Instant::now();
+    let mut start_error = String::new();
     set_status(
         &status,
         if camera.is_some() {
@@ -290,6 +299,8 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
             match cam.start(params) {
                 Ok(()) => {
                     streaming = true;
+                    last_frame = Instant::now();
+                    start_error.clear();
                     set_status(&status, CameraStatus::Streaming);
                     log::info!(
                         "source {index}: streaming {}x{} at {} fps",
@@ -299,9 +310,16 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
                     );
                 }
                 Err(e) => {
-                    log::error!("source {index}: start failed: {e:#}");
+                    // The USB bus can be busy for a short time. Open the camera again and retry.
+                    let e = format!("{e:#}");
+                    if e != start_error {
+                        log::error!("source {index}: start failed, trying again each second: {e}");
+                        start_error = e;
+                    }
                     set_status(&status, CameraStatus::Error);
-                    wanted = None;
+                    camera = None;
+                    last_try = Instant::now();
+                    continue;
                 }
             }
         }
@@ -310,6 +328,7 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
         }
         match cam.next_frame(Duration::from_millis(50)) {
             Ok(Some(mut f)) => {
+                last_frame = Instant::now();
                 stats.frames_captured.fetch_add(1, Ordering::Relaxed);
                 if f.timestamp_source == TimestampSource::Fallback {
                     stats.timestamp_fallbacks.fetch_add(1, Ordering::Relaxed);
@@ -321,7 +340,17 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
                     stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                let limit = wanted.as_ref().map(stall_limit).unwrap_or_default();
+                if last_frame.elapsed() > limit {
+                    log::error!("source {index}: no frame for {limit:?}: opening the camera again");
+                    cam.stop();
+                    camera = None;
+                    streaming = false;
+                    set_status(&status, CameraStatus::Absent);
+                    last_try = Instant::now();
+                }
+            }
             Err(e) => {
                 log::error!("source {index}: camera lost: {e:#}");
                 camera = None;
@@ -388,5 +417,76 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(status.load(Ordering::Relaxed), CameraStatus::Ready as u32);
         r.quit();
+    }
+
+    /// A camera that fails its first start, or gives no frame after its start.
+    struct BadCamera {
+        info: CameraInfo,
+        fail_start: bool,
+    }
+
+    impl Camera for BadCamera {
+        fn info(&self) -> &CameraInfo {
+            &self.info
+        }
+        fn start(&mut self, _: &StartParams) -> Result<()> {
+            if self.fail_start {
+                bail!("no space left on device");
+            }
+            Ok(())
+        }
+        fn stop(&mut self) {}
+        fn apply(&mut self, _: &Controls) -> Result<()> {
+            Ok(())
+        }
+        fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>> {
+            std::thread::sleep(timeout);
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn runner_opens_a_camera_again_when_its_start_fails_or_its_frames_stop() {
+        std::thread::scope(|s| {
+            for fail_start in [true, false] {
+                s.spawn(move || {
+                    let dir = tempfile::tempdir().unwrap();
+                    std::fs::write(dir.path().join("0.jpg"), fake_jpeg(64, 48, 200)).unwrap();
+                    let path = dir.path().to_path_buf();
+                    let good = ReplayCamera::open(&path, &[100.0]).unwrap();
+                    let info = good.info().clone();
+                    let queue = Arc::new(FrameQueue::new(2));
+                    let mut r = spawn_runner(RunnerParts {
+                        index: 0,
+                        camera: Some(Box::new(BadCamera {
+                            info: info.clone(),
+                            fail_start,
+                        })),
+                        opener: Box::new(move || {
+                            Ok(Box::new(ReplayCamera::open(&path, &[100.0])?))
+                        }),
+                        expected_model: info.model,
+                        queue: queue.clone(),
+                        stats: Arc::new(SourceStats::default()),
+                        status: Arc::new(AtomicU32::new(0)),
+                    });
+                    r.send(SourceCmd::Start(StartParams {
+                        width: 64,
+                        height: 48,
+                        fps: 100.0,
+                        controls: Controls {
+                            exposure_us: 500.0,
+                            gain: 1.0,
+                            exposure_auto: false,
+                        },
+                    }));
+                    assert!(
+                        queue.pop(Duration::from_secs(6)).is_some(),
+                        "fail_start {fail_start}"
+                    );
+                    r.quit();
+                });
+            }
+        });
     }
 }

@@ -121,7 +121,8 @@ pub struct ClockConfig {
     /// The least samples and host time span for a fit.
     pub min_samples: usize,
     pub min_span_ns: u64,
-    /// The largest error of the fitted clock rate against `nominal_hz`.
+    /// The largest difference between the fitted clock rate and `nominal_hz` that still agrees
+    /// with it.
     pub rate_tolerance: f64,
     /// The percentile of the residuals that sets the envelope intercept.
     pub envelope_percentile: f64,
@@ -161,6 +162,11 @@ const SOF_COMMON: i64 = 256;
 /// The largest median distance of the device frame numbers from their fit, in frames. A device
 /// that counts in other units is far above it.
 const MAX_SOF_SPREAD: f64 = 1.0;
+/// The largest median distance of the host times from their fit, when the fitted rate is not the
+/// rate that the camera declares.
+const MAX_HOST_SPREAD_NS: f64 = 2_000_000.0;
+/// The device clock rates that are possible.
+const RATE_RANGE_HZ: std::ops::RangeInclusive<f64> = 1e5..=2e9;
 const FRAME_NS: f64 = 1_000_000.0;
 
 fn fold_sof(d: i64) -> i64 {
@@ -241,11 +247,12 @@ impl UvcClock {
         }
     }
 
-    fn rate_ok(&self, hz: f64) -> bool {
-        match self.cfg.nominal_hz {
-            Some(n) if n > 0.0 => (hz / n - 1.0).abs() <= self.cfg.rate_tolerance,
-            _ => (1e5..=2e9).contains(&hz),
-        }
+    /// Whether the rate agrees with the rate that the camera declares. A camera can declare a
+    /// wrong rate, so a fit with a small spread is good without it.
+    fn declared_rate(&self, hz: f64) -> bool {
+        self.cfg
+            .nominal_hz
+            .is_some_and(|n| n > 0.0 && (hz / n - 1.0).abs() <= self.cfg.rate_tolerance)
     }
 
     fn fit(&self) -> Option<Model> {
@@ -281,7 +288,7 @@ impl UvcClock {
             let hz = 1000.0 / a.slope;
             let b_ok = (b.slope / FRAME_NS - 1.0).abs() < 1e-3;
             let a_ok = median_distance(&pa, &a) <= MAX_SOF_SPREAD;
-            if a.slope > 0.0 && self.rate_ok(hz) && a_ok && b_ok {
+            if a.slope > 0.0 && RATE_RANGE_HZ.contains(&hz) && a_ok && b_ok {
                 return Some(Model {
                     method: Method::Sof,
                     a: Line {
@@ -305,7 +312,10 @@ impl UvcClock {
             .collect();
         let c = least_squares(&pc)?;
         let hz = 1e9 / c.slope;
-        if c.slope <= 0.0 || !self.rate_ok(hz) {
+        if c.slope <= 0.0 || !RATE_RANGE_HZ.contains(&hz) {
+            return None;
+        }
+        if !self.declared_rate(hz) && median_distance(&pc, &c) > MAX_HOST_SPREAD_NS {
             return None;
         }
         let mut r: Vec<f64> = pc.iter().map(|(x, y)| y - c.at(*x)).collect();
@@ -361,6 +371,22 @@ impl UvcClock {
             Method::Envelope => m.a.at(pts_u as f64),
         };
         (host > 0.0).then_some((host.round() as u64, m.method))
+    }
+}
+
+/// The longest time that [`next_timestamp`] holds the timestamps for the recovered clock.
+const MAX_HOLD_NS: u64 = 200_000_000;
+
+/// The timestamp of a frame, and whether it is recovered. Each timestamp is later than `last`.
+///
+/// A recovered timestamp can be earlier than the fallback timestamp of the frame before it. A new
+/// fallback timestamp would then also be too late for the next frame, and the recovered clock
+/// could stay unused for a long time. So the timestamps hold until the recovered clock passes them.
+pub fn next_timestamp(last: u64, fallback: u64, recovered: Option<u64>) -> (u64, bool) {
+    match recovered {
+        Some(t) if t > last => (t, true),
+        Some(t) if last - t <= MAX_HOLD_NS => (last + 1, false),
+        _ => (fallback.max(last + 1), false),
     }
 }
 
@@ -448,6 +474,29 @@ mod tests {
             t0: 5_000_000_000_000,
             seed,
         }
+    }
+
+    #[test]
+    fn the_recovered_clock_takes_over_from_a_later_fallback() {
+        const FRAME: u64 = 8_333_333;
+        let mut last = 0;
+        let mut sources = Vec::new();
+        for i in 1..=20u64 {
+            let fallback = 1_000_000_000 + i * FRAME;
+            // The recovered time starts at frame 5. It is 19 ms earlier than the fallback.
+            let recovered = (i >= 5).then_some(fallback - 19_000_000);
+            let (ts, ok) = next_timestamp(last, fallback, recovered);
+            assert!(ts > last);
+            last = ts;
+            sources.push(ok);
+        }
+        assert_eq!(sources.iter().position(|ok| *ok), Some(6));
+        assert!(sources[6..].iter().all(|ok| *ok));
+        // A recovered time that is far back does not hold the timestamps.
+        assert_eq!(
+            next_timestamp(5_000_000_000, 5_008_000_000, Some(1_000_000_000)),
+            (5_008_000_000, false)
+        );
     }
 
     #[test]
@@ -554,17 +603,39 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_clock_rate_gives_no_timestamp() {
-        let mut sim = base(3);
-        let (mut c, truth) = run(
-            &mut sim,
-            ClockConfig {
-                nominal_hz: Some(30e6),
+    fn a_wrong_declared_rate_does_not_stop_the_recovery() {
+        // The Global Shutter Camera (32e4:5234) declares 48 MHz and runs at 124.69 MHz.
+        for use_sof in [true, false] {
+            let mut sim = base(3);
+            sim.hz = 124.69e6;
+            let cfg = ClockConfig {
+                nominal_hz: Some(48e6),
+                use_sof,
                 ..Default::default()
-            },
-            2,
-        );
-        assert!(c.convert(truth.last().unwrap().1).is_none());
+            };
+            let (mut c, truth) = run(&mut sim, cfg, 3);
+            let (t, pts) = *truth.last().unwrap();
+            let (got, _) = c.convert(pts).unwrap();
+            assert!((got as f64 - t as f64).abs() < 300_000.0, "{got} for {t}");
+            assert!((c.clock_hz().unwrap() / 124.69e6 - 1.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_device_clock_with_no_steady_rate_gives_no_timestamp() {
+        let mut sim = base(3);
+        let mut c = UvcClock::new(ClockConfig {
+            nominal_hz: Some(48e6),
+            ..Default::default()
+        });
+        let mut stc = 0u32;
+        for i in 0..2000 {
+            let mut s = sim.sample(sim.t0 + 1_000 + i * 1_000_000);
+            stc = stc.wrapping_add((sim.rand() * 400_000.0) as u32);
+            s.stc = stc;
+            c.add(s);
+        }
+        assert!(c.convert(stc).is_none());
     }
 
     #[test]

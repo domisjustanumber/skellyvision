@@ -12,20 +12,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use v4l::control::{Control, Description, Value};
+use v4l::control::{Control, Value};
 use v4l::device::{Device, Handle};
 use v4l::format::{Format, FourCC};
 use v4l::fraction::Fraction;
 use v4l::frameinterval::FrameIntervalEnum;
 use v4l::framesize::FrameSizeEnum;
-use v4l::v4l_sys::{v4l2_buffer, v4l2_requestbuffers};
+use v4l::v4l_sys::{v4l2_buffer, v4l2_queryctrl, v4l2_querymenu, v4l2_requestbuffers};
 use v4l::v4l2;
 use v4l::video::Capture;
 use v4l::video::capture::Parameters;
 
 use super::usb::{self, SYS_USB, SYS_V4L};
 use super::uvc_meta;
-use crate::camera::uvc_clock::{ClockConfig, ClockSample, UvcClock};
+use crate::camera::uvc_clock::{ClockConfig, ClockSample, UvcClock, next_timestamp};
 use crate::camera::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::monotonic_ns;
 use crate::config::{CameraConfig, CameraSource};
@@ -37,6 +37,7 @@ pub mod cid {
     pub const EXPOSURE_ABSOLUTE: u32 = 0x009a_0902;
     pub const EXPOSURE_AUTO_PRIORITY: u32 = 0x009a_0903;
     pub const GAIN: u32 = 0x0098_0913;
+    pub const BACKLIGHT_COMPENSATION: u32 = 0x0098_091c;
 }
 
 /// V4L2_EXPOSURE_* menu values.
@@ -48,6 +49,15 @@ const BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
 const BUF_TYPE_META_CAPTURE: u32 = 13;
 const MEMORY_MMAP: u32 = 1;
 const BUF_FLAG_ERROR: u32 = 0x40;
+const CTRL_FLAG_DISABLED: u32 = 0x1;
+const CTRL_TYPE_MENU: u32 = 3;
+
+/// The capture buffers. To set the controls takes up to 44 ms, and the camera fills buffers in
+/// that time: 4 buffers lose frames at 120 fps, 8 do not.
+const VIDEO_BUFFERS: u32 = 8;
+/// The frames that the bridge discards after it sets the exposure and the gain at the start. A
+/// change shows in the image after 0 to 4 frames.
+const SETTLE_FRAMES: u32 = 4;
 
 fn mjpg() -> FourCC {
     FourCC::new(b"MJPG")
@@ -317,20 +327,60 @@ struct Ctrl {
     id: u32,
     minimum: i64,
     maximum: i64,
+    default: i64,
     /// The values of a menu control.
     items: Vec<i64>,
 }
 
-fn find_control(list: &[Description], id: u32) -> Option<Ctrl> {
-    list.iter().find(|d| d.id == id).map(|d| Ctrl {
-        id: d.id,
-        minimum: d.minimum,
-        maximum: d.maximum,
-        items: d
-            .items
-            .as_ref()
-            .map(|i| i.iter().map(|(v, _)| *v as i64).collect())
-            .unwrap_or_default(),
+/// Reads the description of one control. `None` when the camera does not have it.
+///
+/// The bridge asks only for the controls that it uses. `Device::query_controls` of the `v4l` crate
+/// asks for all of them, and panics on a type that it does not know, for example the rectangle
+/// type of new kernels.
+fn query_control(dev: &Device, id: u32) -> Option<Ctrl> {
+    let fd = dev.handle().fd();
+    let mut q = v4l2_queryctrl {
+        id,
+        ..unsafe { std::mem::zeroed() }
+    };
+    unsafe {
+        v4l2::ioctl(
+            fd,
+            v4l2::vidioc::VIDIOC_QUERYCTRL,
+            &mut q as *mut _ as *mut std::ffi::c_void,
+        )
+    }
+    .ok()?;
+    if q.flags & CTRL_FLAG_DISABLED != 0 {
+        return None;
+    }
+    let mut items = Vec::new();
+    if q.type_ == CTRL_TYPE_MENU {
+        for index in q.minimum.max(0)..=q.maximum {
+            let mut m = v4l2_querymenu {
+                id,
+                index: index as u32,
+                ..unsafe { std::mem::zeroed() }
+            };
+            let r = unsafe {
+                v4l2::ioctl(
+                    fd,
+                    v4l2::vidioc::VIDIOC_QUERYMENU,
+                    &mut m as *mut _ as *mut std::ffi::c_void,
+                )
+            };
+            // The driver gives an error for an item that the camera does not have.
+            if r.is_ok() {
+                items.push(index as i64);
+            }
+        }
+    }
+    Some(Ctrl {
+        id,
+        minimum: q.minimum as i64,
+        maximum: q.maximum as i64,
+        default: q.default_value as i64,
+        items,
     })
 }
 
@@ -360,7 +410,6 @@ pub fn list_cameras() -> Vec<CameraReport> {
             continue;
         };
         let u = usb::read_device(Path::new(SYS_USB), &port).unwrap_or_default();
-        let controls = dev.query_controls().unwrap_or_default();
         out.push(CameraReport {
             port: Some(port),
             capture: n.capture.clone(),
@@ -372,9 +421,9 @@ pub fn list_cameras() -> Vec<CameraReport> {
             modes: read_modes(&dev)
                 .map(|m| m.into_iter().map(|(m, _)| m).collect())
                 .unwrap_or_default(),
-            exposure_us: find_control(&controls, cid::EXPOSURE_ABSOLUTE)
+            exposure_us: query_control(&dev, cid::EXPOSURE_ABSOLUTE)
                 .map(|d| (d.minimum as f64 * 100.0, d.maximum as f64 * 100.0)),
-            gain: find_control(&controls, cid::GAIN).map(|d| (d.minimum, d.maximum)),
+            gain: query_control(&dev, cid::GAIN).map(|d| (d.minimum, d.maximum)),
         });
     }
     out
@@ -385,6 +434,16 @@ pub fn list_cameras() -> Vec<CameraReport> {
 struct FrameMeta {
     pts: Option<u32>,
     scr: Option<(u32, u16)>,
+}
+
+/// The start of a stream. Some cameras ignore an exposure that is set before the stream, and still
+/// read it back as set. So the bridge sets the exposure and the gain after the first frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Starting {
+    FirstFrame,
+    /// The controls are set. This number of frames can still have the old values.
+    Settle(u32),
+    Done,
 }
 
 pub struct V4l2Camera {
@@ -398,6 +457,7 @@ pub struct V4l2Camera {
     exposure: Option<Ctrl>,
     exposure_auto: Option<Ctrl>,
     auto_priority: Option<Ctrl>,
+    backlight: Option<Ctrl>,
     gain: Option<Ctrl>,
     clock: UvcClock,
     controls: Controls,
@@ -407,6 +467,7 @@ pub struct V4l2Camera {
     seq0: Option<u32>,
     last_ts: u64,
     clock_reported: bool,
+    starting: Starting,
 }
 
 impl V4l2Camera {
@@ -424,9 +485,8 @@ impl V4l2Camera {
             .as_deref()
             .and_then(|p| usb::read_device(Path::new(SYS_USB), p));
         let modes = read_modes(&dev)?;
-        let controls = dev.query_controls().unwrap_or_default();
-        let exposure = find_control(&controls, cid::EXPOSURE_ABSOLUTE);
-        let gain = find_control(&controls, cid::GAIN);
+        let exposure = query_control(&dev, cid::EXPOSURE_ABSOLUTE);
+        let gain = query_control(&dev, cid::GAIN);
         let meta_dev = match &nodes.meta {
             Some(m) => match Device::with_path(m) {
                 Ok(d) => Some(d),
@@ -482,8 +542,10 @@ impl V4l2Camera {
                 .map(|(m, f)| (m.width, m.height, f))
                 .collect(),
             exposure,
-            exposure_auto: find_control(&controls, cid::EXPOSURE_AUTO),
-            auto_priority: find_control(&controls, cid::EXPOSURE_AUTO_PRIORITY),
+            exposure_auto: query_control(&dev, cid::EXPOSURE_AUTO),
+            auto_priority: query_control(&dev, cid::EXPOSURE_AUTO_PRIORITY),
+            backlight: query_control(&dev, cid::BACKLIGHT_COMPENSATION),
+            starting: Starting::Done,
             gain,
             clock: UvcClock::new(ClockConfig {
                 nominal_hz: clock_hz.map(f64::from),
@@ -515,6 +577,59 @@ impl V4l2Camera {
         })
     }
 
+    /// Sets the controls that select how the camera exposes. They work before the stream starts.
+    fn set_modes(&self, auto: bool) -> Result<()> {
+        if let Some(d) = &self.exposure_auto {
+            let items = &d.items;
+            let v = if !auto {
+                EXPOSURE_MANUAL
+            } else if items.contains(&EXPOSURE_APERTURE_PRIORITY) || items.is_empty() {
+                EXPOSURE_APERTURE_PRIORITY
+            } else {
+                EXPOSURE_AUTO_MODE
+            };
+            self.set(d.id, v)
+                .with_context(|| format!("set exposure auto to {v}"))?;
+        }
+        // The camera must not lower its frame rate in dim light.
+        if let Some(d) = &self.auto_priority
+            && let Err(e) = self.set(d.id, 0)
+        {
+            log::debug!("exposure auto priority: {e}");
+        }
+        // On the DECXIN OV9281 (1bcf:2cd1), 1 lowers the frame rate and 2 to 4 stop the images. On
+        // other cameras it is a brightness control of auto exposure, so auto uses the default.
+        if let Some(d) = &self.backlight {
+            let v = if auto { d.default } else { 0 }.clamp(d.minimum, d.maximum);
+            if let Err(e) = self.set(d.id, v) {
+                log::warn!("set backlight compensation to {v}: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the exposure and the gain. `controls` then holds the values that the camera got.
+    /// The clamp is necessary: the driver changes a value outside the range with no error.
+    fn set_values(&mut self, c: &Controls) -> Result<()> {
+        let mut used = c.clone();
+        if !c.exposure_auto
+            && let Some(d) = &self.exposure
+        {
+            let v = ((c.exposure_us / 100.0).round() as i64).clamp(d.minimum, d.maximum);
+            self.set(d.id, v)
+                .with_context(|| format!("set exposure_time_absolute to {v}"))?;
+            used.exposure_us = v as f64 * 100.0;
+        }
+        if let Some(d) = &self.gain {
+            let v = (c.gain.round() as i64).clamp(d.minimum, d.maximum);
+            self.set(d.id, v)
+                .with_context(|| format!("set gain to {v}"))?;
+            used.gain = v as f64;
+        }
+        self.controls = used;
+        Ok(())
+    }
+
     fn interval_for(&self, w: u32, h: u32, fps: f64) -> Option<Fraction> {
         let (_, _, f) = self.intervals.iter().find(|(a, b, _)| *a == w && *b == h)?;
         f.iter()
@@ -534,7 +649,7 @@ impl V4l2Camera {
             wait = Duration::ZERO;
             let blocks = uvc_meta::parse(q.data(&d));
             q.queue(d.index)?;
-            let mut fm = FrameMeta::default();
+            let (pts, scr) = uvc_meta::frame_times(&blocks);
             for b in &blocks {
                 if let Some((stc, dev_sof)) = b.scr {
                     self.clock.add(ClockSample {
@@ -544,12 +659,9 @@ impl V4l2Camera {
                         dev_sof,
                     });
                 }
-                if fm.pts.is_none() {
-                    fm.pts = b.pts.filter(|p| *p != 0);
-                    fm.scr = b.scr;
-                }
             }
-            self.pending_meta.push_back((d.sequence, fm));
+            self.pending_meta
+                .push_back((d.sequence, FrameMeta { pts, scr }));
             while self.pending_meta.len() > 16 {
                 self.pending_meta.pop_front();
             }
@@ -610,8 +722,20 @@ impl Camera for V4l2Camera {
                 got.interval.numerator,
                 got.interval.denominator
             );
+            if got.interval.numerator as u64 * i.denominator as u64
+                != i.numerator as u64 * got.interval.denominator as u64
+            {
+                log::warn!(
+                    "{}: the camera did not take {}/{} s",
+                    self.nodes.capture.display(),
+                    i.numerator,
+                    i.denominator
+                );
+            }
         }
-        self.apply(&p.controls)?;
+        self.set_modes(p.controls.exposure_auto)?;
+        self.controls = p.controls.clone();
+        self.starting = Starting::FirstFrame;
         self.clock.reset();
         self.pending_meta.clear();
         self.seq0 = None;
@@ -626,7 +750,7 @@ impl Camera for V4l2Camera {
                 Err(e) => log::warn!("cannot stream the metadata node: {e}"),
             }
         }
-        let mut q = MmapQueue::new(&self.dev, BUF_TYPE_VIDEO_CAPTURE, 4)
+        let mut q = MmapQueue::new(&self.dev, BUF_TYPE_VIDEO_CAPTURE, VIDEO_BUFFERS)
             .context("allocate the capture buffers")?;
         q.start().context("start streaming")?;
         self.video = Some(q);
@@ -639,37 +763,14 @@ impl Camera for V4l2Camera {
     }
 
     fn apply(&mut self, c: &Controls) -> Result<()> {
-        if let Some(d) = &self.auto_priority
-            && let Err(e) = self.set(d.id, 0)
-        {
-            log::debug!("exposure auto priority: {e}");
+        if self.starting == Starting::FirstFrame {
+            // The first frame sets the values.
+            self.set_modes(c.exposure_auto)?;
+            self.controls = c.clone();
+            return Ok(());
         }
-        if let Some(d) = &self.exposure_auto {
-            let items = &d.items;
-            let v = if !c.exposure_auto {
-                EXPOSURE_MANUAL
-            } else if items.contains(&EXPOSURE_APERTURE_PRIORITY) || items.is_empty() {
-                EXPOSURE_APERTURE_PRIORITY
-            } else {
-                EXPOSURE_AUTO_MODE
-            };
-            self.set(d.id, v)
-                .with_context(|| format!("set exposure auto to {v}"))?;
-        }
-        if !c.exposure_auto
-            && let Some(d) = &self.exposure
-        {
-            let v = ((c.exposure_us / 100.0).round() as i64).clamp(d.minimum, d.maximum);
-            self.set(d.id, v)
-                .with_context(|| format!("set exposure_time_absolute to {v}"))?;
-        }
-        if let Some(d) = &self.gain {
-            let v = (c.gain.round() as i64).clamp(d.minimum, d.maximum);
-            self.set(d.id, v)
-                .with_context(|| format!("set gain to {v}"))?;
-        }
-        self.controls = c.clone();
-        Ok(())
+        self.set_modes(c.exposure_auto)?;
+        self.set_values(c)
     }
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>> {
@@ -704,32 +805,40 @@ impl Camera for V4l2Camera {
                 self.drain_meta(Duration::from_millis(5))?;
             }
             let fm = self.take_meta(d.sequence).unwrap_or_default();
+            match self.starting {
+                Starting::FirstFrame => {
+                    let c = self.controls.clone();
+                    self.set_values(&c)?;
+                    self.starting = Starting::Settle(SETTLE_FRAMES);
+                    continue;
+                }
+                Starting::Settle(n) if n > 0 => {
+                    self.starting = Starting::Settle(n - 1);
+                    continue;
+                }
+                _ => self.starting = Starting::Done,
+            }
             let seq0 = *self.seq0.get_or_insert(d.sequence);
 
-            let mut source = TimestampSource::Fallback;
-            let mut ts = d.timestamp_ns.saturating_sub(self.fallback_latency_ns);
-            if let Some(pts) = fm.pts
-                && let Some((host, method)) = self.clock.convert(pts)
-            {
-                let t = (host as i64 + self.model_offset_ns).max(0) as u64;
-                let plausible =
-                    t <= arrival_ns && arrival_ns - t < 2_000_000_000 && t > self.last_ts;
-                if plausible {
-                    ts = t;
-                    source = TimestampSource::Recovered;
-                    if !self.clock_reported {
-                        self.clock_reported = true;
-                        log::info!(
-                            "{}: UVC clock recovered ({:?}), fitted rate {:?} Hz",
-                            self.nodes.capture.display(),
-                            method,
-                            self.clock.clock_hz()
-                        );
-                    }
-                }
-            }
-            if ts <= self.last_ts {
-                ts = self.last_ts + 1;
+            let recovered = fm.pts.and_then(|pts| self.clock.convert(pts));
+            let time = recovered
+                .map(|(host, _)| (host as i64 + self.model_offset_ns).max(0) as u64)
+                .filter(|t| *t <= arrival_ns && arrival_ns - t < 2_000_000_000);
+            let fallback = d.timestamp_ns.saturating_sub(self.fallback_latency_ns);
+            let (ts, ok) = next_timestamp(self.last_ts, fallback, time);
+            let source = if ok {
+                TimestampSource::Recovered
+            } else {
+                TimestampSource::Fallback
+            };
+            if let (true, false, Some((_, method))) = (ok, self.clock_reported, recovered) {
+                self.clock_reported = true;
+                log::info!(
+                    "{}: UVC clock recovered ({:?}), fitted rate {:?} Hz",
+                    self.nodes.capture.display(),
+                    method,
+                    self.clock.clock_hz()
+                );
             }
             self.last_ts = ts;
             return Ok(Some(Frame {

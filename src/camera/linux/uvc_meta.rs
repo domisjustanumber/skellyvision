@@ -75,6 +75,15 @@ pub fn parse(data: &[u8]) -> Vec<MetaBlock> {
     out
 }
 
+/// The PTS of the frame, and the SCR of the same block: the last block with a PTS that is not zero.
+/// The first packets of a frame can still have the PTS of the previous frame.
+pub fn frame_times(blocks: &[MetaBlock]) -> (Option<u32>, Option<(u32, u16)>) {
+    match blocks.iter().rev().find(|b| b.pts.is_some_and(|p| p != 0)) {
+        Some(b) => (b.pts, b.scr),
+        None => (None, None),
+    }
+}
+
 /// Writes one block in the kernel layout. For tests and the simulator.
 pub fn encode(b: &MetaBlock) -> Vec<u8> {
     let mut hdr = Vec::new();
@@ -100,6 +109,22 @@ pub fn encode(b: &MetaBlock) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_block_gives_the_pts_of_the_frame() {
+        let block = |pts, stc| MetaBlock {
+            host_ns: 1,
+            host_sof: 1,
+            flags: FLAG_PTS | FLAG_SCR,
+            pts: Some(pts),
+            scr: Some((stc, 5)),
+        };
+        // The first packet has the PTS of the previous frame.
+        let blocks = [block(100, 510), block(500, 520), block(500, 530)];
+        assert_eq!(frame_times(&blocks), (Some(500), Some((530, 5))));
+        assert_eq!(frame_times(&[block(0, 510)]), (None, None));
+        assert_eq!(frame_times(&[]), (None, None));
+    }
 
     #[test]
     fn blocks_round_trip() {
