@@ -70,6 +70,9 @@ when a config file is there).
   start-up script on the board, with `panic_on_oops` off, showed the read-only error of the firmware
   copy, the null pointer in `skw_recovery_mode` and no `/dev/csi*` names. All start-up scripts ended
   7.3 s after the start of the kernel. The logs were not kept in git.
+- The image of commit `f23abfc`: a person changed the USB-C cable from a computer to a USB camera, and
+  back after approximately 10 minutes. The bridge used the camera, and the computer then found the board
+  with no restart. There was one run.
 
 ## Alternatives rejected
 
