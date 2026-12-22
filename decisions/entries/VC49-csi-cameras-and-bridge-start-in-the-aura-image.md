@@ -15,7 +15,8 @@ when a config file is there).
    `/dev/csi1-video` and `/dev/csi1-sensor`. The image has an example config with these names.
 5. The script `S21appinit` replaces the LuckFox script of the same name. It loads the kernel modules of
    the board. It does not start the LuckFox demo program `rkipc` and its web server.
-6. The overlay of this repository also goes in as the last overlay of the SDK (`RK_POST_OVERLAY`).
+6. One folder is the last overlay of the SDK (`RK_POST_OVERLAY`). It holds the files of the LuckFox
+   overlay and then the files of this repository.
 7. Root is the owner of each file in the root file system (`mksquashfs -all-root`).
 8. CI compares the files and the owners in the finished image with the overlay
    (`tools/check_image_rootfs.py`).
@@ -29,6 +30,7 @@ when a config file is there).
 - The numbers of `/dev/videoN` and `/dev/v4l-subdevN` depend on the sequence of the start.
 - The bridge stops with an error when the interface has no address yet. A new start corrects this.
 - The packaging step of the SDK writes its own `S21appinit` after Buildroot copies the overlay.
+- The SDK skips the last overlay when `RK_POST_OVERLAY` has more than one name.
 - The build does not run as root, so its files have the owner of the build user. sshd does not start
   when root is not the owner of `/var/empty`. The LuckFox script corrects the owner at each start. It
   cannot do this on a read-only root file system.

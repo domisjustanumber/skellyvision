@@ -83,11 +83,8 @@ def test_board_config_adds_fragments_and_board_lines_after_the_base() -> None:
     )
     assert values["RK_KERNEL_DEFCONFIG_FRAGMENT"] == "skellyvision.config"
     assert values["RK_BUILD_APP_TO_OEM_PARTITION"] == "n"
-    # The SDK copies the overlays in this sequence, so the files of this repository win.
-    assert (
-        values["RK_POST_OVERLAY"]
-        == "overlay-luckfox-buildroot-64bit overlay-skellyvision"
-    )
+    # The SDK skips the overlay when this value has more than one name.
+    assert values["RK_POST_OVERLAY"] == "overlay-skellyvision"
     assert text.startswith(BASE_CONFIG)
 
 
@@ -133,6 +130,10 @@ def _fake_sdk(root: Path) -> Path:
     (kernel / ai.KERNEL_DRIVER).write_text("/* the driver of the SDK */\n")
     (kernel / ai.KERNEL_DTS_DIR).mkdir(parents=True)
     (kernel / ai.KERNEL_DTS_DIR / "rv1126b-luckfox-aura.dts").write_text("/dts-v1/;\n")
+    luckfox = cfg / "overlay" / "overlay-luckfox-buildroot-64bit" / "etc"
+    (luckfox / "init.d").mkdir(parents=True)
+    (luckfox / "shadow").write_text("the file of LuckFox\n")
+    (luckfox / "init.d" / "S21appinit").write_text("the script of LuckFox\n")
     squashfs = sdk / ai.SQUASHFS_SCRIPT
     squashfs.parent.mkdir(parents=True)
     squashfs.write_text("mksquashfs $src $dst -noappend -comp xz\n")
@@ -221,9 +222,16 @@ def test_the_overlay_goes_in_last_and_root_owns_the_files(tmp_path: Path) -> Non
         last = board.parent / "overlay" / ai.POST_OVERLAY / script
         assert last.read_text() == (IMAGE_DIR / "overlay" / script).read_text()
         assert os.access(last, os.X_OK)
+        shadow = board.parent / "overlay" / ai.POST_OVERLAY / "etc" / "shadow"
+        assert shadow.read_text() == "the file of LuckFox\n"
         assert (sdk / ai.SQUASHFS_SCRIPT).read_text() == (
             "mksquashfs $src $dst -noappend -all-root -comp xz\n"
         )
+
+
+def test_a_missing_luckfox_overlay_stops_the_tool(tmp_path: Path) -> None:
+    with pytest.raises(ai.PrepareError, match="overlay-gone"):
+        ai.stage_post_overlay(tmp_path, "overlay-gone", IMAGE_DIR / "overlay")
 
 
 def test_an_unknown_squashfs_script_stops_the_tool(tmp_path: Path) -> None:
