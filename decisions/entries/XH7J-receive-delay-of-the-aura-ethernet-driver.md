@@ -1,7 +1,7 @@
 # XH7J — The Aura image sets the receive delay of its Ethernet driver to 33 µs
 
-**Status:** proposed, 2026-12-22 (from the measurements for the plan of
-[ADR-ZQB8](ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md)).
+**Status:** accepted, 2026-12-22 (user). It is not absorbed: no normative document covers the image of the
+Aura.
 
 ## Decision
 
@@ -32,6 +32,8 @@ with 35 PTP values. `decisions/scripts/XH7J-latch-against-ptp.py` made the numbe
   the second run.
 - Three runs of 32 s with no PTP: the lowest round trip was 286 with the old setting, and 92 (two cameras)
   and 96 (no stream) with the new one. No frame was lost.
+- The image of commit `3feb8b5` set the value at its start (`ethtool` shows 32), and PTP was off. One run of
+  32 s with two cameras: the lowest round trip was 90, and no frame was lost.
 - The PTP clock of the Aura and its `CLOCK_MONOTONIC` had the same rate for 12 s, to 0.2 µs.
 
 ## Consequences
