@@ -37,13 +37,27 @@ One run on the Aura with two CSI cameras. The commands came from `decisions/scri
 - ptp4l was killed during a stream of 45 s. The bridge started it again, and it was the master and Locked
   12 s after the loss. No frame was lost. The largest step of the latch fit was 2.4 µs, as with no PTP.
 - ptp4l stopped when the bridge stopped.
-- One run with the laptop as a better master with software timestamps, and `step_threshold` 20 µs in place
-  of the 1 ms that the code has now. The time of the laptop was years from the time of the Aura.
-  The clock of a stream of 40 s stayed (rate 22.71 to 22.84 ppm), and the Aura was Locked 2 s after its end.
-  In a stream of 125 s the master went away and came back. The clock did not jump, and no frame was lost.
-  But the lock was lost 4 times in 60 s while the master was there, and the device clock moved by up to
-  250 µs in the first 20 s. So `step_threshold` is 1 ms, and the rate of the device clock is the
-  median slope of the last 10 reads. This is not tested with a master yet.
+- Two runs with the laptop as a better master with software timestamps. Its time was years from the time of
+  the Aura. Each run had a stream of 40 s in which the master appeared, and a stream of 125 s in which the
+  master went away and came back. The first run had a `step_threshold` of 20 µs and an average for the rate.
+  The second run had the code of this entry: 1 ms, and the median slope of the last 10 reads.
+
+| Value | First run | Second run |
+|---|---|---|
+| Rate of the clock in the stream of 40 s, ppm | 22.71 to 22.84 | 21.33 to 21.58 |
+| Largest movement against the laptop in the stream of 125 s, µs | 250 | 200 |
+| Largest step of the latch fit in that stream, µs | 337.9 | 54.6 |
+| Lost frames | 0 | 0 |
+
+- The offsets that ptp4l measured with no stream changed by up to 134 µs from one second to the next. So the
+  movement comes from the software timestamps of the laptop. The state changed between Locked and Unknown
+  many times, because the difference was often more than 5 µs.
+
+## Consequences
+
+- A PC with software timestamps is a worse master than an Aura. Do not use it as the master. The timestamp
+  latch does not need it.
+- The accuracy between two Auras is not measured. It needs a second Aura.
 
 ## Open work
 
