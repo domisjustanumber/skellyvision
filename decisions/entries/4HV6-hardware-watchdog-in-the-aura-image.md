@@ -1,6 +1,7 @@
 # 4HV6 — The LuckFox Aura image uses the hardware watchdog
 
-**Status:** proposed, 2026-12-22 (user asked for a restart of a board that hangs).
+**Status:** accepted, 2026-12-22 (user, after the tests on the board). It is not absorbed: no normative
+document covers the image of the Aura.
 
 ## Decision
 
