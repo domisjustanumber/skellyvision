@@ -22,7 +22,9 @@ when a config file is there).
    module script copies the Wi-Fi firmware to `/lib/firmware` at each start.
 9. The kernel starts again 5 s after a panic (`CONFIG_PANIC_TIMEOUT=5`).
 10. The udev rules are in `/lib/udev/rules.d`.
-11. CI compares the files and the owners in the finished image with the overlay
+11. A udev rule connects the USB gadget (adb) again each time that the USB-C port changes to device mode
+   (`/usr/lib/skellyvision/bind-usb-gadget`).
+12. CI compares the files and the owners in the finished image with the overlay
    (`tools/check_image_rootfs.py`).
 
 ## Reason
@@ -43,6 +45,9 @@ when a config file is there).
   failed start, and the change to the other slot does not occur.
 - The udev of the SDK has a build path as its configuration folder. It does not read
   `/etc/udev/rules.d`.
+- In host mode, the kernel removes the USB device controller, and the gadget loses it. The LuckFox script
+  connects the gadget only one time, at the start. So a computer did not find the board after a camera
+  was on the USB-C port.
 - The settings of a device are on `userdata`, so an update does not change them.
 
 ## Consequences

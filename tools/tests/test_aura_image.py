@@ -583,6 +583,27 @@ def test_the_start_up_tells_the_watchdog_that_it_is_complete() -> None:
     assert ": >/run/start-up-done" in (INIT_DIR / "S98rauc-mark-good").read_text()
 
 
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_usb_gadget_gets_its_controller_again(shell: list[str], tmp_path: Path) -> None:
+    script = IMAGE_DIR / "overlay/usr/lib/skellyvision/bind-usb-gadget"
+    udc = tmp_path / "UDC"
+
+    def bind() -> None:
+        env = {**os.environ, "GADGET_UDC": str(udc)}
+        subprocess.run([*shell, str(script), "1000.usb"], env=env, check=True)
+
+    bind()
+    assert not udc.exists()
+    udc.write_text("\n")
+    bind()
+    assert udc.read_text() == "1000.usb\n"
+    udc.write_text("other.usb\n")
+    bind()
+    assert udc.read_text() == "other.usb\n"
+    rule = (IMAGE_DIR / "overlay/lib/udev/rules.d/71-usb-gadget.rules").read_text()
+    assert f'RUN+="/usr/lib/skellyvision/{script.name} %k"' in rule
+
+
 def test_rauc_works_with_a_read_only_root_and_no_clock() -> None:
     conf = configparser.ConfigParser()
     conf.read(IMAGE_DIR / "overlay" / "etc" / "rauc" / "system.conf")

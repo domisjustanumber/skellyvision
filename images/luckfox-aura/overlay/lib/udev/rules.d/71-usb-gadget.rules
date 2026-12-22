@@ -1,0 +1,2 @@
+# The USB-C port changed to device mode: connect the gadget again, so that a computer finds the board.
+SUBSYSTEM=="udc", ACTION=="add", RUN+="/usr/lib/skellyvision/bind-usb-gadget %k"
