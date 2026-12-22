@@ -13,8 +13,8 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 - A service on the device that gets new signed bundles from the GitHub releases and gives them to
   RAUC ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
-- Check the image on an Aura: boot, an update from A to B, and the fall-back after failed boots.
-  The list is in [`images/luckfox-aura/README.md`](../images/luckfox-aura/README.md#check-on-the-hardware).
+- Check the fall-back to the other slot after failed boots on an Aura. Boot and updates in the two
+  directions work ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)). The list is in [`images/luckfox-aura/README.md`](../images/luckfox-aura/README.md#check-on-the-hardware).
 
 ## Packet pacing
 
@@ -47,11 +47,10 @@ task. Delete an item when its work is done. The PR that closes an item records t
   [ADR-X947](entries/X947-encoder-budget-and-csi-modes.md),
   [ADR-K1FC](entries/K1FC-csi-sensor-detection-at-boot.md) and
   [ADR-27A5](entries/27A5-one-led-timing-rig.md) into it.
-- Test the Aura image on a board: both OV9281 cameras must stream after a start with no manual step, and
-  the board must also start with an empty CSI port
-  ([ADR-VC49](entries/VC49-csi-cameras-and-bridge-start-in-the-aura-image.md)). The capture and the MPP encoder work on both CSI ports with drivers that are loaded by hand
-  ([ADR-BDC0](entries/BDC0-ov9281-over-csi-on-the-luckfox-aura.md),
-  [ADR-B3K8](entries/B3K8-two-ov9281-over-csi-at-once.md)). Then check the other facts of
+- Test the Aura image with an empty CSI port: the board must start
+  ([ADR-VC49](entries/VC49-csi-cameras-and-bridge-start-in-the-aura-image.md)). With a camera on each
+  port, both stream after a start with no manual step
+  ([ADR-VB8K](entries/VB8K-one-hour-of-the-aura-image-with-send-times.md)). Then check the other facts of
   section 12 of the spec.
 - Add H.264 block assembly to the viva-genicam fork.
 - Build steps 2a, 2b, 3, 4 and 5 of the spec.
