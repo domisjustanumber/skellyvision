@@ -68,8 +68,12 @@
   development certificate. This run did not test the image on a device.
 - The board, 2026-12-22, one run: `rauc install` of the bundle of commit `8f6ad63` in slot A, with the
   two settings above put over `system.conf` by hand. The board started from slot B 12 s after the
-  restart command. RAUC showed B as booted and good, and `userdata` kept its files. The fall-back
-  after failed starts was not tested.
+  restart command. RAUC showed B as booted and good, and `userdata` kept its files.
+- The board, 2026-12-22, one run of the fall-back: the first 4 KiB of `system_a` were set to zero and A
+  was made the primary slot. The board started A again and again with no help. After 63 s it ran from
+  slot B, the tries of A were 0, and RAUC showed A as bad and B as good. A new `rauc install` repaired
+  A, and the board then started from A. This run had a kernel that panics when it finds no root. A
+  kernel that hangs with no panic was not tested.
 
 ## Alternatives rejected
 
