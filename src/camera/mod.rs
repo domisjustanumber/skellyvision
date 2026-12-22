@@ -180,6 +180,11 @@ pub trait Camera: Send {
     fn apply(&mut self, controls: &Controls) -> Result<()>;
     /// The next frame. `Ok(None)` on a timeout. An error means that the camera is gone.
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>>;
+    /// Whether the camera is still there. The runner asks each second while the camera does not
+    /// stream. A capture module that cannot tell says `true`.
+    fn is_present(&self) -> bool {
+        true
+    }
 }
 
 /// Opens the camera of a source again, for hot-plug.
@@ -353,7 +358,19 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
                     );
                     set_status(&status, CameraStatus::WrongModel);
                 }
-                Err(_) => {}
+                Err(_) => set_status(&status, CameraStatus::Absent),
+            }
+        }
+
+        // A camera that does not stream gives no error when it is unplugged, so ask.
+        if !streaming && wanted.is_none() && last_try.elapsed() >= Duration::from_secs(1) {
+            if let Some(c) = &camera {
+                last_try = Instant::now();
+                if !c.is_present() {
+                    log::error!("source {index}: camera {} is gone", c.info().model);
+                    camera = None;
+                    set_status(&status, CameraStatus::Absent);
+                }
             }
         }
 
@@ -569,6 +586,96 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// A camera on a plug: it is there while `plugged` is set.
+    struct PluggedCamera {
+        info: CameraInfo,
+        plugged: Arc<AtomicBool>,
+    }
+
+    impl Camera for PluggedCamera {
+        fn info(&self) -> &CameraInfo {
+            &self.info
+        }
+        fn start(&mut self, _: &StartParams) -> Result<()> {
+            if !self.plugged.load(Ordering::Relaxed) {
+                bail!("no such device");
+            }
+            Ok(())
+        }
+        fn stop(&mut self) {}
+        fn apply(&mut self, _: &Controls) -> Result<()> {
+            Ok(())
+        }
+        fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>> {
+            std::thread::sleep(timeout);
+            Ok(None)
+        }
+        fn is_present(&self) -> bool {
+            self.plugged.load(Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn runner_reports_a_camera_that_goes_while_it_does_not_stream() {
+        let info = CameraInfo {
+            model: "test".into(),
+            ..CameraInfo::default()
+        };
+        let plugged = Arc::new(AtomicBool::new(true));
+        let camera = |info: &CameraInfo, plugged: &Arc<AtomicBool>| PluggedCamera {
+            info: info.clone(),
+            plugged: plugged.clone(),
+        };
+        let status = Arc::new(AtomicU32::new(0));
+        let wait_for = |s: CameraStatus| {
+            let end = Instant::now() + Duration::from_secs(4);
+            while status.load(Ordering::Relaxed) != s as u32 {
+                assert!(Instant::now() < end, "no {s:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let first = camera(&info, &plugged);
+        let (again, plug) = (info.clone(), plugged.clone());
+        let mut r = spawn_runner(RunnerParts {
+            index: 0,
+            camera: Some(Box::new(first)),
+            opener: Box::new(move || {
+                if !plug.load(Ordering::Relaxed) {
+                    bail!("no camera");
+                }
+                Ok(Box::new(camera(&again, &plug)))
+            }),
+            expected_model: Some(info.model.clone()),
+            appeared: Arc::default(),
+            queue: Arc::new(FrameQueue::new(2)),
+            stats: Arc::default(),
+            status: status.clone(),
+        });
+        wait_for(CameraStatus::Ready);
+        plugged.store(false, Ordering::Relaxed);
+        wait_for(CameraStatus::Absent);
+        plugged.store(true, Ordering::Relaxed);
+        wait_for(CameraStatus::Ready);
+
+        // The receiver starts the channel at once after the camera goes: not `Error` for long.
+        plugged.store(false, Ordering::Relaxed);
+        r.send(SourceCmd::Start(StartParams {
+            width: 64,
+            height: 48,
+            fps: 100.0,
+            controls: Controls {
+                exposure_us: 500.0,
+                gain: 1.0,
+                exposure_auto: false,
+            },
+            encoder: EncoderSettings::default(),
+        }));
+        wait_for(CameraStatus::Absent);
+        plugged.store(true, Ordering::Relaxed);
+        wait_for(CameraStatus::Streaming);
+        r.quit();
     }
 
     /// A camera that gives frames with these sequence numbers, and is then gone.

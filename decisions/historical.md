@@ -11,6 +11,7 @@ the reason for a decision. The [index](README.md) has the Active and Proposed en
 
 | # | Decision | Status |
 |---|----------|--------|
+| [RNW5](entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md) | The bridge asks each second if a camera that does not stream is still there, and reports it as `Absent` when it is gone | absorbed into [`specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug`](../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug) |
 | [8S6F](entries/8S6F-a-missing-camera-keeps-its-channel.md) | A camera that is missing at the start keeps its channel with the status `Absent`, and the other cameras work | absorbed into [`specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug`](../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug) |
 | [CSJ1](entries/CSJ1-a-send-time-for-each-packet-with-fq.md) | With fq, the bridge gives each packet a send time (`SO_TXTIME`), because Linux never raises the `SO_MAX_PACING_RATE` of a UDP socket | absorbed into [`specs/phase1-bridge.md#8-network-and-pacing`](../specs/phase1-bridge.md#8-network-and-pacing) |
 | [2P2H](entries/2P2H-warnings-for-a-slow-usb-link-and-skipped-frames.md) | Log warnings for a USB 3 camera on a USB 2.0 link and for frames that are missing in the capture sequence; a `frames_skipped` count in the statistics log only | absorbed into [`specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug`](../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug) |

@@ -28,9 +28,7 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## Camera status
 
-- Find a USB camera that is unplugged while it does not stream. `BridgeCameraStatus` stays `Ready` until a
-  receiver starts the channel, and is then `Error` and not `Absent`
-  ([ADR-8S6F](entries/8S6F-a-missing-camera-keeps-its-channel.md)).
+- On Windows, find a camera that is unplugged while it does not stream ([ADR-RNW5](entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)).
 
 ## Hardware tests
 

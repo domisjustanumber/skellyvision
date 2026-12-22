@@ -769,6 +769,12 @@ impl Camera for V4l2Camera {
         self.meta = None;
     }
 
+    /// The kernel answers ENODEV for each call on the node of a camera that was unplugged.
+    fn is_present(&self) -> bool {
+        const ENODEV: i32 = 19;
+        !matches!(self.dev.query_caps(), Err(e) if e.raw_os_error() == Some(ENODEV))
+    }
+
     fn apply(&mut self, c: &Controls) -> Result<()> {
         if self.starting == Starting::FirstFrame {
             // The first frame sets the values.
