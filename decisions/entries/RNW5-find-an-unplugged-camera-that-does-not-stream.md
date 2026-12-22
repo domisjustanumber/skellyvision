@@ -36,6 +36,9 @@
 - The fixed program on the same board: the ELP was connected and unplugged two times on the USB-C port with
   no receiver. The status was `Ready` or `Absent` at the next log line of each change. The status stayed
   `Absent` while a receiver started the channel of the unplugged camera.
+- The image of commit `344953b`, two CSI cameras and two absent cameras, a receiver on the four channels,
+  `throughput_limit_mbps = 500`, 16 s, one run: no lost frame. The pacing rate of one CSI camera was 217 to
+  219 Mbit/s. A share for four channels is 125 Mbit/s.
 - `src/camera/mod.rs` has a test with a camera that goes and comes back, with a stream and without one.
 
 ## Alternatives rejected
