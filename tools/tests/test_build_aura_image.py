@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import re
 from pathlib import Path
 
 import build_aura_image as bai
@@ -95,3 +96,19 @@ def test_a_wrong_sdk_archive_stops_the_build(tmp_path: Path) -> None:
     with pytest.raises(bai.BuildError, match="is not the SDK of this build"):
         bai.Builder(tmp_path, tmp_path, "x").get_sdk()
     assert not (tmp_path / "sdk").exists()
+
+
+def test_a_windows_folder_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert not bai.ignores_case(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.setattr(bai, "ignores_case", lambda _: True)
+    with pytest.raises(bai.BuildError, match="Linux file system"):
+        bai.check_computer(tmp_path)
+
+
+def test_the_program_container_has_the_versions_of_the_ci_job() -> None:
+    dockerfile = (ROOT / bai.IMAGE_DIR / "program-container" / "Dockerfile").read_text()
+    rust = re.search(r'RUST_TOOLCHAIN: "?([\d.]+)', WORKFLOW)
+    assert rust and f"FROM rust:{rust[1]}-" in dockerfile
+    tools = re.findall(r"(?:cargo-zigbuild|ziglang)==[\d.]+", WORKFLOW)
+    assert len(tools) == 2 and all(tool in dockerfile for tool in tools)

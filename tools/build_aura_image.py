@@ -11,7 +11,7 @@ The CI job `aura` of `.github/workflows/binaries.yml` does the same steps on Git
 5. Check the image, sign the bundle, and put the files in `<work>/out/<label>`.
 
 The work folder keeps the SDK, the downloads and the signing key. It must be outside the repository.
-The tool needs Docker, and for step 1 Rust, cargo-zigbuild and zig.
+The tool needs Linux, or WSL 2 on Windows, with Docker, git and OpenSSL.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ BASE_CONFIG = "BoardConfig-EMMC-RK801-Luckfox_Aura-Buildroot.mk"
 TARGET = "aarch64-unknown-linux-gnu"
 GLIBC = "2.31"
 CONTAINER = "aura-build"
+PROGRAM_CONTAINER = "aura-program"
 # Where the container sees the work folder. The SDK keeps this path in its build files.
 MOUNT = Path("/mnt/aura")
 FIRST_BUILD_GB = 60
@@ -341,24 +342,42 @@ class Builder:
         return out
 
 
-def build_program() -> Path:
-    """Build the program for the Aura, and return its path."""
+def build_program(work: Path) -> Path:
+    """Build the program for the Aura in its own container, and return its path."""
     say("Build gige-bridge for the Aura")
-    if shutil.which("cargo-zigbuild") is None:
-        raise BuildError(
-            "cargo-zigbuild is not installed. Install cargo-zigbuild and ziglang, or give the "
-            "aarch64 program with --bridge"
-        )
-    command = ["cargo", "zigbuild", "--release", "--locked", "--features", "rockchip"]
-    run([*command, "--target", f"{TARGET}.{GLIBC}"], cwd=ROOT)
-    target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
-    return ROOT / target / TARGET / "release" / "gige-bridge"
+    folder = ROOT / IMAGE_DIR / "program-container"
+    run(["docker", "build", "-q", "-t", PROGRAM_CONTAINER, folder], stdout=subprocess.DEVNULL)
+    made = work / "program"
+    made.mkdir(exist_ok=True)
+    docker = ["docker", "run", "--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}"]
+    for name in ("HOME", "CARGO_HOME", "CARGO_TARGET_DIR", "XDG_CACHE_HOME"):
+        docker += ["-e", f"{name}=/work/{name.lower()}"]
+    docker += ["-v", f"{made}:/work", "-v", f"{ROOT}:/repo:ro", "-w", "/repo", PROGRAM_CONTAINER]
+    cargo = ["cargo", "zigbuild", "--release", "--locked", "--features", "rockchip"]
+    run([*docker, *cargo, "--target", f"{TARGET}.{GLIBC}"])
+    return made / "cargo_target_dir" / TARGET / "release" / "gige-bridge"
+
+
+def ignores_case(folder: Path) -> bool:
+    """Return whether the file system of the folder takes `a` and `A` as one name."""
+    probe = folder / "case-probe"
+    probe.touch()
+    try:
+        return (folder / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
 
 
 def check_computer(work: Path) -> None:
     """Stop early when the computer cannot build the image."""
     if work.is_relative_to(ROOT):
         raise BuildError("the work folder must be outside the repository")
+    # The folders of Windows in WSL (/mnt/c) also have no Linux file modes, and they are slow.
+    if ignores_case(work) or (ROOT / "readme.md").exists():
+        raise BuildError(
+            "the repository and the work folder must be on a Linux file system. In WSL, put them in "
+            "your home folder, and not in /mnt/c"
+        )
     if shutil.which("docker") is None:
         raise BuildError("docker is not installed")
     info = subprocess.run(["docker", "info"], capture_output=True, check=False)
@@ -385,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
         dirty = bool(git("status", "--porcelain"))
         label = release_label(version, git("rev-parse", "--short=7", "HEAD"), dirty)
         say(f"Build the image {label}")
-        bridge = args.bridge or build_program()
+        bridge = args.bridge or build_program(work)
         if not bridge.is_file():
             raise BuildError(f"{bridge} is not a file")
         builder = Builder(work, (args.keys or work / "keys").resolve(), label)

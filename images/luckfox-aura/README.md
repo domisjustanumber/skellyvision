@@ -19,8 +19,10 @@ builds, use a Linux x86_64 computer with these:
 
 - Docker, with your user in the group `docker`;
 - 60 GB of free space;
-- git, OpenSSL and Python 3.11 or newer;
-- Rust, `cargo-zigbuild` and zig. Without them, give a finished aarch64 program with `--bridge`.
+- git, OpenSSL and Python 3.11 or newer.
+
+Docker containers hold all other build tools, also Rust. For a Windows computer, see
+[Build on Windows](#build-on-windows).
 
 Run this command in the repository. The work folder must be outside the repository:
 
@@ -40,6 +42,20 @@ python3 tools/build_aura_image.py --work ../aura-build
   a bundle only when the key of its image signed it. `--keys` uses the `key.pem` and `cert.pem` of another
   folder.
 - A label that ends with `.dirty` shows that the repository had changes that were not committed.
+
+### Build on Windows
+
+The tool runs in WSL 2, the Linux system of Windows, and uses Docker Desktop. This is not tested yet.
+
+1. In PowerShell, install Ubuntu: `wsl --install -d Ubuntu-24.04`.
+2. In Docker Desktop, open Settings, Resources, WSL integration. Turn on `Ubuntu-24.04`.
+3. Open Ubuntu. Run `docker run --rm hello-world` to check Docker.
+4. Clone the repository in the home folder of Ubuntu. Do not use a folder of Windows, for example
+   `/mnt/c`. The tool stops there, because the build needs a Linux file system.
+5. Run the build command above in the repository.
+
+To open the finished files in Windows, run `explorer.exe .` in the folder `out`. For the first install, use
+RKDevTool on Windows.
 
 ## What the image has
 
