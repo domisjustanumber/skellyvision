@@ -16,10 +16,11 @@ task. Delete an item when its work is done. The PR that closes an item records t
 - Decide what restarts an Aura that hangs with no kernel panic. The fall-back to the other slot counts
   only starts, so a hang stays ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
   Check if a hardware watchdog can do this.
-- Find why the Aura starts again after `poweroff`. It was back on USB approximately 11 s after the
-  command, in 4 of 4 tries, with the USB cable and the power supply connected. The Wi-Fi driver and
-  `CONFIG_PANIC_TIMEOUT` are not the cause. Try it with no USB cable. `halt` stops the board, and it
-  stays stopped.
+- Find why the Aura starts again after `poweroff`. With a computer on the USB-C port, it was back on USB
+  approximately 11 s after the command, in 4 of 4 tries. With no computer on that port, it answered a
+  ping again after 27 s, in 1 of 1 try. The Wi-Fi driver and `CONFIG_PANIC_TIMEOUT` are not the cause.
+  Look at the power chip (RK801) and its start when the supply is connected. `halt` stops the board, and
+  it stays stopped.
 
 ## Packet pacing
 
