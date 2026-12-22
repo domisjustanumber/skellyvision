@@ -223,23 +223,8 @@ jobs:
       # as the runner user. sdk-run runs one command in it, in the current folder.
       - name: Make the SDK build container
         run: |
-          docker build -q -t aura-build --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" - <<'EOF'
-          FROM ubuntu:22.04
-          ARG UID
-          ARG GID
-          RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
-                --no-install-recommends git ssh make gcc gcc-multilib g++-multilib expect g++ \
-                gawk texinfo libssl-dev bison flex fakeroot cmake unzip gperf autoconf pkg-config \
-                lz4 gettext libtool automake autoconf-archive python2 python3 python-is-python3 \
-                scons device-tree-compiler libncurses-dev bc rsync cpio file wget squashfs-tools \
-                xz-utils bzip2 curl patch perl ca-certificates locales time \
-                xxd e2fsprogs dosfstools mtools zstd \
-              && rm -rf /var/lib/apt/lists/* \
-              && locale-gen en_US.UTF-8 \
-              && groupadd -o -g "$GID" builder && useradd -o -m -u "$UID" -g "$GID" builder
-          ENV LANG=en_US.UTF-8
-          USER builder
-          EOF
+          docker build -q -t aura-build --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" \
+            images/luckfox-aura/build-container
           cat > "$RUNNER_TEMP/sdk-run" <<'EOF'
           #!/bin/bash
           exec docker run --rm -e HOME=/mnt/aura/home -e BR2_DL_DIR -e LABEL \

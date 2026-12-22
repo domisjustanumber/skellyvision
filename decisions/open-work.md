@@ -11,9 +11,6 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## LuckFox Aura image
 
-- Put the script that builds the image on a computer in `tools/`, with a test and its steps in
-  [`images/luckfox-aura/README.md`](../images/luckfox-aura/README.md). Today the README gives the CI job only
-  ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
 - Before the first release: make a permanent RAUC key, put it in the secrets `AURA_RAUC_KEY` and
   `AURA_RAUC_CERT`, and keep a safe copy. Without it, each CI run makes a new key, and a device takes no
   bundle of a later run ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).

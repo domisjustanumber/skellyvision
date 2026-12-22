@@ -11,6 +11,36 @@ The job makes two files:
 - `gige-bridge-<label>-luckfox-aura-emmc.raucb` is the signed RAUC bundle that updates a device
   that already has the image.
 
+## Build the image on your computer
+
+The CI job runs only on `main`, on a version tag and by hand
+([ADR-K9QQ](../../decisions/entries/K9QQ-ci-builds-and-tag-releases-of-the-programs.md)). For all other
+builds, use a Linux x86_64 computer with these:
+
+- Docker, with your user in the group `docker`;
+- 60 GB of free space;
+- git, OpenSSL and Python 3.11 or newer;
+- Rust, `cargo-zigbuild` and zig. Without them, give a finished aarch64 program with `--bridge`.
+
+Run this command in the repository. The work folder must be outside the repository:
+
+```sh
+python3 tools/build_aura_image.py --work ../aura-build
+```
+
+- The files are in `../aura-build/out/<label>`: `update.img` for the first install, `bundle.raucb` for an
+  update, and `SHA256SUMS`.
+- The first build downloads the SDK and makes all parts. It takes hours on some computers.
+- A later build makes only the parts whose files changed. When only the program or the overlay changed, it
+  takes approximately one minute.
+- `--full` makes all parts again. It does not delete files of an earlier build. After you remove a package
+  from `buildroot.config` or a file from the overlay, use a new work folder.
+- The logs are in `../aura-build/logs`.
+- The first build makes a development signing key in `../aura-build/keys`. Keep this folder. A device takes
+  a bundle only when the key of its image signed it. `--keys` uses the `key.pem` and `cert.pem` of another
+  folder.
+- A label that ends with `.dirty` shows that the repository had changes that were not committed.
+
 ## What the image has
 
 - The Buildroot system of LuckFox, with these changes:

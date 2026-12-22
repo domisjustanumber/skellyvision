@@ -1,6 +1,7 @@
 """Prepare the LuckFox Aura SDK to build the SkellyVision eMMC image with A/B slots.
 
-The CI job `aura` of `.github/workflows/binaries.yml` runs this tool after it extracts the SDK.
+The CI job `aura` of `.github/workflows/binaries.yml` and `tools/build_aura_image.py` run this tool
+after they extract the SDK.
 The tool starts from the LuckFox eMMC Buildroot BoardConfig and changes only what the A/B image
 needs:
 
