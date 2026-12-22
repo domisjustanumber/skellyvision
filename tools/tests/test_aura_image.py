@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import configparser
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -534,6 +535,17 @@ def test_the_firmware_folder_is_a_link_to_the_folder_of_the_script() -> None:
     link = IMAGE_DIR / "overlay" / "lib" / "firmware"
     assert os.readlink(link) == "../run/firmware"
     assert "/run/firmware" in (INIT_DIR / "S21appinit").read_text()
+
+
+def test_ci_does_not_hash_a_link_with_no_target() -> None:
+    """hashFiles of GitHub Actions fails on a link whose target is not there."""
+    broken = [p for p in IMAGE_DIR.rglob("*") if p.is_symlink() and not p.exists()]
+    workflow = (REPO_ROOT / ".github" / "workflows" / "binaries.yml").read_text()
+    calls = re.findall(r"hashFiles\(([^)]*images/luckfox-aura/\*\*[^)]*)\)", workflow)
+    assert calls
+    for call in calls:
+        for link in broken:
+            assert f"'!{link.relative_to(REPO_ROOT).as_posix()}'" in call
 
 
 def test_example_config_uses_the_names_of_the_udev_rules() -> None:
