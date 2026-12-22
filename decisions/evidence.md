@@ -15,3 +15,4 @@ accepted entry uses, or that a later measurement replaces, is in [historical.md]
 | [41QJ](entries/41QJ-usb-3-0-cables-that-lose-frames.md) | A USB 3.0 cable can link at 5000 Mbit/s and still lose frames; only the sequence gaps and the `uvcvideo` trace show it | evidence |
 | [BDC0](entries/BDC0-ov9281-over-csi-on-the-luckfox-aura.md) | An OV9281 on `CSI0` of the LuckFox Aura streams 8-bit H.264 at 1280x800 and 120 fps with no loss; the changes that the driver needs | evidence |
 | [B3K8](entries/B3K8-two-ov9281-over-csi-at-once.md) | Two OV9281 cameras on `CSI0` and `CSI1` stream together at 1280x800 and 120 fps with no loss; the driver of this repository runs | evidence |
+| [C10Z](entries/C10Z-one-hour-of-two-csi-cameras-on-the-aura.md) | Two OV9281 cameras over CSI stream at 1280x800 and 120 fps for one hour with no lost frame; the bridge uses 54 % of one core and the SoC stays below 53 °C | evidence |
