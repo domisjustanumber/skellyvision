@@ -431,6 +431,10 @@ jobs:
               exit 1
             fi
           done
+          "$SDK_RUN" unsquashfs -lln "$IMG/system.img" > "$RUNNER_TEMP/owners.txt"
+          "$SDK_RUN" unsquashfs -q -n -no-xattrs -d /mnt/aura/rootfs-check "$IMG/system.img"
+          python3 tools/check_image_rootfs.py "$RUNNER_TEMP/owners.txt" /mnt/aura/rootfs-check "$image/overlay"
+          rm -rf /mnt/aura/rootfs-check
       - name: Make the RAUC bundle
         run: |
           rauc="$(find "$SDK_TOP/sysdrv" -path '*/host/bin/rauc' -type f | head -1)"

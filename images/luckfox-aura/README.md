@@ -73,6 +73,9 @@ After the build, CI compares the kernel, Buildroot and U-Boot settings of this f
 `.config` of each. A lost kernel or Buildroot setting stops the job. A lost U-Boot setting gives a
 warning.
 
+CI also compares the root file system of the image with the folder `overlay`. A file that the SDK
+replaced, or a file that root does not own, stops the job.
+
 ## Power loss
 
 The device can lose power at any time:

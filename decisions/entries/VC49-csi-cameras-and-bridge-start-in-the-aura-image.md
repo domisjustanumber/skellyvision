@@ -15,6 +15,10 @@ when a config file is there).
    `/dev/csi1-video` and `/dev/csi1-sensor`. The image has an example config with these names.
 5. The script `S21appinit` replaces the LuckFox script of the same name. It loads the kernel modules of
    the board. It does not start the LuckFox demo program `rkipc` and its web server.
+6. The overlay of this repository also goes in as the last overlay of the SDK (`RK_POST_OVERLAY`).
+7. Root is the owner of each file in the root file system (`mksquashfs -all-root`).
+8. CI compares the files and the owners in the finished image with the overlay
+   (`tools/check_image_rootfs.py`).
 
 ## Reason
 
@@ -24,6 +28,10 @@ when a config file is there).
 - `rkipc` takes the first CSI camera when it finds one. The bridge then cannot use it.
 - The numbers of `/dev/videoN` and `/dev/v4l-subdevN` depend on the sequence of the start.
 - The bridge stops with an error when the interface has no address yet. A new start corrects this.
+- The packaging step of the SDK writes its own `S21appinit` after Buildroot copies the overlay.
+- The build does not run as root, so its files have the owner of the build user. sshd does not start
+  when root is not the owner of `/var/empty`. The LuckFox script corrects the owner at each start. It
+  cannot do this on a read-only root file system.
 - The settings of a device are on `userdata`, so an update does not change them.
 
 ## Consequences
@@ -39,6 +47,9 @@ when a config file is there).
   names pointed to the correct nodes, and the script started a test program again after an error.
 - The labels of the two LuckFox cameras come from the device tree of the stock image.
 - `tools/tests/test_aura_image.py` runs the scripts under `sh`, `bash` and BusyBox.
+- The first build of this image had the `S21appinit` of LuckFox, and 7,231 files with the owner 1000.
+  The checks of the names only did not show this. The image of
+  [ADR-S83C](S83C-luckfox-aura-emmc-image-with-ab-slots.md) has the same build steps.
 - No run tested the image on a device.
 
 ## Alternatives rejected

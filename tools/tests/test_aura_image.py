@@ -30,6 +30,7 @@ export RK_UBOOT_DEFCONFIG_FRAGMENT=rv1126b-ipc.config
 export RK_BUILDROOT_DEFCONFIG=luckfox_64bit_defconfig
 export RK_PARTITION_CMD_IN_ENV="{LUCKFOX_TABLE}"
 export RK_PARTITION_FS_TYPE_CFG=rootfs@IGNORE@ext4,userdata@/userdata@ext4,oem@/oem@ext4
+export RK_POST_OVERLAY="overlay-luckfox-buildroot-64bit"
 """
 
 
@@ -82,6 +83,11 @@ def test_board_config_adds_fragments_and_board_lines_after_the_base() -> None:
     )
     assert values["RK_KERNEL_DEFCONFIG_FRAGMENT"] == "skellyvision.config"
     assert values["RK_BUILD_APP_TO_OEM_PARTITION"] == "n"
+    # The SDK copies the overlays in this sequence, so the files of this repository win.
+    assert (
+        values["RK_POST_OVERLAY"]
+        == "overlay-luckfox-buildroot-64bit overlay-skellyvision"
+    )
     assert text.startswith(BASE_CONFIG)
 
 
@@ -127,6 +133,9 @@ def _fake_sdk(root: Path) -> Path:
     (kernel / ai.KERNEL_DRIVER).write_text("/* the driver of the SDK */\n")
     (kernel / ai.KERNEL_DTS_DIR).mkdir(parents=True)
     (kernel / ai.KERNEL_DTS_DIR / "rv1126b-luckfox-aura.dts").write_text("/dts-v1/;\n")
+    squashfs = sdk / ai.SQUASHFS_SCRIPT
+    squashfs.parent.mkdir(parents=True)
+    squashfs.write_text("mksquashfs $src $dst -noappend -comp xz\n")
     br = sdk / "sysdrv" / "tools" / "board" / "buildroot"
     br.mkdir(parents=True)
     (br / "luckfox_64bit_defconfig").write_text("BR2_aarch64=y\n")
@@ -192,6 +201,38 @@ def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
     ).read_text()
     assert defconfig.count(ai.BEGIN_MARK) == 1
     assert [x for x in dts.read_text().splitlines() if "#include" in x] == wanted
+
+
+def test_the_overlay_goes_in_last_and_root_owns_the_files(tmp_path: Path) -> None:
+    sdk = _fake_sdk(tmp_path / "sdk")
+    for name in ("gige-bridge", "cert.pem"):
+        (tmp_path / name).write_text(name)
+    for _ in range(2):  # a second run changes nothing more
+        board = ai.prepare(
+            sdk,
+            IMAGE_DIR,
+            tmp_path / "gige-bridge",
+            tmp_path / "cert.pem",
+            "0.1.0",
+            tmp_path / "overlay",
+            kernel_parts=KERNEL_PARTS,
+        )
+        script = "etc/init.d/S21appinit"
+        last = board.parent / "overlay" / ai.POST_OVERLAY / script
+        assert last.read_text() == (IMAGE_DIR / "overlay" / script).read_text()
+        assert os.access(last, os.X_OK)
+        assert (sdk / ai.SQUASHFS_SCRIPT).read_text() == (
+            "mksquashfs $src $dst -noappend -all-root -comp xz\n"
+        )
+
+
+def test_an_unknown_squashfs_script_stops_the_tool(tmp_path: Path) -> None:
+    script = tmp_path / "mkfs_squashfs.sh"
+    with pytest.raises(ai.PrepareError):
+        ai.make_root_the_owner(script)
+    script.write_text("mksquashfs $src $dst\n")
+    with pytest.raises(ai.PrepareError):
+        ai.make_root_the_owner(script)
 
 
 def test_camera_parts_stop_without_the_board_dts(tmp_path: Path) -> None:

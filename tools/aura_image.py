@@ -11,7 +11,10 @@ needs:
   the kernel fragment, and its device tree files, which the board DTS includes at its end;
 - the lines of `images/luckfox-aura/buildroot.config` at the end of the LuckFox Buildroot defconfig;
 - a staged overlay with the files of `images/luckfox-aura/overlay`, the `gige-bridge` program,
-  the RAUC keyring and the release label.
+  the RAUC keyring and the release label;
+- the files of `images/luckfox-aura/overlay` a second time, as the last overlay of the SDK. The
+  packaging step of the SDK writes some files after Buildroot, for example `S21appinit`;
+- the option `-all-root` in the squashfs script of the SDK, so each file has the owner root.
 
 The tool prints the name of the new BoardConfig. Give it to `./build.sh lunch`.
 """
@@ -36,6 +39,9 @@ CAMERA_DTSI = [
     "rv1126b-aura-csi0-ov9281.dtsi",
     "rv1126b-aura-csi1-ov9281.dtsi",
 ]
+# The overlay that the SDK copies last, in the folder `overlay` next to the BoardConfig.
+POST_OVERLAY = "overlay-skellyvision"
+SQUASHFS_SCRIPT = "sysdrv/tools/pc/mksquashfs/mkfs_squashfs.sh"
 DEFAULT_BUILDROOT_DEFCONFIG = "luckfox_defconfig"
 BEGIN_MARK = "# >>> skellyvision image (tools/aura_image.py)"
 END_MARK = "# <<< skellyvision image"
@@ -197,10 +203,12 @@ def render_board_config(base_text: str, board_mk: str) -> str:
         raise PrepareError("the LuckFox BoardConfig has no RK_PARTITION_CMD_IN_ENV")
     uboot = _with_fragment(values.get("RK_UBOOT_DEFCONFIG_FRAGMENT"), UBOOT_FRAGMENT)
     kernel = _with_fragment(values.get("RK_KERNEL_DEFCONFIG_FRAGMENT"), KERNEL_FRAGMENT)
+    overlays = _with_fragment(values.get("RK_POST_OVERLAY"), POST_OVERLAY)
     computed = [
         f'export RK_PARTITION_CMD_IN_ENV="{ab_partition_table(table)}"',
         f'export RK_UBOOT_DEFCONFIG_FRAGMENT="{uboot}"',
         f'export RK_KERNEL_DEFCONFIG_FRAGMENT="{kernel}"',
+        f'export RK_POST_OVERLAY="{overlays}"',
     ]
     return "\n".join(
         [
@@ -296,6 +304,20 @@ def add_camera_parts(kernel: Path, parts: Path, dts_name: str) -> Path:
     return dts
 
 
+def make_root_the_owner(script: Path) -> None:
+    """Add `-all-root` to each mksquashfs call. The build does not run as root, and the root file
+    system is read-only, so a start-up script cannot correct an owner. sshd needs root as the
+    owner of /var/empty."""
+    if not script.is_file():
+        raise PrepareError(f"the SDK has no {SQUASHFS_SCRIPT}")
+    text = script.read_text()
+    if "-all-root" in text:
+        return
+    if "-noappend" not in text:
+        raise PrepareError(f"no mksquashfs call with -noappend in {SQUASHFS_SCRIPT}")
+    script.write_text(text.replace("-noappend", "-noappend -all-root"))
+
+
 def prepare(
     sdk: Path,
     image_dir: Path,
@@ -316,6 +338,12 @@ def prepare(
     board.write_text(
         render_board_config(base_text, (image_dir / "board.mk").read_text())
     )
+
+    post_overlay = base.parent / "overlay" / POST_OVERLAY
+    if post_overlay.exists():
+        shutil.rmtree(post_overlay)
+    shutil.copytree(image_dir / "overlay", post_overlay, symlinks=True)
+    make_root_the_owner(sdk / SQUASHFS_SCRIPT)
 
     uboot = _source_tree(sdk, "uboot", "configs/rv1126b_defconfig")
     shutil.copy2(image_dir / "uboot-ab.config", uboot / "configs" / UBOOT_FRAGMENT)
