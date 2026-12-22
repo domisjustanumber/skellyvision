@@ -1,6 +1,7 @@
 # Q5NX — The LuckFox Aura image paces packets in the kernel with fq
 
-**Status:** proposed, 2026-12-21 (user asked for the image to have kernel packet pacing).
+**Status:** accepted, 2026-12-22 (user, after the one-hour run on the board). It is not absorbed: no normative
+document covers the image of the Aura.
 
 ## Decision
 
@@ -39,7 +40,9 @@
 - Code facts, same commit: `net/sched/sch_fq.c` `fq_enqueue` drops a packet when the flow has
   `flow_plimit` packets, and `fq_init` sets `flow_plimit` to 100.
 - `tools/tests/test_aura_image.py` runs the script with a `tc` that works, fails or is missing.
-- No run tested the new image on a device, and no run measured the drops of fq.
+- One hour on the board with the image and fq: no lost frame
+  ([ADR-VB8K](VB8K-one-hour-of-the-aura-image-with-send-times.md)). No run compared `flow_limit 100` with
+  `flow_limit 10000`.
 
 ## Alternatives rejected
 

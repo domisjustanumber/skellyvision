@@ -5,19 +5,17 @@
 # run. The Aura job can read the secrets AURA_RAUC_KEY and AURA_RAUC_CERT to sign the bundle.
 name: Binaries
 
+# A build is slow, so a push to another branch and a PR do not start one. Build on your computer, or
+# start a run by hand. Two runs on main do not cancel each other: only the run of the push that
+# changed the image files builds the image.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     tags: ["v[0-9]*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: binaries-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   RUST_TOOLCHAIN: "1.100.1"
@@ -65,24 +63,21 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Version $version, files named $label"
       # The LuckFox Aura image takes hours to build. Build it for a tag, for a manual run, and when
-      # a change touches the image files.
+      # a push to main changes the image files.
       - id: aura
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
-          BASE_REF: ${{ github.base_ref }}
         run: |
           paths=(images/luckfox-aura kernel tools/aura_image.py tools/check_image_config.py tools/fetch_drive_file.py .github/workflows/binaries.yml)
           build=false
           if [[ "$GITHUB_REF" == refs/tags/* || "$EVENT" == workflow_dispatch ]]; then
             build=true
           else
-            if [[ "$EVENT" == pull_request ]]; then
-              base="origin/$BASE_REF"
-            elif [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            if [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
               base="$BEFORE"
             else
-              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+              base=""
             fi
             if [[ -z "$base" ]] || [[ -n "$(git diff --name-only "$base" HEAD -- "${paths[@]}")" ]]; then
               build=true

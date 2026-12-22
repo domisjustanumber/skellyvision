@@ -1,7 +1,7 @@
 # VC49 — The LuckFox Aura image has the CSI cameras and can start the bridge
 
-**Status:** proposed, 2026-12-21 (user asked for an image with both CSI cameras that starts the bridge
-when a config file is there).
+**Status:** accepted, 2026-12-22 (user, after the tests on the board). It is not absorbed: no normative
+document covers the image of the Aura.
 
 ## Decision
 
@@ -54,7 +54,8 @@ when a config file is there).
 
 - The LuckFox web page, its RTSP stream and its start-up sound are not in use in this image.
 - A device tree with one sensor type on each port agrees with a part of
-  [ADR-K1FC](K1FC-csi-sensor-detection-at-boot.md). An empty port is not tested.
+  [ADR-K1FC](K1FC-csi-sensor-detection-at-boot.md). The image starts with two, one and no CSI cameras
+  ([ADR-8S6F](8S6F-a-missing-camera-keeps-its-channel.md)).
 - The image does not start the bridge until a person or a tool writes the config file.
 
 ## Evidence

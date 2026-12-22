@@ -629,6 +629,17 @@ def test_ci_does_not_hash_a_link_with_no_target() -> None:
             assert f"'!{link.relative_to(REPO_ROOT).as_posix()}'" in call
 
 
+def test_ci_builds_only_for_main_a_tag_and_a_manual_run() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "binaries.yml").read_text()
+    triggers = workflow.split("\non:\n")[1].split("\n\n")[0]
+    assert triggers.split("\n") == [
+        "  push:",
+        "    branches: [main]",
+        '    tags: ["v[0-9]*"]',
+        "  workflow_dispatch:",
+    ]
+
+
 def test_example_config_uses_the_names_of_the_udev_rules() -> None:
     overlay = IMAGE_DIR / "overlay"
     rules = (overlay / "lib/udev/rules.d/70-csi-cameras.rules").read_text()

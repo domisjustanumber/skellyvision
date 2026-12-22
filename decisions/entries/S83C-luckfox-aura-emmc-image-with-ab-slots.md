@@ -1,12 +1,13 @@
 # S83C — CI builds a LuckFox Aura eMMC image with A/B slots and RAUC updates
 
-**Status:** proposed, 2026-12-15 (user asked for a Buildroot image of the LuckFox Aura with A/B updates).
+**Status:** accepted, 2026-12-22 (user, after the tests on the board). It is not absorbed: no normative
+document covers the image of the Aura.
 
 ## Decision
 
 1. The job `aura` of `.github/workflows/binaries.yml` builds an eMMC image of the LuckFox Aura from
    the LuckFox Aura SDK (Buildroot) and the aarch64 `gige-bridge` of the same run. It runs on a
-   tag, on a manual run, and when a change touches `images/luckfox-aura/`,
+   tag, on a manual run, and when a push to `main` changes `images/luckfox-aura/`, `kernel/`,
    `tools/aura_image.py`, `tools/fetch_drive_file.py` or `binaries.yml`.
 2. **Files.** The job gives `gige-bridge-<label>-luckfox-aura-emmc.zip` (the full `update.img`) and
    `gige-bridge-<label>-luckfox-aura-emmc.raucb` (a signed RAUC bundle). `SHA256SUMS` lists them
@@ -48,13 +49,14 @@
 ## Consequences
 
 - The image job takes approximately one hour with its cache, and more without it. It does not run
-  on each push.
+  on each push. For a branch, build the image on a computer.
 - The SDK steps run in an Ubuntu 22.04 container, because the SDK needs Python 2 and the tools of
   its Quick Start list. The build script of the SDK thinks that a value of `n` is on, so the board
   config leaves a switch empty to set it off.
 - A device accepts only bundles signed by the key of its image. A device from a run with a
   development key cannot take a later bundle.
-- The image does not start `gige-bridge` yet.
+- The image starts `gige-bridge` when it has a config file
+  ([ADR-VC49](VC49-csi-cameras-and-bridge-start-in-the-aura-image.md)).
 
 ## Evidence
 

@@ -11,6 +11,15 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## LuckFox Aura image
 
+- Put the script that builds the image on a computer in `tools/`, with a test and its steps in
+  [`images/luckfox-aura/README.md`](../images/luckfox-aura/README.md). Today the README gives the CI job only
+  ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
+- Before the first release: make a permanent RAUC key, put it in the secrets `AURA_RAUC_KEY` and
+  `AURA_RAUC_CERT`, and keep a safe copy. Without it, each CI run makes a new key, and a device takes no
+  bundle of a later run ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
+- Before the first release: find what the licences of the image ask for (the kernel, Buildroot and the
+  Rockchip files), and put the licence texts of the crates in the archives
+  ([ADR-K9QQ](entries/K9QQ-ci-builds-and-tag-releases-of-the-programs.md)).
 - A service on the device that gets new signed bundles from the GitHub releases and gives them to
   RAUC ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
 - Find why the Aura starts again after `poweroff`. With a computer on the USB-C port, it was back on USB
