@@ -197,14 +197,17 @@ Nice to have:
 ## 8. Network and pacing
 
 - Each stream channel paces its packets so one frame spreads across about 70% of the frame interval, not one burst.
-  - Primary mechanism: SO\_MAX\_PACING\_RATE on each stream's socket, enforced by the fq qdisc on the egress interface.
+  - Primary mechanism: a token bucket gives each packet a send time. The bridge gives the packet to the kernel with that time (SO\_TXTIME, CLOCK\_MONOTONIC), and the fq qdisc on the egress interface sends it at that time ([ADR-CSJ1](../decisions/entries/CSJ1-a-send-time-for-each-packet-with-fq.md)).
+  - The bridge does not set SO\_MAX\_PACING\_RATE. For a UDP socket, Linux only lowers that rate and never raises it again.
+  - After each frame, the bridge waits for the send time of the last packet, so late frames stay in the queue of the bridge and not in the kernel.
+  - Without fq, or when SO\_TXTIME fails, the bridge gives a warning and paces in userspace with the same token bucket.
   - The bridge checks for fq at start-up and warns if it is missing. Setting fq needs root, which belongs in the deployment notes.
   - Pacing rate = a high percentile of recent frame sizes ÷ (0.7 × frame interval), capped by the stream's share of the throughput limit.
-- On Windows, pacing is in userspace only, because Windows has no equal of SO\_MAX\_PACING\_RATE with fq ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The user adds a firewall rule for UDP 3956.
-- GevSCPD is honoured as an extra inter-packet gap on top of the pacing rate.
+- On Windows, pacing is in userspace only, because Windows has no equal of SO\_TXTIME with fq ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The user adds a firewall rule for UDP 3956.
+- GevSCPD is honoured as an extra inter-packet gap on top of the pacing rate. The gap is part of the send time.
 - DeviceLinkThroughputLimit defaults to 900 Mbit/s and is split across active streams. Each stream's measured bitrate is readable, so headroom is visible.
 - Jumbo frames: default packets are 1500 bytes; up to 9000 are allowed once the receiver's test packet passes. The gain is mostly CPU: at 400 Mbit/s, 1500-byte packets are about 34,000 per second against about 5,600 at 9000. Every hop must support the size, and a mismatch silently drops large packets, which is why the test packet is a must-have.
-- ETF / SO\_TXTIME hardware offload is not available on Rockchip's stmmac glue, so it is not used.
+- The bridge uses SO\_TXTIME with fq only, in software. ETF and hardware offload are not available on Rockchip's stmmac glue, so they are not used.
 
 ## 9. Frame handling, config and hot-plug
 

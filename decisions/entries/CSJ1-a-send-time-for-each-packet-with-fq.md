@@ -1,6 +1,7 @@
 # CSJ1 — The bridge gives fq a send time for each packet, not a socket rate
 
-**Status:** proposed, 2026-12-22 (agent, first run of the image with fq on the LuckFox Aura).
+**Status:** accepted, 2026-12-22 (user; the agent proposed it after the first run of the image with fq on
+the LuckFox Aura). Absorbed into [`specs/phase1-bridge.md#8-network-and-pacing`](../../specs/phase1-bridge.md#8-network-and-pacing), 2026-12-22 (at landing, before the first push; no PR yet).
 
 ## Decision
 
@@ -14,8 +15,7 @@
 5. When `SO_TXTIME` fails, the bridge gives a warning and paces in userspace.
 6. This changes points 2 and 8 of
    [ADR-DY92](DY92-pacing-packet-size-and-throughput-limit.md) and the first list of section 8 of the
-   spec. The spec changes when this entry is accepted. The bridge still does not use ETF or a hardware
-   offload.
+   spec. The other points of that entry stay. The bridge still does not use ETF or a hardware offload.
 
 ## Reason
 
