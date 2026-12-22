@@ -118,6 +118,11 @@ def missing_files(listing: str) -> list[str]:
     return [name for name in REQUIRED_FILES if name not in have]
 
 
+def file_sha256(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
 def say(text: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {text}", flush=True)
 
@@ -198,6 +203,8 @@ class Builder:
                 tool = ROOT / "tools" / "fetch_drive_file.py"
                 archive.parent.mkdir(exist_ok=True)
                 run([sys.executable, tool, SDK_DRIVE_ID, archive, "--sha256", SDK_SHA256])
+            if file_sha256(archive) != SDK_SHA256:
+                raise BuildError(f"{archive} is not the SDK of this build. Delete it, and start again")
             if sdk.exists():
                 raise BuildError(f"{sdk} is not complete. Delete it, and start again")
             say("Extract the SDK")
@@ -327,8 +334,7 @@ class Builder:
         shutil.copy2(bundle, out)
         lines = []
         for name in ("update.img", "bundle.raucb"):
-            with (out / name).open("rb") as file:
-                lines.append(f"{hashlib.file_digest(file, 'sha256').hexdigest()}  {name}\n")
+            lines.append(f"{file_sha256(out / name)}  {name}\n")
         (out / "SHA256SUMS").write_text("".join(lines))
         shutil.rmtree(folder)
         bundle.unlink()

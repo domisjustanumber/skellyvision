@@ -87,3 +87,11 @@ def test_half_a_key_pair_stops_the_build(tmp_path: Path) -> None:
     (tmp_path / "cert.pem").write_text("x")
     with pytest.raises(bai.BuildError, match="or none of them"):
         bai.Builder(tmp_path, tmp_path, "x").make_keys()
+
+
+def test_a_wrong_sdk_archive_stops_the_build(tmp_path: Path) -> None:
+    (tmp_path / "dl").mkdir()
+    (tmp_path / "dl" / "sdk.tar.gz").write_text("not the SDK")
+    with pytest.raises(bai.BuildError, match="is not the SDK of this build"):
+        bai.Builder(tmp_path, tmp_path, "x").get_sdk()
+    assert not (tmp_path / "sdk").exists()
