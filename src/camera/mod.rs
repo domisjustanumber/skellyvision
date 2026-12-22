@@ -541,6 +541,7 @@ mod tests {
                             gain: 1.0,
                             exposure_auto: false,
                         },
+                        encoder: EncoderSettings::default(),
                     }));
                     assert!(
                         queue.pop(Duration::from_secs(6)).is_some(),
