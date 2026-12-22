@@ -11,7 +11,8 @@ The CI job `aura` of `.github/workflows/binaries.yml` does the same steps on Git
 5. Check the image, sign the bundle, and put the files in `<work>/out/<label>`.
 
 The work folder keeps the SDK, the downloads and the signing key. It must be outside the repository.
-The tool needs Linux, or WSL 2 on Windows, with Docker, git and OpenSSL.
+The tool needs Linux with Docker, git and OpenSSL. On Windows, `tools/build-aura-image.cmd` runs it in
+a container.
 """
 
 from __future__ import annotations
@@ -62,6 +63,21 @@ REQUIRED_FILES = [
 
 class BuildError(Exception):
     """The image cannot be built. The text tells what to do."""
+
+
+def mount(source: Path, target: str | Path, read_only: bool = False) -> list[str]:
+    """Return the Docker options that show a folder in a container.
+
+    On Windows this tool runs in a container, and Docker does not know its paths. AURA_VOLUME is then
+    the name of the Docker volume on MOUNT, and each folder is in it.
+    """
+    if volume := os.environ.get("AURA_VOLUME"):
+        spec = f"type=volume,src={volume},dst={target}"
+        if source != MOUNT:
+            spec += f",volume-subpath={source.relative_to(MOUNT).as_posix()}"
+    else:
+        spec = f"type=bind,src={source},dst={target}"
+    return ["--mount", spec + (",readonly" if read_only else "")]
 
 
 def hash_paths(paths: list[Path]) -> str:
@@ -160,8 +176,8 @@ class Builder:
             ("LABEL", self.label),
         ]:
             docker += ["-e", f"{name}={value}"]
-        docker += ["-v", f"{self.work}:{MOUNT}", "-v", f"{ROOT}:/repo:ro"]
-        docker += ["-v", f"{self.keys}:/keys:ro", "-w", cwd or MOUNT]
+        docker += mount(self.work, MOUNT) + mount(ROOT, "/repo", read_only=True)
+        docker += [*mount(self.keys, "/keys", read_only=True), "-w", cwd or MOUNT]
         return run([*docker, CONTAINER, *command], **options)
 
     def logged(self, name: str, *command: str | Path, cwd: Path | None = None) -> None:
@@ -352,7 +368,8 @@ def build_program(work: Path) -> Path:
     docker = ["docker", "run", "--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}"]
     for name in ("HOME", "CARGO_HOME", "CARGO_TARGET_DIR", "XDG_CACHE_HOME"):
         docker += ["-e", f"{name}=/work/{name.lower()}"]
-    docker += ["-v", f"{made}:/work", "-v", f"{ROOT}:/repo:ro", "-w", "/repo", PROGRAM_CONTAINER]
+    docker += mount(made, "/work") + mount(ROOT, "/repo", read_only=True)
+    docker += ["-w", "/repo", PROGRAM_CONTAINER]
     cargo = ["cargo", "zigbuild", "--release", "--locked", "--features", "rockchip"]
     run([*docker, *cargo, "--target", f"{TARGET}.{GLIBC}"])
     return made / "cargo_target_dir" / TARGET / "release" / "gige-bridge"
@@ -372,11 +389,11 @@ def check_computer(work: Path) -> None:
     """Stop early when the computer cannot build the image."""
     if work.is_relative_to(ROOT):
         raise BuildError("the work folder must be outside the repository")
-    # The folders of Windows in WSL (/mnt/c) also have no Linux file modes, and they are slow.
+    # A folder of Windows also has no Linux file modes.
     if ignores_case(work) or (ROOT / "readme.md").exists():
         raise BuildError(
-            "the repository and the work folder must be on a Linux file system. In WSL, put them in "
-            "your home folder, and not in /mnt/c"
+            "the repository and the work folder must be on a Linux file system. On Windows, use "
+            "tools/build-aura-image.cmd"
         )
     if shutil.which("docker") is None:
         raise BuildError("docker is not installed")

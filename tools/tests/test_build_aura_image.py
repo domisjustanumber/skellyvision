@@ -112,3 +112,24 @@ def test_the_program_container_has_the_versions_of_the_ci_job() -> None:
     assert rust and f"FROM rust:{rust[1]}-" in dockerfile
     tools = re.findall(r"(?:cargo-zigbuild|ziglang)==[\d.]+", WORKFLOW)
     assert len(tools) == 2 and all(tool in dockerfile for tool in tools)
+
+
+def test_the_folders_are_binds_or_parts_of_the_volume(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AURA_VOLUME", raising=False)
+    assert bai.mount(Path("/a/keys"), "/keys", read_only=True) == [
+        "--mount",
+        "type=bind,src=/a/keys,dst=/keys,readonly",
+    ]
+    monkeypatch.setenv("AURA_VOLUME", "v")
+    assert bai.mount(bai.MOUNT, bai.MOUNT)[1] == "type=volume,src=v,dst=/mnt/aura"
+    keys = bai.mount(bai.MOUNT / "keys", "/keys")
+    assert keys[1] == "type=volume,src=v,dst=/keys,volume-subpath=keys"
+
+
+def test_the_windows_command_uses_the_container_and_its_volume() -> None:
+    command = (ROOT / "tools" / "build-aura-image.cmd").read_text()
+    folder = bai.IMAGE_DIR / "windows-container"
+    assert folder.as_posix() in command
+    dockerfile = (ROOT / folder / "Dockerfile").read_text()
+    assert f"-v aura-build:{bai.MOUNT} " in command
+    assert "AURA_VOLUME=aura-build" in dockerfile

@@ -45,17 +45,26 @@ python3 tools/build_aura_image.py --work ../aura-build
 
 ### Build on Windows
 
-The tool runs in WSL 2, the Linux system of Windows, and uses Docker Desktop. This is not tested yet.
+You need Docker Desktop with Linux containers, Git for Windows and 60 GB of free space for Docker. A Linux
+system in WSL is not necessary. The route has a test with the same Docker commands on Linux. It has no test
+on Windows yet.
 
-1. In PowerShell, install Ubuntu: `wsl --install -d Ubuntu-24.04`.
-2. In Docker Desktop, open Settings, Resources, WSL integration. Turn on `Ubuntu-24.04`.
-3. Open Ubuntu. Run `docker run --rm hello-world` to check Docker.
-4. Clone the repository in the home folder of Ubuntu. Do not use a folder of Windows, for example
-   `/mnt/c`. The tool stops there, because the build needs a Linux file system.
-5. Run the build command above in the repository.
+1. Clone the repository.
+2. In the Command Prompt or in PowerShell, run this command in the repository:
 
-To open the finished files in Windows, run `explorer.exe .` in the folder `out`. For the first install, use
-RKDevTool on Windows.
+   ```bat
+   tools\build-aura-image.cmd
+   ```
+
+- The files are in the folder `aura-out` next to the repository.
+- The build uses the files of the last commit. It does not use changes that are not committed.
+- The signing key is in `aura-out\keys`. To use the key of another computer, put its `key.pem` and `cert.pem`
+  there before the build. Keep this folder private.
+- The Docker volume `aura-build` keeps the SDK and the parts for the next build. To start from nothing, run
+  `docker volume rm aura-build`.
+- `tools\build-aura-image.cmd --full` makes all parts again.
+- The container of this command can control Docker on the computer, because it starts the other containers.
+- For the first install, use RKDevTool with `update.img`.
 
 ## What the image has
 
