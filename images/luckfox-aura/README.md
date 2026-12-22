@@ -76,6 +76,13 @@ warning.
 CI also compares the root file system of the image with the folder `overlay`. A file that the SDK
 replaced, or a file that root does not own, stops the job.
 
+## Clock sync
+
+- The start-up script `S46ethernet-latency` sets the receive delay of the Ethernet driver to 33 µs with
+  `ethtool`. The LuckFox value is 327 µs, and it makes the timestamp latch of the receiver less accurate
+  ([ADR-XH7J](../../decisions/entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md)).
+- The image has the PTP programs of linuxptp. They do not start by themselves.
+
 ## Power loss
 
 The device can lose power at any time:

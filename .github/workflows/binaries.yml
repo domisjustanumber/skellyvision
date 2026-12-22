@@ -421,7 +421,7 @@ jobs:
           python3 tools/check_image_config.py "$image/uboot-ab.config" "${uboot:-no-uboot-config}" ||
             echo "::warning::The U-Boot .config does not have each line of uboot-ab.config"
           "$SDK_RUN" unsquashfs -ll "$IMG/system.img" > "$RUNNER_TEMP/system.txt"
-          for f in sbin/tc etc/init.d/S45fq-pacing etc/init.d/S60gige-bridge usr/bin/gige-bridge; do
+          for f in sbin/tc usr/sbin/ethtool usr/sbin/ptp4l etc/init.d/S45fq-pacing etc/init.d/S60gige-bridge usr/bin/gige-bridge; do
             if ! grep -qE " squashfs-root/$f( |\$)" "$RUNNER_TEMP/system.txt"; then
               echo "::error::The root file system has no /$f"
               exit 1

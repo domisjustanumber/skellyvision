@@ -37,10 +37,10 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## Clock sync
 
-- Find the constant error of the timestamp latch between a PC and the Aura, and make it smaller, for example
-  with the kernel timestamps of the PC for the two packets. On one clock it is 18 µs. With a cable it is not
-  known ([ADR-QN83](entries/QN83-how-steady-the-timestamp-latch-is.md)).
-- Add PTP to the Aura image and the bridge, and test it with a Linux laptop. Then test the timestamp latch
+- Check the constant error of the timestamp latch against a true reference, for example the LED test. The
+  comparison with PTP on a laptop has software timestamps ([ADR-XH7J](entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md)).
+- Add PTP to the bridge: the features, the status and the clock of the timestamps. The image has the
+  programs, and PTP between the Aura and a Linux laptop works. Then test the timestamp latch
   on Windows and macOS. Then test two Auras, first with a switch that has no PTP support. The sequence
   and the rules are in [ADR-ZQB8](entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md).
 

@@ -604,6 +604,36 @@ def test_usb_gadget_gets_its_controller_again(shell: list[str], tmp_path: Path) 
     assert f'RUN+="/usr/lib/skellyvision/{script.name} %k"' in rule
 
 
+@pytest.mark.parametrize("status", [0, 1])
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_receive_delay_is_set_on_the_ethernet_interfaces_only(
+    shell: list[str], status: int, tmp_path: Path
+) -> None:
+    for name in ("lo", "eth0", "wlan0"):
+        (tmp_path / "net" / name).mkdir(parents=True)
+    calls = tmp_path / "calls"
+    tool = tmp_path / "ethtool"
+    tool.write_text(f'#!/bin/sh\necho "$*" >>"{calls}"\nexit {status}\n')
+    tool.chmod(0o755)
+    env = {
+        **os.environ,
+        "LATENCY_ETHTOOL": str(tool),
+        "LATENCY_SYS_NET": str(tmp_path / "net"),
+    }
+    script = INIT_DIR / "S46ethernet-latency"
+    result = subprocess.run([*shell, str(script), "start"], env=env, check=False)
+    assert result.returncode == 0
+    assert calls.read_text() == "-C eth0 rx-usecs 33\n"
+
+
+def test_ptp_does_not_start_by_itself() -> None:
+    config = (IMAGE_DIR / "buildroot.config").read_text()
+    assert "BR2_PACKAGE_LINUXPTP=y" in config
+    for name in ("S65ptp4l", "S66phc2sys"):
+        lines = (INIT_DIR / name).read_text().splitlines()
+        assert [x for x in lines if x and not x.startswith("#")] == ["exit 0"]
+
+
 def test_rauc_works_with_a_read_only_root_and_no_clock() -> None:
     conf = configparser.ConfigParser()
     conf.read(IMAGE_DIR / "overlay" / "etc" / "rauc" / "system.conf")
