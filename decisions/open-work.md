@@ -16,6 +16,11 @@ task. Delete an item when its work is done. The PR that closes an item records t
 - Check the fall-back to the other slot after failed boots on an Aura. Boot and updates in the two
   directions work ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)). The list is in [`images/luckfox-aura/README.md`](../images/luckfox-aura/README.md#check-on-the-hardware).
 
+- Find why the Aura starts again after `poweroff`. It was back on USB approximately 11 s after the
+  command, in 4 of 4 tries, with the USB cable and the power supply connected. The Wi-Fi driver and
+  `CONFIG_PANIC_TIMEOUT` are not the cause. Try it with no USB cable. `halt` stops the board, and it
+  stays stopped.
+
 ## Packet pacing
 
 - Test kernel pacing with frames of more than 100 packets, with `flow_limit 100` and with
@@ -47,10 +52,7 @@ task. Delete an item when its work is done. The PR that closes an item records t
   [ADR-X947](entries/X947-encoder-budget-and-csi-modes.md),
   [ADR-K1FC](entries/K1FC-csi-sensor-detection-at-boot.md) and
   [ADR-27A5](entries/27A5-one-led-timing-rig.md) into it.
-- Test the Aura image with an empty CSI port: the board must start
-  ([ADR-VC49](entries/VC49-csi-cameras-and-bridge-start-in-the-aura-image.md)). With a camera on each
-  port, both stream after a start with no manual step
-  ([ADR-VB8K](entries/VB8K-one-hour-of-the-aura-image-with-send-times.md)). Then check the other facts of
+- Check the other facts of
   section 12 of the spec.
 - Add H.264 block assembly to the viva-genicam fork.
 - Build steps 2a, 2b, 3, 4 and 5 of the spec.

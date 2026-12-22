@@ -1,6 +1,8 @@
 # 8S6F — A camera that is missing at the start keeps its channel, and the others work
 
-**Status:** proposed, 2026-12-22 (agent, start of the LuckFox Aura with one CSI camera).
+**Status:** accepted, 2026-12-22 (user; the agent proposed it after a start of the LuckFox Aura with one
+CSI camera). Absorbed into
+[`specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug`](../../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug), 2026-12-22 (at landing, before the first push; no PR yet).
 
 ## Decision
 
@@ -13,7 +15,7 @@
 4. The bridge does not look for a missing CSI camera. The kernel finds a CSI sensor only when the board
    starts.
 5. Section 9 of [the Phase 1 spec](../../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug)
-   gets these rules when this entry is accepted.
+   has these rules.
 
 ## Reason
 
@@ -40,6 +42,9 @@
   driver reported error -5 for that sensor. The bridge stopped again and again.
 - The same board with this change: `CSI1` gave 1,678 frames at 119.9 fps in 14 s, with no missing
   frame. `CSI0` gave none. There was one run.
+- The image of commit `d9cd62a` with no camera on the two ports: the board started and marked its slot
+  good. The bridge ran with no manual step, a receiver took control, and the two channels gave no
+  frames. The bridge did not stop. There was one run.
 - `tests/missing_camera.rs` tests the channel, the status, the stream of the other camera, and the wait
   for the release of control.
 

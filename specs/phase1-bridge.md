@@ -234,6 +234,13 @@ Camera mapping and config:
   - the device name strings.
 - Everything else is set live over GenICam.
 
+Missing at the start ([ADR-8S6F](../decisions/entries/8S6F-a-missing-camera-keeps-its-channel.md)):
+
+- The bridge starts when a camera of the config does not open, also when no camera opens. It logs a warning with the reason. An error in the config file stops the bridge.
+- The channel of the missing camera stays, with the BridgeCameraStatus Absent (0) and one mode, from the config. Each other camera keeps its channel number and works.
+- The bridge looks for the missing camera each second. When the camera appears, the bridge starts again to use it, because the XML is built at start-up. It does this only when no application has control.
+- The bridge does not look for a missing CSI camera, because the kernel finds a CSI sensor only when the board starts.
+
 Hot-plug:
 
 - If a camera disappears mid-stream, its channel stops and, with the event channel, sends a lost-camera event. Other channels keep running.
