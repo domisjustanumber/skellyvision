@@ -23,6 +23,7 @@ use super::regs::{DeviceState, chunk};
 use crate::clock::{monotonic_ns, sleep_until_ns};
 use crate::encode::h264::sps_info;
 use crate::frame::{Frame, FrameQueue, PayloadKind, SourceStats};
+use crate::ptp::DeviceClock;
 
 /// The settings of one channel, copied from the device for each frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,7 +35,7 @@ pub struct Snapshot {
     pub chunk_mode: bool,
     pub chunk_enable: [bool; chunk::COUNT],
     pub pixel_format: u32,
-    pub timestamp_base_ns: u64,
+    pub clock: DeviceClock,
     pub fps: f64,
     pub share_bytes_per_s: Option<u64>,
 }
@@ -51,7 +52,7 @@ impl Snapshot {
             chunk_mode: state.chunk_mode_active,
             chunk_enable: state.chunk_enable,
             pixel_format: s.pixel_format,
-            timestamp_base_ns: state.timestamp_base_ns,
+            clock: state.clock,
             fps: s.fps,
             share_bytes_per_s: state.stream_share_bytes_per_s(),
         }
@@ -95,7 +96,7 @@ pub fn build_payload(frame: &Frame, snap: &Snapshot) -> BuiltPayload {
             h264,
         };
     }
-    let ticks = frame.timestamp_ns.saturating_sub(snap.timestamp_base_ns);
+    let ticks = snap.clock.at(frame.timestamp_ns);
     let mut chunks = Vec::new();
     let mut layout = 0u32;
     let en = &snap.chunk_enable;
@@ -381,7 +382,7 @@ impl Channel {
                 block_id,
                 packet_size: snap.packet_size,
                 payload_type: built.payload_type,
-                timestamp: frame.timestamp_ns.saturating_sub(snap.timestamp_base_ns),
+                timestamp: snap.clock.at(frame.timestamp_ns),
                 data_format: snap.pixel_format,
                 chunk_layout_id: built.chunk_layout_id,
                 h264: built.h264,
@@ -546,7 +547,7 @@ mod tests {
     fn payload_with_chunks_carries_the_frame_facts() {
         let mut s = sample_state(1);
         s.chunk_mode_active = true;
-        s.timestamp_base_ns = 1000;
+        s.clock = DeviceClock::monotonic_from(1000);
         let snap = Snapshot::read(&s, 0);
         let b = build_payload(&frame(3, 101), &snap);
         let (p, t, layout) = (b.payload, b.payload_type, b.chunk_layout_id);

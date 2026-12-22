@@ -13,6 +13,7 @@ use std::time::Instant;
 use super::consts::*;
 use crate::encode::EncoderSettings;
 use crate::frame::{PayloadKind, SourceStats, VideoMode, mode_is_valid, nearest_rate};
+use crate::ptp::{DeviceClock, PtpReport, PtpState};
 
 /// The device-level feature registers.
 pub mod feat {
@@ -27,6 +28,19 @@ pub mod feat {
     pub const CHUNK_MODE_ACTIVE: u32 = 0x0001_004C;
     /// ChunkEnable of chunk selector `s` is at `CHUNK_ENABLE_BASE + 4 * s`.
     pub const CHUNK_ENABLE_BASE: u32 = 0x0001_0050;
+
+    /// The PTP features (spec section 6). Only a device with a PTP clock has them.
+    pub const PTP_ENABLE: u32 = 0x0001_0080;
+    pub const PTP_DATA_SET_LATCH: u32 = 0x0001_0084;
+    /// PtpStatus: see [`crate::ptp::PortState`]. This and the next three are latched values.
+    pub const PTP_STATUS: u32 = 0x0001_0088;
+    /// PtpServoStatus: 0 = Unknown, 1 = Locked.
+    pub const PTP_SERVO_STATUS: u32 = 0x0001_008C;
+    /// PtpOffsetFromMaster in nanoseconds, a signed 64-bit number.
+    pub const PTP_OFFSET: u32 = 0x0001_0090;
+    pub const PTP_GRANDMASTER_ID: u32 = 0x0001_0098;
+    pub const PTP_CLOCK_ID: u32 = 0x0001_00A0;
+    pub const PTP_CLOCK_ID_END: u32 = 0x0001_00A7;
 
     /// The first per-source block. Source `i` starts at `SOURCE_BASE + i * SOURCE_STRIDE`.
     pub const SOURCE_BASE: u32 = 0x0002_0000;
@@ -322,8 +336,9 @@ pub struct DeviceState {
     pub controller: Option<(SocketAddrV4, bool)>,
     pub last_controller_packet: Instant,
     pub latched_timestamp: u64,
-    /// TimestampReset sets this. Device time = CLOCK_MONOTONIC - base.
-    pub timestamp_base_ns: u64,
+    /// The device clock. TimestampReset sets it to zero, and PTP moves it.
+    pub clock: DeviceClock,
+    pub ptp: PtpState,
     pub channels: Vec<ChannelRegs>,
     pub sources: Vec<SourceRegs>,
     pub chunk_mode_active: bool,
@@ -361,7 +376,8 @@ impl DeviceState {
             controller: None,
             last_controller_packet: Instant::now(),
             latched_timestamp: 0,
-            timestamp_base_ns: 0,
+            clock: DeviceClock::monotonic_from(0),
+            ptp: PtpState::default(),
             channels: (0..n)
                 .map(|_| ChannelRegs {
                     host_port: 0,
@@ -404,7 +420,7 @@ impl DeviceState {
 
     /// The device time now, in ticks.
     pub fn device_time(&self, monotonic_ns: u64) -> u64 {
-        monotonic_ns.saturating_sub(self.timestamp_base_ns)
+        self.clock.at(monotonic_ns)
     }
 
     pub fn capability(&self) -> u32 {
@@ -537,6 +553,7 @@ impl DeviceState {
             feat::THROUGHPUT_LIMIT => self.throughput_limit_bps,
             feat::THROUGHPUT_LIMIT_MODE => self.throughput_limit_on as u32,
             feat::CHUNK_MODE_ACTIVE => self.chunk_mode_active as u32,
+            feat::PTP_ENABLE..=feat::PTP_CLOCK_ID_END => self.read_ptp(addr)?,
             a if (feat::CHUNK_ENABLE_BASE..feat::CHUNK_ENABLE_BASE + 4 * chunk::COUNT as u32)
                 .contains(&a)
                 && a % 4 == 0 =>
@@ -558,6 +575,32 @@ impl DeviceState {
             _ => return Err(status::INVALID_ADDRESS),
         };
         Ok(v)
+    }
+
+    /// Turns PTP on or off. Off gives the monotonic clock again. No stream can be active.
+    pub fn set_ptp(&mut self, on: bool) {
+        self.ptp.enabled = on;
+        self.ptp.live = PtpReport::default();
+        self.ptp.latched = PtpReport::default();
+        self.clock = DeviceClock::monotonic_from(0);
+    }
+
+    fn read_ptp(&self, addr: u32) -> RegResult<u32> {
+        let id = self.ptp.clock_id.ok_or(status::INVALID_ADDRESS)?;
+        let r = &self.ptp.latched;
+        let v = match addr & !7 {
+            feat::PTP_ENABLE => (self.ptp.enabled as u64) << 32,
+            feat::PTP_STATUS => (r.state as u64) << 32 | r.locked as u64,
+            feat::PTP_OFFSET => r.offset_ns as u64,
+            feat::PTP_GRANDMASTER_ID => r.grandmaster,
+            feat::PTP_CLOCK_ID => id,
+            _ => return Err(status::INVALID_ADDRESS),
+        };
+        Ok(if addr & 4 == 0 {
+            (v >> 32) as u32
+        } else {
+            v as u32
+        })
     }
 
     fn read_channel(&self, ch: usize, off: u32) -> RegResult<u32> {
@@ -717,7 +760,11 @@ impl DeviceState {
             }
             reg::TIMESTAMP_CONTROL => {
                 if v & TIMESTAMP_CONTROL_RESET != 0 {
-                    self.timestamp_base_ns = monotonic_ns;
+                    // The PTP time is shared with other devices.
+                    if self.ptp.enabled {
+                        return Err(status::ACCESS_DENIED);
+                    }
+                    self.clock = DeviceClock::monotonic_from(monotonic_ns);
                 }
                 if v & TIMESTAMP_CONTROL_LATCH != 0 {
                     self.latched_timestamp = self.device_time(monotonic_ns);
@@ -737,6 +784,21 @@ impl DeviceState {
             feat::THROUGHPUT_LIMIT_MODE => {
                 self.throughput_limit_on = v != 0;
                 Ok((0..self.n_channels()).map(Effect::ChannelChanged).collect())
+            }
+            feat::PTP_ENABLE if self.ptp.clock_id.is_some() => {
+                let on = v != 0;
+                if on != self.ptp.enabled {
+                    // The timestamps of a stream must not jump.
+                    if self.sources.iter().any(|s| s.acquiring) {
+                        return Err(status::ACCESS_DENIED);
+                    }
+                    self.set_ptp(on);
+                }
+                Ok(vec![])
+            }
+            feat::PTP_DATA_SET_LATCH if self.ptp.clock_id.is_some() => {
+                self.ptp.latched = self.ptp.live;
+                Ok(vec![])
             }
             feat::CHUNK_MODE_ACTIVE => {
                 self.chunk_mode_active = v != 0;
@@ -1034,6 +1096,66 @@ fn string_word(s: &str, size: u32, off: u32) -> u32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_with_no_ptp_clock_has_no_ptp_registers() {
+        let mut st = sample_state(1);
+        assert_eq!(st.read_u32(feat::PTP_ENABLE), Err(status::INVALID_ADDRESS));
+        assert_eq!(
+            st.write_u32(feat::PTP_ENABLE, 1, 0),
+            Err(status::INVALID_ADDRESS)
+        );
+    }
+
+    #[test]
+    fn ptp_changes_only_while_no_stream_is_active() {
+        let mut st = sample_state(2);
+        st.ptp.clock_id = Some(0x0102_0304_0506_0708);
+        st.sources[1].acquiring = true;
+        assert_eq!(
+            st.write_u32(feat::PTP_ENABLE, 1, 0),
+            Err(status::ACCESS_DENIED)
+        );
+        // The value that it has already is not a change.
+        assert_eq!(st.write_u32(feat::PTP_ENABLE, 0, 0), Ok(vec![]));
+        st.sources[1].acquiring = false;
+        assert_eq!(st.write_u32(feat::PTP_ENABLE, 1, 0), Ok(vec![]));
+        assert_eq!(st.read_u32(feat::PTP_ENABLE), Ok(1));
+        assert_eq!(
+            st.write_u32(reg::TIMESTAMP_CONTROL, TIMESTAMP_CONTROL_RESET, 5),
+            Err(status::ACCESS_DENIED)
+        );
+        st.sources[0].acquiring = true;
+        assert_eq!(
+            st.write_u32(feat::PTP_ENABLE, 0, 0),
+            Err(status::ACCESS_DENIED)
+        );
+    }
+
+    #[test]
+    fn the_ptp_values_are_those_of_the_latch() {
+        let mut st = sample_state(1);
+        st.ptp.clock_id = Some(0x0102_0304_0506_0708);
+        st.set_ptp(true);
+        st.ptp.live = PtpReport {
+            state: crate::ptp::PortState::Slave,
+            locked: true,
+            offset_ns: -2,
+            grandmaster: 0x1112_1314_1516_1718,
+        };
+        assert_eq!(st.read_u32(feat::PTP_STATUS), Ok(3));
+        st.write_u32(feat::PTP_DATA_SET_LATCH, 1, 0).unwrap();
+        assert_eq!(st.read_u32(feat::PTP_STATUS), Ok(9));
+        assert_eq!(st.read_u32(feat::PTP_SERVO_STATUS), Ok(1));
+        let offset = st.read_mem(feat::PTP_OFFSET, 8).unwrap();
+        assert_eq!(i64::from_be_bytes(offset.try_into().unwrap()), -2);
+        assert_eq!(st.read_u32(feat::PTP_GRANDMASTER_ID), Ok(0x1112_1314));
+        assert_eq!(st.read_u32(feat::PTP_CLOCK_ID + 4), Ok(0x0506_0708));
+        assert_eq!(
+            st.write_u32(feat::PTP_STATUS, 1, 0),
+            Err(status::WRITE_PROTECT)
+        );
+    }
 
     pub fn sample_state(n: usize) -> DeviceState {
         let modes = vec![

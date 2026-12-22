@@ -44,6 +44,7 @@ These entries wait for a decision of the user. Section is the section or area of
 
 | # | Decision | Section | Status |
 |---|----------|---------|--------|
+| [H7JV](entries/H7JV-the-bridge-runs-ptp4l-and-smooths-its-clock.md) | The bridge runs ptp4l when PTP is on, and keeps its own device clock, so a step of the PTP clock does not reach a stream | `src` | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).

@@ -15,6 +15,7 @@ gvcp_bind = "0.0.0.0"
 # resend_frames = 4
 # pacing = "auto"        # "auto", "fq", "userspace" or "off" (tests only)
 # stats_interval_s = 5
+# ptp = false            # IEEE 1588. Linux only, with ptp4l and an interface with a PTP clock
 
 [device]
 user_name = "bridge-1"

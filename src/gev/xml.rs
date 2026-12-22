@@ -116,6 +116,20 @@ impl Doc {
         access: Access,
         cache: bool,
     ) {
+        self.int_reg_with_sign(name, addr, index, len, access, cache, "Unsigned");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn int_reg_with_sign(
+        &mut self,
+        name: &str,
+        addr: u32,
+        index: Index,
+        len: u32,
+        access: Access,
+        cache: bool,
+        sign: &str,
+    ) {
         self.line(&format!("<IntReg Name=\"{name}\">"));
         self.line("  <Visibility>Invisible</Visibility>");
         self.line(&format!("  <Address>0x{addr:X}</Address>"));
@@ -126,7 +140,7 @@ impl Doc {
         if !cache {
             self.line("  <Cachable>NoCache</Cachable>");
         }
-        self.line("  <Sign>Unsigned</Sign>");
+        self.line(&format!("  <Sign>{sign}</Sign>"));
         self.line("  <Endianess>BigEndian</Endianess>");
         self.line("</IntReg>");
     }
@@ -369,6 +383,9 @@ pub fn generate(state: &DeviceState) -> String {
     if has_h264 {
         root.push("BridgeEncoderControl");
     }
+    if state.ptp.clock_id.is_some() {
+        root.push("PtpControl");
+    }
     d.category("Root", "The features of the bridge.", &root);
     d.category(
         "DeviceControl",
@@ -594,6 +611,10 @@ pub fn generate(state: &DeviceState) -> String {
         None,
         true,
     );
+
+    if state.ptp.clock_id.is_some() {
+        ptp_features(&mut d);
+    }
 
     // Source selection.
     let src_entries: Vec<(String, u64)> =
@@ -1379,6 +1400,128 @@ fn version_part(v: &str, i: usize) -> u32 {
         .unwrap_or(0)
 }
 
+/// The PTP features, with the names of the SFNC. All values are those of the last
+/// PtpDataSetLatch.
+fn ptp_features(d: &mut Doc) {
+    d.category(
+        "PtpControl",
+        "The Precision Time Protocol, IEEE 1588.",
+        &[
+            "PtpEnable",
+            "PtpDataSetLatch",
+            "PtpStatus",
+            "PtpServoStatus",
+            "PtpOffsetFromMaster",
+            "PtpClockID",
+            "PtpGrandmasterClockID",
+        ],
+    );
+    let mut reg = |name: &str, addr, len, access, sign| {
+        d.int_reg_with_sign(name, addr, Index::None, len, access, false, sign);
+    };
+    reg("PtpEnableReg", feat::PTP_ENABLE, 4, Access::Rw, "Unsigned");
+    reg(
+        "PtpDataSetLatchReg",
+        feat::PTP_DATA_SET_LATCH,
+        4,
+        Access::Wo,
+        "Unsigned",
+    );
+    reg("PtpStatusReg", feat::PTP_STATUS, 4, Access::Ro, "Unsigned");
+    reg(
+        "PtpServoStatusReg",
+        feat::PTP_SERVO_STATUS,
+        4,
+        Access::Ro,
+        "Unsigned",
+    );
+    reg(
+        "PtpOffsetFromMasterReg",
+        feat::PTP_OFFSET,
+        8,
+        Access::Ro,
+        "Signed",
+    );
+    reg(
+        "PtpClockIDReg",
+        feat::PTP_CLOCK_ID,
+        8,
+        Access::Ro,
+        "Unsigned",
+    );
+    reg(
+        "PtpGrandmasterClockIDReg",
+        feat::PTP_GRANDMASTER_ID,
+        8,
+        Access::Ro,
+        "Unsigned",
+    );
+    d.boolean(
+        "PtpEnable",
+        "Standard",
+        "Turns PTP on. It cannot change while a source acquires.",
+        "PtpEnableReg",
+    );
+    d.command(
+        "PtpDataSetLatch",
+        "Standard",
+        "Latches the PTP values.",
+        "PtpDataSetLatchReg",
+        1,
+    );
+    d.enumeration(
+        "PtpStatus",
+        "Standard",
+        "The latched state of the PTP port.",
+        &[
+            ("Initializing", 1),
+            ("Faulty", 2),
+            ("Disabled", 3),
+            ("Listening", 4),
+            ("PreMaster", 5),
+            ("Master", 6),
+            ("Passive", 7),
+            ("Uncalibrated", 8),
+            ("Slave", 9),
+        ],
+        "PtpStatusReg",
+        true,
+    );
+    d.enumeration(
+        "PtpServoStatus",
+        "Standard",
+        "Locked: the device time follows the PTP time.",
+        &[("Unknown", 0), ("Locked", 1)],
+        "PtpServoStatusReg",
+        true,
+    );
+    let ints = [
+        (
+            "PtpOffsetFromMaster",
+            "The latched offset from the PTP master.",
+            Some("ns"),
+        ),
+        ("PtpClockID", "The PTP clock identity of this device.", None),
+        (
+            "PtpGrandmasterClockID",
+            "The latched clock identity of the PTP grandmaster.",
+            None,
+        ),
+    ];
+    for (name, tip, unit) in ints {
+        d.integer(
+            name,
+            "Standard",
+            tip,
+            &format!("{name}Reg"),
+            None,
+            None,
+            unit,
+            true,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1562,5 +1705,18 @@ mod tests {
             }
         }
         assert!(checked > 40);
+    }
+
+    #[test]
+    fn only_a_device_with_a_ptp_clock_has_the_ptp_features() {
+        let mut st = sample_state(1);
+        assert!(!nodes(&generate(&st)).0.keys().any(|n| n.starts_with("Ptp")));
+        st.ptp.clock_id = Some(1);
+        let xml = generate(&st);
+        let (names, refs) = nodes(&xml);
+        assert_eq!(names["PtpEnable"], "Boolean");
+        assert_eq!(names["PtpStatus"], "Enumeration");
+        assert!(refs.iter().all(|r| names.contains_key(r)), "{refs:?}");
+        assert_eq!(xml.matches("<Sign>Signed</Sign>").count(), 1);
     }
 }

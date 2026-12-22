@@ -12,4 +12,5 @@ pub mod encode;
 pub mod frame;
 pub mod gev;
 pub mod net;
+pub mod ptp;
 pub mod rx;

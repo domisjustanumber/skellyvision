@@ -251,6 +251,8 @@ pub struct Bridge {
     gvcp: GvcpServer,
     stats_stop: Arc<AtomicBool>,
     stats_thread: Option<JoinHandle<()>>,
+    #[cfg(target_os = "linux")]
+    ptp: Option<crate::ptp::PtpRunner>,
     /// The cameras that were there at the start.
     pub cameras_found: usize,
     appeared: Arc<AtomicBool>,
@@ -329,6 +331,23 @@ impl Bridge {
             status.clone(),
             cfg.throughput_limit_mbps.saturating_mul(1_000_000),
         );
+        #[cfg(target_os = "linux")]
+        let ptp_clock = iface.as_deref().and_then(|i| {
+            crate::ptp::PtpClock::open(i)
+                .inspect_err(|e| log::info!("this device has no PTP features: {e:#}"))
+                .ok()
+        });
+        #[cfg(target_os = "linux")]
+        if ptp_clock.is_some() {
+            st.ptp.clock_id = Some(crate::ptp::clock_identity(mac));
+        }
+        if cfg.ptp {
+            if st.ptp.clock_id.is_some() {
+                st.set_ptp(true);
+            } else {
+                log::warn!("the config turns PTP on, but this device has no PTP clock");
+            }
+        }
         let x = xml::generate(&st);
         st.set_xml(x.into_bytes(), XML_FILE_NAME);
 
@@ -360,6 +379,10 @@ impl Bridge {
         }
         let state = Arc::new(Mutex::new(st));
         let senders = channels.iter().map(|c| c.spawn(state.clone())).collect();
+        #[cfg(target_os = "linux")]
+        let ptp = ptp_clock
+            .zip(iface)
+            .map(|(c, i)| crate::ptp::PtpRunner::spawn(c, i, state.clone()));
 
         let cameras_found = cameras.iter().flatten().count();
         let appeared = Arc::new(AtomicBool::new(false));
@@ -432,6 +455,8 @@ impl Bridge {
             gvcp,
             stats_stop,
             stats_thread,
+            #[cfg(target_os = "linux")]
+            ptp,
             cameras_found,
             appeared,
         })
@@ -459,6 +484,10 @@ impl Bridge {
     pub fn shutdown(mut self) {
         self.gvcp.stop_handle().store(true, Ordering::Relaxed);
         self.stats_stop.store(true, Ordering::Relaxed);
+        #[cfg(target_os = "linux")]
+        if let Some(p) = &mut self.ptp {
+            p.quit();
+        }
         for r in &mut self.runners {
             r.quit();
         }

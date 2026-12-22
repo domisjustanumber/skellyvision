@@ -35,6 +35,9 @@ pub struct Config {
     pub queue_frames: usize,
     #[serde(default = "default_pacing")]
     pub pacing: PacingMode,
+    /// Turns PTP on at the start (spec section 6). The feature PtpEnable changes it later.
+    #[serde(default)]
+    pub ptp: bool,
     /// Seconds between two statistics lines in the log. 0 turns them off.
     #[serde(default = "default_stats_interval")]
     pub stats_interval_s: u64,
@@ -349,6 +352,7 @@ replay_rates = [60.0]
     #[test]
     fn the_example_config_parses() {
         let c = Config::parse(include_str!("../examples/bridge.toml")).unwrap();
+        assert!(!c.ptp, "PTP is off by default");
         assert_eq!(c.cameras.len(), 2);
         assert_eq!(
             c.cameras[0].source().unwrap(),

@@ -39,10 +39,10 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 - Check the constant error of the timestamp latch against a true reference, for example the LED test. The
   comparison with PTP on a laptop has software timestamps ([ADR-XH7J](entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md)).
-- Add PTP to the bridge: the features, the status and the clock of the timestamps. The image has the
-  programs, and PTP between the Aura and a Linux laptop works. Then test the timestamp latch
-  on Windows and macOS. Then test two Auras, first with a switch that has no PTP support. The sequence
-  and the rules are in [ADR-ZQB8](entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md).
+- Test an Aura that follows a PTP master, and the loss and the return of the master during a stream. When
+  [ADR-H7JV](entries/H7JV-the-bridge-runs-ptp4l-and-smooths-its-clock.md) is accepted, put its rules in sections 6, 7 and 9 of the Phase 1 spec.
+- Then test the timestamp latch on Windows and macOS. Then test two Auras, first with a switch that has no
+  PTP support. The sequence is in [ADR-ZQB8](entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md).
 
 ## Camera status
 
