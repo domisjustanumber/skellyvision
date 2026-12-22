@@ -41,6 +41,7 @@ These entries wait for a decision of the user. Section is the section or area of
 | [S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md) | CI builds a LuckFox Aura eMMC image with read-only A/B root slots, U-Boot boot counting and signed RAUC bundles | `ci` | proposed |
 | [Q5NX](entries/Q5NX-kernel-packet-pacing-in-the-aura-image.md) | The LuckFox Aura image has the fq qdisc and sets it at start-up; CI checks that the build kept each setting of the image | `ci` | proposed |
 | [VC49](entries/VC49-csi-cameras-and-bridge-start-in-the-aura-image.md) | The LuckFox Aura image has an OV9281 on each CSI port, and starts the bridge when `/userdata/bridge.toml` is there | `ci` | proposed |
+| [4HV6](entries/4HV6-hardware-watchdog-in-the-aura-image.md) | The LuckFox Aura image uses the hardware watchdog: a system that hangs, or a start-up of more than 120 s, resets the board | `ci` | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).

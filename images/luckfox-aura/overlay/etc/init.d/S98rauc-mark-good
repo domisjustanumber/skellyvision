@@ -2,6 +2,7 @@
 # Marks the slot that booted as good when the start-up gets this far. U-Boot then stops counting
 # boot tries for this slot. If the system fails before this script for 7 boots, U-Boot falls back
 # to the other slot.
+# The file /run/start-up-done tells S03watchdog that the start-up is complete.
 
 case "$1" in
 start)
@@ -11,6 +12,7 @@ start)
 	else
 		echo "rauc: could not mark the booted slot good" >&2
 	fi
+	: >/run/start-up-done
 	;;
 stop | restart | reload) ;;
 *)

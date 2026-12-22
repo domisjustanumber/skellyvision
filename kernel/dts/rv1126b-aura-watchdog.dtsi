@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Turns on the hardware watchdog of the RV1126B. rv1126b.dtsi has it disabled.
+ *
+ * Include this file after the board DTS. The reset line lets the driver stop the watchdog. Without
+ * it, the watchdog runs until it resets the board, also after `halt`. The driver takes one reset
+ * line. This one is of the register block, which holds the enable bit.
+ */
+
+&wdt {
+	resets = <&cru SRST_PRESETN_WDT_NS>;
+	status = "okay";
+};

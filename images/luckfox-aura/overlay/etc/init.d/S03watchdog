@@ -1,0 +1,60 @@
+#!/bin/sh
+# Feeds the hardware watchdog. When the feeding stops, the watchdog resets the board in less than a
+# minute. This is for a system that hangs with no kernel panic.
+#
+# It also limits the time of the start-up. S98rauc-mark-good makes the file $STARTED at the end of
+# the start-up. With no such file $LIMIT s after the start of the kernel, the feeding stops. U-Boot
+# then counts one more failed start, and goes back to the other slot after 7 of them.
+#
+# On TERM, for example at a shutdown, it stops the watchdog, so that `halt` does not restart the board.
+#
+# The variables that start with WATCHDOG_ change the paths and the times, for tests.
+
+DEVICE="${WATCHDOG_DEVICE:-/dev/watchdog}"
+STARTED="${WATCHDOG_STARTED:-/run/start-up-done}"
+UPTIME="${WATCHDOG_UPTIME:-/proc/uptime}"
+PIDFILE="${WATCHDOG_PIDFILE:-/run/watchdog.pid}"
+LIMIT="${WATCHDOG_LIMIT:-120}"
+INTERVAL="${WATCHDOG_INTERVAL:-5}"
+
+feed() {
+	exec 3>"$DEVICE" || exit 1
+	# The driver stops the watchdog when it gets a V before the close.
+	trap 'printf V >&3; exec 3>&-; exit 0' TERM
+	while :; do
+		read -r up _ <"$UPTIME"
+		if [ ! -e "$STARTED" ] && [ "${up%%.*}" -ge "$LIMIT" ]; then
+			logger -t watchdog "the start-up is not complete after $LIMIT s, the board resets"
+			# Keep the device open and do not feed it.
+			trap '' TERM
+			while :; do sleep 60 3>&-; done
+		fi
+		printf . >&3
+		sleep "$INTERVAL" 3>&- &
+		wait $!
+	done
+}
+
+case "$1" in
+start)
+	if [ -c "$DEVICE" ] || [ -n "$WATCHDOG_DEVICE" ]; then
+		feed </dev/null >/dev/null 2>&1 &
+		echo $! >"$PIDFILE"
+		# The kernel must not stop this process when the memory is full.
+		echo -1000 2>/dev/null >"/proc/$!/oom_score_adj"
+		echo "watchdog: started"
+	else
+		echo "watchdog: no $DEVICE" >&2
+	fi
+	;;
+stop)
+	[ -s "$PIDFILE" ] && kill -TERM "$(cat "$PIDFILE")" 2>/dev/null
+	rm -f "$PIDFILE"
+	;;
+restart | reload) ;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
+exit 0

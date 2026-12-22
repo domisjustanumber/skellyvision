@@ -12,6 +12,7 @@ MIT and does not include these files.
 | `dts/rv1126b-aura-stock-cameras-off.dtsi` | Removes the two cameras of the LuckFox board DTS from the first CSI port |
 | `dts/rv1126b-aura-csi0-ov9281.dtsi` | The device tree of one OV9281 module on the first CSI port, captured by VICAP with no ISP |
 | `dts/rv1126b-aura-csi1-ov9281.dtsi` | The same for the second CSI port. The two files can be used together. |
+| `dts/rv1126b-aura-watchdog.dtsi` | Turns on the hardware watchdog |
 | `config/csi.config` | The kernel config fragment that builds the driver |
 
 ## The OV9281 driver

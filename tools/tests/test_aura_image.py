@@ -6,6 +6,7 @@ import configparser
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import time
@@ -174,9 +175,9 @@ def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
         KERNEL_PARTS / ai.KERNEL_DRIVER
     ).read_text()
     dts = kernel / ai.KERNEL_DTS_DIR / "rv1126b-luckfox-aura.dts"
-    wanted = [f'#include "{name}"' for name in ai.CAMERA_DTSI]
+    wanted = [f'#include "{name}"' for name in ai.BOARD_DTSI]
     assert [x for x in dts.read_text().splitlines() if "#include" in x] == wanted
-    for name in ai.CAMERA_DTSI:
+    for name in ai.BOARD_DTSI:
         assert (dts.parent / name).is_file()
     defconfig = (
         sdk / "sysdrv/tools/board/buildroot/luckfox_64bit_defconfig"
@@ -521,6 +522,65 @@ def test_module_script_runs_in_its_folder(shell: list[str], tmp_path: Path) -> N
     assert (firmware / "wifi.bin").is_file()
     env["APP_ROOTS"] = str(tmp_path / "none")
     subprocess.run([*shell, str(script), "start"], env=env, check=True)
+
+
+WATCHDOG_SCRIPT = INIT_DIR / "S03watchdog"
+
+
+def _watchdog(shell: list[str], action: str, tmp_path: Path, uptime: int) -> None:
+    (tmp_path / "uptime").write_text(f"{uptime}.25 10.00\n")
+    env = {
+        **os.environ,
+        "WATCHDOG_DEVICE": str(tmp_path / "device"),
+        "WATCHDOG_STARTED": str(tmp_path / "started"),
+        "WATCHDOG_UPTIME": str(tmp_path / "uptime"),
+        "WATCHDOG_PIDFILE": str(tmp_path / "pid"),
+        "WATCHDOG_INTERVAL": "0.05",
+    }
+    subprocess.run([*shell, str(WATCHDOG_SCRIPT), action], env=env, check=True, timeout=10)
+
+
+def _fed(tmp_path: Path) -> bytes:
+    device = tmp_path / "device"
+    return device.read_bytes() if device.exists() else b""
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_watchdog_is_fed_and_a_stop_turns_it_off(shell: list[str], tmp_path: Path) -> None:
+    (tmp_path / "started").touch()
+    _watchdog(shell, "start", tmp_path, uptime=5000)
+    _wait_for(lambda: len(_fed(tmp_path)) >= 4)
+    _watchdog(shell, "stop", tmp_path, uptime=5000)
+    _wait_for(lambda: _fed(tmp_path).endswith(b"V"))
+    assert set(_fed(tmp_path)[:-1]) == {ord(".")}
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_watchdog_is_not_fed_after_the_limit_of_the_start_up(
+    shell: list[str], tmp_path: Path
+) -> None:
+    _watchdog(shell, "start", tmp_path, uptime=119)
+    pid = int((tmp_path / "pid").read_text())
+    try:
+        _wait_for(lambda: len(_fed(tmp_path)) >= 4)
+        # A new file in one step: the script must not read an empty file.
+        (tmp_path / "new").write_text("120.00 10.00\n")
+        (tmp_path / "new").rename(tmp_path / "uptime")
+        time.sleep(0.3)
+        fed = _fed(tmp_path)
+        time.sleep(0.5)
+        assert _fed(tmp_path) == fed
+        # TERM must not turn the watchdog off now.
+        os.kill(pid, signal.SIGTERM)
+        time.sleep(0.2)
+        assert b"V" not in _fed(tmp_path)
+    finally:
+        os.kill(pid, signal.SIGKILL)
+
+
+def test_the_start_up_tells_the_watchdog_that_it_is_complete() -> None:
+    assert ":-/run/start-up-done}" in WATCHDOG_SCRIPT.read_text()
+    assert ": >/run/start-up-done" in (INIT_DIR / "S98rauc-mark-good").read_text()
 
 
 def test_rauc_works_with_a_read_only_root_and_no_clock() -> None:

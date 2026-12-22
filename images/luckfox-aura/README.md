@@ -87,6 +87,8 @@ The device can lose power at any time:
 - U-Boot counts the boot attempts of a new slot. The start-up script `S98rauc-mark-good` marks the
   slot as good. If the slot does not get to that script in 7 boot attempts, U-Boot boots the other
   slot.
+- The hardware watchdog resets a board that hangs. `S03watchdog` feeds it. When the start-up does not get
+  to `S98rauc-mark-good` in 120 s, the feeding stops, and U-Boot counts a failed start.
 - At each start, the start-up checks the data partition with `e2fsck`. If it cannot mount the
   partition, it formats the partition.
 
@@ -146,6 +148,8 @@ The CI build does not test the image on an Aura. Check these items on the first 
 - `rauc install` of a bundle, then a reboot, boots slot B.
 - A slot that does not start falls back to the other slot after 7 boots.
 - The LuckFox start-up scripts do not write to the read-only root file system.
+- `/dev/watchdog` is there. After `kill -9` of the process in `/run/watchdog.pid`, the board starts again
+  in less than a minute. After `halt`, it stays stopped.
 - `tc qdisc show dev eth0` shows `qdisc fq` and `flow_limit 10000p`. `gige-bridge check-net -i eth0`
   shows `qdisc: fq (kernel pacing available)`.
 - While the bridge streams large frames, `tc -s qdisc show dev eth0` shows no `flows_plimit` drops.

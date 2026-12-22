@@ -36,10 +36,11 @@ KERNEL_FRAGMENT = "skellyvision.config"
 KERNEL_DRIVER = "drivers/media/i2c/ov9282.c"
 KERNEL_DTS_DIR = "arch/arm64/boot/dts/rockchip"
 # In this sequence: the first file removes the cameras of the board DTS that the second replaces.
-CAMERA_DTSI = [
+BOARD_DTSI = [
     "rv1126b-aura-stock-cameras-off.dtsi",
     "rv1126b-aura-csi0-ov9281.dtsi",
     "rv1126b-aura-csi1-ov9281.dtsi",
+    "rv1126b-aura-watchdog.dtsi",
 ]
 # The overlay that the SDK copies last, in the folder `overlay` next to the BoardConfig.
 POST_OVERLAY = "overlay-skellyvision"
@@ -301,7 +302,7 @@ def _source_tree(sdk: Path, kind: str, marker: str) -> Path:
 
 
 def add_camera_parts(kernel: Path, parts: Path, dts_name: str) -> Path:
-    """Put the CSI camera parts of `parts` in the kernel source. Return the changed board DTS."""
+    """Put the driver and the DTS files of `parts` in the kernel source. Return the board DTS."""
     driver = kernel / KERNEL_DRIVER
     if not driver.is_file():
         raise PrepareError(f"the SDK kernel has no {KERNEL_DRIVER}")
@@ -310,9 +311,9 @@ def add_camera_parts(kernel: Path, parts: Path, dts_name: str) -> Path:
     if not dts_name or not dts.is_file():
         raise PrepareError(f"board DTS {dts_name!r} not found in {KERNEL_DTS_DIR}")
     shutil.copy2(parts / KERNEL_DRIVER, driver)
-    for name in CAMERA_DTSI:
+    for name in BOARD_DTSI:
         shutil.copy2(parts / "dts" / name, dts_dir / name)
-    includes = "\n".join(f'#include "{name}"' for name in CAMERA_DTSI)
+    includes = "\n".join(f'#include "{name}"' for name in BOARD_DTSI)
     dts.write_text(
         append_block(dts.read_text(), includes, DTS_BEGIN_MARK, DTS_END_MARK)
     )
