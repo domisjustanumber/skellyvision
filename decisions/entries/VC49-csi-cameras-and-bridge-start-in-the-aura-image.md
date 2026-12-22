@@ -18,7 +18,11 @@ when a config file is there).
 6. One folder is the last overlay of the SDK (`RK_POST_OVERLAY`). It holds the files of the LuckFox
    overlay and then the files of this repository.
 7. Root is the owner of each file in the root file system (`mksquashfs -all-root`).
-8. CI compares the files and the owners in the finished image with the overlay
+8. `/lib/firmware` is a link to `/run/firmware`. `S21appinit` makes that folder, because the LuckFox
+   module script copies the Wi-Fi firmware to `/lib/firmware` at each start.
+9. The kernel starts again 5 s after a panic (`CONFIG_PANIC_TIMEOUT=5`).
+10. The udev rules are in `/lib/udev/rules.d`.
+11. CI compares the files and the owners in the finished image with the overlay
    (`tools/check_image_rootfs.py`).
 
 ## Reason
@@ -34,6 +38,11 @@ when a config file is there).
 - The build does not run as root, so its files have the owner of the build user. sshd does not start
   when root is not the owner of `/var/empty`. The LuckFox script corrects the owner at each start. It
   cannot do this on a read-only root file system.
+- With no firmware, the Wi-Fi driver `skw_sdio_lite` uses a null pointer about 10 s after the start, and
+  the kernel panics. The stock kernel then stops and does not start again. So U-Boot cannot count the
+  failed start, and the change to the other slot does not occur.
+- The udev of the SDK has a build path as its configuration folder. It does not read
+  `/etc/udev/rules.d`.
 - The settings of a device are on `userdata`, so an update does not change them.
 
 ## Consequences
@@ -52,7 +61,10 @@ when a config file is there).
 - The first build of this image had the `S21appinit` of LuckFox, and 7,231 files with the owner 1000.
   The checks of the names only did not show this. The image of
   [ADR-S83C](S83C-luckfox-aura-emmc-image-with-ab-slots.md) has the same build steps.
-- No run tested the image on a device.
+- The first image on a board (commit `f6fce9e`) started, and then the kernel stopped. A diagnostic
+  start-up script on the board, with `panic_on_oops` off, showed the read-only error of the firmware
+  copy, the null pointer in `skw_recovery_mode` and no `/dev/csi*` names. All start-up scripts ended
+  7.3 s after the start of the kernel. The logs were not kept in git.
 
 ## Alternatives rejected
 

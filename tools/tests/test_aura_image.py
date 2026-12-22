@@ -506,18 +506,30 @@ while :; do sleep 0.05; done""",
 def test_module_script_runs_in_its_folder(shell: list[str], tmp_path: Path) -> None:
     ko = tmp_path / "ko"
     ko.mkdir()
-    (ko / "insmod_ko.sh").write_text("pwd >out\n")
-    env = {**os.environ, "APP_ROOTS": f"{tmp_path}/none {ko}"}
+    firmware = tmp_path / "run" / "firmware"
+    (ko / "insmod_ko.sh").write_text(f"pwd >out\ntouch {firmware}/wifi.bin\n")
+    env = {
+        **os.environ,
+        "APP_ROOTS": f"{tmp_path}/none {ko}",
+        "FIRMWARE_DIR": str(firmware),
+    }
     script = INIT_DIR / "S21appinit"
     subprocess.run([*shell, str(script), "start"], env=env, check=True)
     assert (ko / "out").read_text().strip() == str(ko)
+    assert (firmware / "wifi.bin").is_file()
     env["APP_ROOTS"] = str(tmp_path / "none")
     subprocess.run([*shell, str(script), "start"], env=env, check=True)
 
 
+def test_the_firmware_folder_is_a_link_to_the_folder_of_the_script() -> None:
+    link = IMAGE_DIR / "overlay" / "lib" / "firmware"
+    assert os.readlink(link) == "../run/firmware"
+    assert "/run/firmware" in (INIT_DIR / "S21appinit").read_text()
+
+
 def test_example_config_uses_the_names_of_the_udev_rules() -> None:
     overlay = IMAGE_DIR / "overlay"
-    rules = (overlay / "etc/udev/rules.d/70-csi-cameras.rules").read_text()
+    rules = (overlay / "lib/udev/rules.d/70-csi-cameras.rules").read_text()
     example = overlay / "usr/share/gige-bridge/two-csi-cameras.toml"
     cameras = tomllib.loads(example.read_text())["camera"]
     assert [c["channel"] for c in cameras] == [0, 1]
