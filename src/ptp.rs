@@ -4,6 +4,8 @@
 //! clock, a line over CLOCK_MONOTONIC, and moves that line to the PTP clock with [`Discipline`]. So
 //! a step of the PTP clock never makes the timestamps of a stream jump.
 
+use std::collections::VecDeque;
+
 /// The largest difference that goes away gradually while a stream is active. A larger one waits
 /// until no stream is active.
 pub const MAX_SLEW_NS: i64 = 1_000_000;
@@ -13,12 +15,10 @@ const MAX_SLEW_RATE: f64 = 100e-6;
 const SLEW_TIME_NS: f64 = 4e9;
 /// The device clock follows the PTP clock when the difference is not larger than this.
 const FOLLOWS_NS: i64 = 5_000;
-/// A larger rate against the monotonic clock is a step of the PTP clock, not a rate.
-const MAX_RATE: f64 = 500e-6;
-/// The same for the change of the rate from one read to the next. After [`MAX_ODD_RATES`] such
-/// changes in a row, the rate is measured again from the start.
-const MAX_RATE_CHANGE: f64 = 20e-6;
-const MAX_ODD_RATES: u32 = 3;
+/// The rate of the PTP clock comes from this many reads.
+const RATE_READS: usize = 10;
+/// A larger change from one read to the next is a step of the PTP clock, and not its rate.
+const STEP_NS: i128 = 100_000;
 
 /// The device clock: a line over the monotonic clock of the host.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,12 +50,24 @@ impl DeviceClock {
 /// Moves the device clock to the PTP clock.
 #[derive(Debug, Default)]
 pub struct Discipline {
-    last: Option<(u64, u64)>,
-    rate: Option<f64>,
-    odd_rates: u32,
+    /// The last reads: the monotonic time, and the PTP time minus the monotonic time.
+    reads: VecDeque<(u64, i128)>,
 }
 
 impl Discipline {
+    /// The rate of the PTP clock against the monotonic clock: the median of the slopes between all
+    /// pairs of reads. A rough master changes it only a little.
+    fn rate(&self) -> f64 {
+        let mut slopes: Vec<f64> = Vec::new();
+        for (i, (m0, d0)) in self.reads.iter().enumerate() {
+            for (m1, d1) in self.reads.iter().skip(i + 1).filter(|r| r.0 > *m0) {
+                slopes.push((d1 - d0) as f64 / (m1 - m0) as f64);
+            }
+        }
+        slopes.sort_by(f64::total_cmp);
+        slopes.get(slopes.len() / 2).copied().unwrap_or(0.0)
+    }
+
     /// Takes one read of the two clocks. Returns the new device clock, and whether it followed the
     /// PTP clock until now.
     pub fn update(
@@ -65,31 +77,19 @@ impl Discipline {
         ptp_ns: u64,
         streaming: bool,
     ) -> (DeviceClock, bool) {
-        if let Some((m, p)) = self.last
-            && mono_ns > m
-        {
-            let dm = (mono_ns - m) as f64;
-            let rate = (ptp_ns as i128 - p as i128 - (mono_ns - m) as i128) as f64 / dm;
-            match self.rate {
-                Some(r) if (rate - r).abs() < MAX_RATE_CHANGE => {
-                    self.rate = Some(r + 0.3 * (rate - r));
-                    self.odd_rates = 0;
-                }
-                Some(_) => {
-                    self.odd_rates += 1;
-                    if self.odd_rates >= MAX_ODD_RATES {
-                        self.rate = None;
-                    }
-                }
-                None if rate.abs() < MAX_RATE => {
-                    self.rate = Some(rate);
-                    self.odd_rates = 0;
-                }
-                None => {}
+        let offset = ptp_ns as i128 - mono_ns as i128;
+        if let Some(&(m, last)) = self.reads.back() {
+            let expected = last + (mono_ns.saturating_sub(m) as f64 * self.rate()) as i128;
+            let step = offset - expected;
+            if step.abs() > STEP_NS {
+                self.reads.iter_mut().for_each(|r| r.1 += step);
             }
         }
-        self.last = Some((mono_ns, ptp_ns));
-        let rate = self.rate.unwrap_or(0.0);
+        if self.reads.len() == RATE_READS {
+            self.reads.pop_front();
+        }
+        self.reads.push_back((mono_ns, offset));
+        let rate = self.rate();
         let now = clock.at(mono_ns);
         let error = (ptp_ns as i128 - now as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
         let follows = error.unsigned_abs() <= FOLLOWS_NS as u64;
@@ -230,14 +230,16 @@ mod linux {
     use crate::clock::monotonic_ns;
     use crate::gev::regs::DeviceState;
 
-    /// The default profile. `step_threshold`: the bridge smooths a step, so ptp4l can make one.
+    /// The default profile. ptp4l steps its clock for more than 1 ms, as at its first lock. With a
+    /// smaller limit, a master with software timestamps makes it step and lose the lock again and
+    /// again.
     const ARGS: [&str; 7] = [
         "-m",
         "-q",
         "-4",
         "-E",
         "-H",
-        "--step_threshold=0.00002",
+        "--step_threshold=0.001",
         "--summary_interval=0",
     ];
 
@@ -479,6 +481,27 @@ mod tests {
         }
         assert!(follows);
         assert!(c.at(60 * S).abs_diff(ptp(60 * S, -900_000)) < 100);
+    }
+
+    #[test]
+    fn a_rough_master_changes_the_speed_of_a_stream_only_a_little() {
+        let mut d = Discipline::default();
+        let mut c = DeviceClock::monotonic_from(0);
+        for i in 1..5 {
+            (c, _) = d.update(c, i * S, ptp(i * S, 0), false);
+        }
+        // The servo of ptp4l moves the clock 25 us forward and back, and one time by 600 us.
+        for i in 5..100 {
+            let offset = if i == 40 {
+                600_000
+            } else {
+                [25_000, -25_000][i as usize % 2]
+            };
+            (c, _) = d.update(c, i * S, ptp(i * S, offset), true);
+            let ppm = (c.at((i + 1) * S) - c.at(i * S)) as f64 / 1e3 - 1e6;
+            assert!((-85.0..125.0).contains(&ppm), "{ppm} ppm in second {i}");
+            assert!(c.at((i + 1) * S).abs_diff(ptp((i + 1) * S, 0)) < 160_000);
+        }
     }
 
     #[test]
