@@ -2,16 +2,18 @@
 //!
 //! Each stream spreads one frame over about 70% of the frame interval. The rate is a high
 //! percentile of recent frame sizes on the wire divided by 0.7 x the frame interval, capped by
-//! the share of the throughput limit of the stream. The kernel enforces the rate with
-//! `SO_MAX_PACING_RATE` when the egress interface uses the fq qdisc. Otherwise the bridge paces
-//! in userspace with a token bucket. Windows has no kernel pacing, so there the bridge always
-//! paces in userspace. GevSCPD adds a gap after each packet.
+//! the share of the throughput limit of the stream. A token bucket gives each packet a send time.
+//! When the egress interface uses the fq qdisc, the bridge gives the packets of a frame to the
+//! kernel with these times (`SO_TXTIME`), and fq sends each one at its time. Otherwise the bridge
+//! sleeps until each time. Windows has no kernel pacing, so there the bridge always sleeps.
+//! GevSCPD adds a gap after each packet.
+//!
+//! The bridge does not use `SO_MAX_PACING_RATE`. For a UDP socket, Linux only lowers the rate of
+//! fq and does not raise it again, so a stream stays at the rate of its smallest frames.
 
 use std::collections::VecDeque;
 use std::io;
-use std::net::UdpSocket;
-
-use crate::clock::{monotonic_ns, sleep_until_ns};
+use std::net::{SocketAddrV4, UdpSocket};
 
 /// The share of the frame interval that one frame spreads over.
 pub const SPREAD: f64 = 0.7;
@@ -22,7 +24,7 @@ pub const SPREAD: f64 = 0.7;
 pub enum PacingMode {
     /// fq when the interface has it, userspace otherwise.
     Auto,
-    /// The kernel only: `SO_MAX_PACING_RATE` with fq.
+    /// The kernel only: send times with fq.
     Fq,
     /// The userspace token bucket only.
     Userspace,
@@ -82,19 +84,22 @@ pub fn target_rate(frame_bytes: usize, fps: f64, share: Option<u64>) -> u64 {
     }
 }
 
-/// Sets `SO_MAX_PACING_RATE` on a socket, in bytes per second.
+/// Lets [`send_at`] give a send time to each datagram of the socket (`SO_TXTIME`).
 #[cfg(target_os = "linux")]
-pub fn set_kernel_rate(socket: &UdpSocket, bytes_per_s: u64) -> io::Result<()> {
+pub fn enable_send_times(socket: &UdpSocket) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    let v: u32 = bytes_per_s.min(u32::MAX as u64 - 1) as u32;
-    // SAFETY: setsockopt with a valid fd and a u32 option.
+    let v = libc::sock_txtime {
+        clockid: libc::CLOCK_MONOTONIC,
+        flags: 0,
+    };
+    // SAFETY: setsockopt with a valid fd and a sock_txtime option.
     let r = unsafe {
         libc::setsockopt(
             socket.as_raw_fd(),
             libc::SOL_SOCKET,
-            libc::SO_MAX_PACING_RATE,
+            libc::SO_TXTIME,
             &v as *const _ as *const libc::c_void,
-            std::mem::size_of::<u32>() as libc::socklen_t,
+            std::mem::size_of_val(&v) as libc::socklen_t,
         )
     };
     if r == 0 {
@@ -104,13 +109,66 @@ pub fn set_kernel_rate(socket: &UdpSocket, bytes_per_s: u64) -> io::Result<()> {
     }
 }
 
-/// Other systems have no `SO_MAX_PACING_RATE`.
+/// Gives one datagram to the kernel now. The fq qdisc sends it at `at_ns` of `CLOCK_MONOTONIC`.
+/// The socket needs [`enable_send_times`].
+#[cfg(target_os = "linux")]
+pub fn send_at(
+    socket: &UdpSocket,
+    data: &[u8],
+    dest: SocketAddrV4,
+    at_ns: u64,
+) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    const LEN: u32 = std::mem::size_of::<u64>() as u32;
+    let addr = socket2::SockAddr::from(dest);
+    let mut iov = libc::iovec {
+        iov_base: data.as_ptr() as *mut libc::c_void,
+        iov_len: data.len(),
+    };
+    // u64 items keep the alignment of cmsghdr. CMSG_SPACE of 8 bytes is at most 24.
+    let mut control = [0u64; 4];
+    // SAFETY: msghdr is plain data. Each pointer in it is live until sendmsg returns, and the
+    // control buffer has room for one header with a u64.
+    let r = unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_name = addr.as_ptr() as *mut libc::c_void;
+        msg.msg_namelen = addr.len();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr() as *mut libc::c_void;
+        msg.msg_controllen = libc::CMSG_SPACE(LEN) as _;
+        let c = libc::CMSG_FIRSTHDR(&msg);
+        (*c).cmsg_level = libc::SOL_SOCKET;
+        (*c).cmsg_type = libc::SCM_TXTIME;
+        (*c).cmsg_len = libc::CMSG_LEN(LEN) as _;
+        (libc::CMSG_DATA(c) as *mut u64).write_unaligned(at_ns);
+        libc::sendmsg(socket.as_raw_fd(), &msg, 0)
+    };
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(r as usize)
+    }
+}
+
+/// Other systems have no send times.
 #[cfg(not(target_os = "linux"))]
-pub fn set_kernel_rate(_socket: &UdpSocket, _bytes_per_s: u64) -> io::Result<()> {
+pub fn enable_send_times(_socket: &UdpSocket) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "kernel pacing needs Linux and the fq qdisc",
     ))
+}
+
+/// Other systems have no send times: the datagram goes now.
+#[cfg(not(target_os = "linux"))]
+pub fn send_at(
+    socket: &UdpSocket,
+    data: &[u8],
+    dest: SocketAddrV4,
+    _at_ns: u64,
+) -> io::Result<usize> {
+    socket.send_to(data, dest)
 }
 
 /// Whether kernel pacing can work on this system: Linux only.
@@ -160,7 +218,7 @@ pub fn qdisc_text_has_fq(text: &str) -> bool {
 /// Paces the packets of one stream.
 #[derive(Debug)]
 pub struct Pacer {
-    /// True when the kernel enforces the rate. The pacer then only adds the GevSCPD gap.
+    /// True when fq sends each packet at its time. False when the bridge sleeps until then.
     pub kernel: bool,
     /// False with [`PacingMode::Off`].
     pub enabled: bool,
@@ -187,23 +245,23 @@ impl Pacer {
         self.rate_bytes_per_s
     }
 
-    /// Sets the rate and the gap. With kernel pacing, the caller also calls
-    /// [`set_kernel_rate`].
+    /// Sets the rate and the gap.
     pub fn configure(&mut self, rate_bytes_per_s: u64, gap_ns: u64) {
         self.rate_bytes_per_s = rate_bytes_per_s;
         self.gap_ns = gap_ns;
     }
 
-    /// The time to wait before a datagram of `wire_bytes`, from `now`. It also books the
-    /// datagram. Returns the deadline to sleep to, or `None` to send now.
+    /// The send time of a datagram of `wire_bytes`, from `now`. It also books the datagram.
+    /// Returns `None` to send now.
     pub fn book(&mut self, wire_bytes: usize, now: u64) -> Option<u64> {
         if !self.enabled {
             return None;
         }
         let mut cost = self.gap_ns;
-        if !self.kernel && self.rate_bytes_per_s > 0 {
-            cost += wire_bytes as u64 * 1_000_000_000 / self.rate_bytes_per_s;
-        }
+        // With no rate, only the gap counts.
+        cost += (wire_bytes as u64 * 1_000_000_000)
+            .checked_div(self.rate_bytes_per_s)
+            .unwrap_or(0);
         if cost == 0 {
             return None;
         }
@@ -211,13 +269,6 @@ impl Pacer {
         let start = self.next_ns.max(now.saturating_sub(BURST_NS));
         self.next_ns = start + cost;
         if start > now { Some(start) } else { None }
-    }
-
-    /// Waits as [`Pacer::book`] says.
-    pub fn wait(&mut self, wire_bytes: usize) {
-        if let Some(deadline) = self.book(wire_bytes, monotonic_ns()) {
-            sleep_until_ns(deadline);
-        }
     }
 }
 
@@ -265,21 +316,51 @@ mod tests {
     }
 
     #[test]
-    fn kernel_pacing_only_adds_the_gap() {
+    fn the_rate_can_increase_after_small_frames() {
+        for kernel in [false, true] {
+            let mut p = Pacer::new(kernel, true);
+            let t0 = 1_000_000_000;
+            p.configure(1_000_000, 0);
+            p.book(1000, t0);
+            let slow = p.book(1000, t0).unwrap();
+            p.configure(10_000_000, 0);
+            let a = p.book(1000, slow).unwrap();
+            let b = p.book(1000, slow).unwrap();
+            assert_eq!(a - slow, 1_000_000);
+            assert_eq!(b - a, 100_000);
+        }
+    }
+
+    #[test]
+    fn the_gap_adds_to_the_rate_and_off_sends_now() {
         let mut p = Pacer::new(true, true);
-        p.configure(1_000_000, 0);
-        assert_eq!(p.book(1000, 0), None);
-        assert_eq!(p.book(1000, 0), None);
         p.configure(1_000_000, 50_000);
         let t = 10_000_000;
-        // Two packets use the burst allowance, the third starts now, the fourth waits a gap.
         assert_eq!(p.book(1000, t), None);
-        assert_eq!(p.book(1000, t), None);
-        assert_eq!(p.book(1000, t), None);
-        assert_eq!(p.book(1000, t), Some(t + 50_000));
+        let a = p.book(1000, t).unwrap();
+        assert_eq!(p.book(1000, t).unwrap() - a, 1_050_000);
         let off = &mut Pacer::new(false, false);
         off.configure(1, 1_000_000);
         assert_eq!(off.book(1000, 0), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_datagram_with_a_send_time_arrives() {
+        use std::net::{Ipv4Addr, SocketAddr};
+        let to = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        to.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let SocketAddr::V4(dest) = to.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let from = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        enable_send_times(&from).unwrap();
+        let at = crate::clock::monotonic_ns() + 1_000_000;
+        assert_eq!(send_at(&from, b"with a time", dest, at).unwrap(), 11);
+        let mut buf = [0u8; 64];
+        let n = to.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"with a time");
     }
 
     #[test]

@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use super::consts::*;
 use super::gvsp::{self, Block, BlockSpec, Chunk, H264Leader};
-use super::pacing::{Pacer, PacingMode, SizeWindow, set_kernel_rate, target_rate};
+use super::pacing::{Pacer, PacingMode, SizeWindow, enable_send_times, send_at, target_rate};
 use super::regs::{DeviceState, chunk};
-use crate::clock::monotonic_ns;
+use crate::clock::{monotonic_ns, sleep_until_ns};
 use crate::encode::h264::sps_info;
 use crate::frame::{Frame, FrameQueue, PayloadKind, SourceStats};
 
@@ -207,6 +207,14 @@ impl Channel {
             PacingMode::Userspace => (false, true),
             PacingMode::Off => (false, false),
         };
+        let kernel = kernel
+            && match enable_send_times(&socket) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("SO_TXTIME failed: {e}: the bridge paces in userspace");
+                    false
+                }
+            };
         Ok(Arc::new(Self {
             index,
             socket,
@@ -334,7 +342,6 @@ impl Channel {
     fn run(&self, state: Arc<Mutex<DeviceState>>) {
         let mut pacer = Pacer::new(self.kernel_pacing, self.pacing_enabled);
         let mut sizes = SizeWindow::new(60);
-        let mut kernel_rate = 0u64;
         let mut dnf = None;
         let mut last_block_id: u64 = 0;
         let mut base: u64 = 0;
@@ -389,21 +396,25 @@ impl Channel {
             );
             // GevSCPD is in ticks, and a tick is 1 ns.
             pacer.configure(rate, snap.packet_delay_ticks as u64);
-            if pacer.kernel && pacer.enabled && rate.abs_diff(kernel_rate) * 20 > kernel_rate {
-                if let Err(e) = set_kernel_rate(&self.socket, rate) {
-                    log::warn!("channel {}: SO_MAX_PACING_RATE failed: {e}", self.index);
-                }
-                kernel_rate = rate;
-            }
             self.stats.pacing_rate_bps.store(rate, Ordering::Relaxed);
 
             let mut sent = 0u64;
+            let mut last_time = 0;
             for d in &block.datagrams {
-                pacer.wait(d.len() + IP_UDP_OVERHEAD);
-                if send_retrying(&self.socket, d, dest) {
+                let time = pacer.book(d.len() + IP_UDP_OVERHEAD, monotonic_ns());
+                // fq waits for the time, or the bridge does.
+                let at = time.filter(|_| pacer.kernel);
+                if at.is_none() {
+                    sleep_until_ns(time.unwrap_or(0));
+                }
+                if send_retrying(&self.socket, d, dest, at) {
                     sent += 1;
                 }
+                last_time = at.unwrap_or(0);
             }
+            // The kernel can still hold the last packets. Wait for them, so that late frames stay
+            // in the queue of the bridge, which drops the old ones.
+            sleep_until_ns(last_time);
             let done = monotonic_ns();
             self.stats.packets_sent.fetch_add(sent, Ordering::Relaxed);
             self.stats.frames_sent.fetch_add(1, Ordering::Relaxed);
@@ -434,10 +445,15 @@ impl Kept {
     }
 }
 
-/// Sends one datagram. A full socket buffer is retried a few times.
-fn send_retrying(socket: &UdpSocket, d: &[u8], dest: SocketAddrV4) -> bool {
+/// Sends one datagram, at the time `at` when there is one. A full socket buffer is retried a few
+/// times.
+fn send_retrying(socket: &UdpSocket, d: &[u8], dest: SocketAddrV4, at: Option<u64>) -> bool {
     for _ in 0..50 {
-        match socket.send_to(d, dest) {
+        let sent = match at {
+            Some(t) => send_at(socket, d, dest, t),
+            None => socket.send_to(d, dest),
+        };
+        match sent {
             Ok(_) => return true,
             Err(e)
                 if e.raw_os_error() == Some(ENOBUFS) || e.kind() == io::ErrorKind::WouldBlock =>
