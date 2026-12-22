@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import configparser
 import os
 import shutil
 import struct
@@ -519,6 +520,14 @@ def test_module_script_runs_in_its_folder(shell: list[str], tmp_path: Path) -> N
     assert (firmware / "wifi.bin").is_file()
     env["APP_ROOTS"] = str(tmp_path / "none")
     subprocess.run([*shell, str(script), "start"], env=env, check=True)
+
+
+def test_rauc_works_with_a_read_only_root_and_no_clock() -> None:
+    conf = configparser.ConfigParser()
+    conf.read(IMAGE_DIR / "overlay" / "etc" / "rauc" / "system.conf")
+    assert conf["system"]["mountprefix"].startswith("/run/")
+    assert conf["system"]["data-directory"].startswith("/userdata/")
+    assert conf["keyring"]["use-bundle-signing-time"] == "true"
 
 
 def test_the_firmware_folder_is_a_link_to_the_folder_of_the_script() -> None:

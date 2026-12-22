@@ -21,7 +21,9 @@
    `/usr/lib/rauc/rockchip-ab` reads and writes that state. The start-up script
    `S98rauc-mark-good` marks the slot good.
 5. **Updates.** RAUC writes the slot that is not in use. One bundle holds the kernel and the root
-   file system, with the program in the root file system. RAUC does not update U-Boot.
+   file system, with the program in the root file system. RAUC does not update U-Boot. It checks the
+   certificate against the signing time of the bundle, not against the clock of the board. It mounts
+   the bundle in `/run`.
 6. **Signing.** The secrets `AURA_RAUC_KEY` and `AURA_RAUC_CERT` give the bundle key and the
    certificate that goes into the image. Without them, the job makes a development key for each run
    and keeps it in the runner only. No private key goes into the repository.
@@ -31,6 +33,8 @@
 
 ## Reason
 
+- With no time server, the date of the board is 2021. RAUC then refused a bundle with the message
+  "certificate is not yet valid".
 - The user, in words: "add a BuildRoot image for a LuckFox Aura as a build binary", then "Add A/B
   to the build".
 - A deployed device loses power with no shutdown. A read-only root and an update to the other slot
@@ -62,6 +66,10 @@
 - CI, Binaries run 49614486727 at commit `35d87cc` (2026-12-15): the job made a 147 MB `update.img`
   with the A/B partition table, and a `verity` RAUC bundle that `rauc info` verified against the
   development certificate. This run did not test the image on a device.
+- The board, 2026-12-22, one run: `rauc install` of the bundle of commit `8f6ad63` in slot A, with the
+  two settings above put over `system.conf` by hand. The board started from slot B 12 s after the
+  restart command. RAUC showed B as booted and good, and `userdata` kept its files. The fall-back
+  after failed starts was not tested.
 
 ## Alternatives rejected
 
