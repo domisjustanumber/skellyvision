@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
-use gige_bridge::app::Bridge;
+use gige_bridge::app::{Bridge, serve};
 use gige_bridge::config::Config;
 use gige_bridge::gev::consts::GVCP_PORT;
 use gige_bridge::gev::pacing::interface_has_fq;
@@ -171,22 +171,7 @@ fn main() -> Result<()> {
         Cmd::Run { config } => {
             let cfg = Config::load(&config)?;
             catch_signals();
-            let bridge = Bridge::start(&cfg)?;
-            log::info!(
-                "bridge {} running with {} cameras; Ctrl-C stops it",
-                env!("CARGO_PKG_VERSION"),
-                cfg.cameras.len()
-            );
-            let stop = bridge.stop_handle();
-            std::thread::scope(|s| {
-                s.spawn(|| bridge.run());
-                while !STOP.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                stop.store(true, Ordering::Relaxed);
-            });
-            bridge.shutdown();
-            log::info!("stopped");
+            serve(&cfg, &STOP)?;
         }
         Cmd::Xml { config } => {
             let mut cfg = Config::load(&config)?;

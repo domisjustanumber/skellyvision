@@ -30,7 +30,7 @@ pub mod y8_replay;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -217,7 +217,12 @@ pub struct RunnerParts {
     pub index: usize,
     pub camera: Option<Box<dyn Camera>>,
     pub opener: Opener,
-    pub expected_model: String,
+    /// The model from the start of the bridge. `None`: no camera was there at the start, so the
+    /// XML does not have its modes.
+    pub expected_model: Option<String>,
+    /// The runner sets this when a camera appears that was not there at the start. The bridge
+    /// must then start again to use it.
+    pub appeared: Arc<AtomicBool>,
     pub queue: Arc<FrameQueue>,
     pub stats: Arc<SourceStats>,
     pub status: Arc<AtomicU32>,
@@ -254,6 +259,7 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
         mut camera,
         opener,
         expected_model,
+        appeared,
         queue,
         stats,
         status,
@@ -321,10 +327,20 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
         }
 
         // Hot-plug: reopen a missing camera once a second.
-        if camera.is_none() && last_try.elapsed() >= Duration::from_secs(1) {
+        if camera.is_none()
+            && !appeared.load(Ordering::Relaxed)
+            && last_try.elapsed() >= Duration::from_secs(1)
+        {
             last_try = Instant::now();
             match opener() {
-                Ok(c) if c.info().model == expected_model => {
+                Ok(c) if expected_model.is_none() => {
+                    log::info!(
+                        "source {index}: camera {} appeared. The bridge starts again to use it when no receiver has control",
+                        c.info().model
+                    );
+                    appeared.store(true, Ordering::Relaxed);
+                }
+                Ok(c) if expected_model.as_ref() == Some(&c.info().model) => {
                     log::info!("source {index}: camera {} is back", c.info().model);
                     set_status(&status, CameraStatus::Ready);
                     camera = Some(c);
@@ -333,7 +349,7 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
                     log::error!(
                         "source {index}: found camera {:?}, expected {:?}. Restart the bridge to use it.",
                         c.info().model,
-                        expected_model
+                        expected_model.as_deref().unwrap_or_default()
                     );
                     set_status(&status, CameraStatus::WrongModel);
                 }
@@ -448,7 +464,8 @@ mod tests {
             index: 0,
             camera: Some(Box::new(cam)),
             opener: Box::new(|| anyhow::bail!("no camera")),
-            expected_model: model,
+            expected_model: Some(model),
+            appeared: Arc::default(),
             queue: queue.clone(),
             stats: stats.clone(),
             status: status.clone(),
@@ -527,7 +544,8 @@ mod tests {
                         opener: Box::new(move || {
                             Ok(Box::new(ReplayCamera::open(&path, &[100.0])?))
                         }),
-                        expected_model: info.model,
+                        expected_model: Some(info.model),
+                        appeared: Arc::default(),
                         queue: queue.clone(),
                         stats: Arc::new(SourceStats::default()),
                         status: Arc::new(AtomicU32::new(0)),
@@ -615,7 +633,8 @@ mod tests {
                 // The new stream starts higher than the end of the old one.
                 Ok(scripted(&again, vec![100, 101, 103]))
             }),
-            expected_model: info.model,
+            expected_model: Some(info.model),
+            appeared: Arc::default(),
             queue: Arc::new(FrameQueue::new(2)),
             stats: stats.clone(),
             status: Arc::new(AtomicU32::new(0)),
