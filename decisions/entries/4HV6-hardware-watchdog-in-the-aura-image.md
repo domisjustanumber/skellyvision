@@ -37,7 +37,11 @@
 
 - `tools/tests/test_aura_image.py` runs the script under `sh`, `bash` and BusyBox: the feeding, the
   stop, and the limit of the start-up.
-- The image is not tested on a board yet.
+- The board with the image of commit `810b53f`, 2026-12-22, one run of each test:
+  - After `kill -9` of the feeding process, the board reset in 30 s. USB was back 7 s later.
+  - With no `/run/start-up-done`, the feeding continued to the limit of 120 s, and the board reset at an
+    uptime of 148 s. The file was removed by hand on a system that had started. No start-up script hung.
+  - After `halt`, the board stayed stopped for the 75 s of the test.
 
 ## Alternatives rejected
 
