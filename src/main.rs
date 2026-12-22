@@ -113,6 +113,10 @@ enum Cmd {
         /// Only these sources, for example 0,1.
         #[arg(long, value_delimiter = ',')]
         sources: Vec<usize>,
+        /// Write each timestamp latch sample to this CSV file: host time before and after, and
+        /// device time, in ns.
+        #[arg(long)]
+        sync_log: Option<PathBuf>,
     },
 }
 
@@ -231,6 +235,7 @@ fn main() -> Result<()> {
             save_dir,
             save_frames,
             sources,
+            sync_log,
         } => {
             catch_signals();
             if let Some(d) = &save_dir {
@@ -249,6 +254,7 @@ fn main() -> Result<()> {
                 save_dir,
                 save_frames,
                 sources,
+                sync_log,
             };
             let stop = Arc::new(AtomicBool::new(false));
             let s2 = stop.clone();

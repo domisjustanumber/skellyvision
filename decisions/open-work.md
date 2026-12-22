@@ -35,6 +35,15 @@ task. Delete an item when its work is done. The PR that closes an item records t
   messages of `src/app.rs` and `src/main.rs` and in `docs/phase1-test-plan.md`
   ([ADR-Q5NX](entries/Q5NX-kernel-packet-pacing-in-the-aura-image.md)).
 
+## Clock sync
+
+- Find the constant error of the timestamp latch between a PC and the Aura, and make it smaller, for example
+  with the kernel timestamps of the PC for the two packets. On one clock it is 18 µs. With a cable it is not
+  known ([ADR-QN83](entries/QN83-how-steady-the-timestamp-latch-is.md)).
+- Add PTP to the Aura image and the bridge, and test it with a Linux laptop. Then test the timestamp latch
+  on Windows and macOS. Then test two Auras, first with a switch that has no PTP support. The sequence
+  and the rules are in [ADR-ZQB8](entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md).
+
 ## Camera status
 
 - On Windows, find a camera that is unplugged while it does not stream ([ADR-RNW5](entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)).

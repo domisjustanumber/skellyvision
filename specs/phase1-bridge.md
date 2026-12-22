@@ -165,7 +165,7 @@ The receiver (SkellyCam) uses the standard GigE Vision timestamp latch. No PTP m
 
 Expected accuracy is tens of microseconds with software timestamps (estimate), well inside the UVC timing error.
 
-IEEE 1588 is out of Phase 1. The Aura's GMAC supports hardware timestamping, so PTP stays a later option.
+The bridge has no IEEE 1588 yet. PTP is planned as an option next to the latch, off by default ([ADR-ZQB8](../decisions/entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md)).
 
 ## 7. GenICam features (XML)
 
@@ -262,7 +262,10 @@ SkellyCam plans this work. These are the requirements its side must meet to use 
    - The fork adds JPEG frame assembly with chunks, resend and extended IDs, keeps the leader timestamp, and adds a stream channel option to the Python API.
    - The bridge tests use the same viva-genicam code. The bridge does not use Aravis.
 5. Parse ChunkTimestamp, ChunkExposureTime, ChunkGain and ChunkBridgeTimestampSource for every frame.
-6. Run the timestamp latch sync in section 6, and convert each frame's mid-exposure time into the host clock.
+6. Run the timestamp latch sync in section 6 for the full recording, and convert each frame's mid-exposure time into the host clock.
+   - When the bridge has PTP ([ADR-ZQB8](../decisions/entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md)): read `PtpStatus`. The receiver can ignore PTP and still work.
+   - Record the sync method, its estimated error, and the time of each loss of the PTP lock.
+   - Do not turn PTP on or off while a stream is active.
 7. Detect block ID gaps and report dropped frames per camera.
 8. Decode JPEG with SkellyCam's existing decode path. The bridge never decodes.
 9. Show per-camera stats: fps, bitrate, drops and the timestamp source mix.

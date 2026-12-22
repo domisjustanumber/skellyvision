@@ -3,6 +3,8 @@
 //! timestamp latch, and prints one JSON line of statistics for each stream each second.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufWriter, Write as _};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +36,8 @@ pub struct RxOptions {
     pub save_frames: usize,
     /// Only these sources. Empty: all.
     pub sources: Vec<usize>,
+    /// Write each timestamp latch sample to this CSV file.
+    pub sync_log: Option<PathBuf>,
 }
 
 /// Statistics of one stream over one interval, or over the whole run.
@@ -223,6 +227,16 @@ pub fn run(opts: &RxOptions, stop: Arc<AtomicBool>) -> Result<Vec<StreamStats>> 
     }
     client::enable_chunks(&mut c, opts.uvc_debug)?;
 
+    let mut sync_log = match &opts.sync_log {
+        Some(p) => {
+            let mut f =
+                BufWriter::new(File::create(p).with_context(|| format!("create {}", p.display()))?);
+            writeln!(f, "t0_ns,t1_ns,device_ns")?;
+            Some(f)
+        }
+        None => None,
+    };
+
     let ctrl = Arc::new(Mutex::new(c));
     let fit: Arc<Mutex<Option<(f64, f64)>>> = Arc::default();
     let done = Arc::new(AtomicBool::new(false));
@@ -249,6 +263,12 @@ pub fn run(opts: &RxOptions, stop: Arc<AtomicBool>) -> Result<Vec<StreamStats>> 
                     next += Duration::from_secs(2);
                     for _ in 0..8 {
                         if let Ok(s) = ctrl.lock().unwrap().latch() {
+                            if let Some(f) = &mut sync_log
+                                && let Err(e) = writeln!(f, "{},{},{}", s.t0, s.t1, s.device)
+                            {
+                                log::warn!("cannot write the sync log: {e}");
+                                sync_log = None;
+                            }
                             samples.push(s);
                         }
                     }
