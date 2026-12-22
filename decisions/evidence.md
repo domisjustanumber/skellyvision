@@ -17,3 +17,4 @@ accepted entry uses, or that a later measurement replaces, is in [historical.md]
 | [B3K8](entries/B3K8-two-ov9281-over-csi-at-once.md) | Two OV9281 cameras on `CSI0` and `CSI1` stream together at 1280x800 and 120 fps with no loss; the driver of this repository runs | evidence |
 | [C10Z](entries/C10Z-one-hour-of-two-csi-cameras-on-the-aura.md) | Two OV9281 cameras over CSI stream at 1280x800 and 120 fps for one hour with no lost frame; the bridge uses 54 % of one core and the SoC stays below 53 °C | evidence |
 | [VB8K](entries/VB8K-one-hour-of-the-aura-image-with-send-times.md) | The Aura image streams two OV9281 cameras for one hour with fq send times and no lost frame; the bridge uses 85 % of one core at 194 Mbit/s | evidence |
+| [NT0Q](entries/NT0Q-usb-3-0-and-two-csi-cameras-at-once.md) | A USB 3.0 AR0234 at 1080p120 and two CSI OV9281 cameras stream at once for 60 s with no lost frame | evidence |
