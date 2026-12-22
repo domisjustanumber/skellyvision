@@ -20,7 +20,6 @@ In scope for Phase 1:
 Out of scope for Phase 1:
 
 - GigE Vision certification or formal compliance testing.
-- IEEE 1588 / PTP features (PtpEnable and friends).
 - Multicast streaming.
 - IP configuration over GVCP (persistent IP, DHCP, LLA control). The OS sets the IP; the bootstrap registers report it.
 - Any decoding, transcoding or re-encoding of frames.
@@ -156,7 +155,7 @@ A small tool that flashes an LED at known times while cameras film it, then comp
 
 ### Syncing the host to the bridge clock
 
-The receiver (SkellyCam) uses the standard GigE Vision timestamp latch. No PTP master or extra daemons are needed.
+The receiver (SkellyCam) uses the standard GigE Vision timestamp latch. The PC needs no PTP and no extra daemon.
 
 1. The host records local time t0 and writes the latch bit (timestamp control 0x0944, latch bit 0x2; feature TimestampLatch / GevTimestampControlLatch). The ack arrives at t1.
 2. The host reads the latched value (0x0948 / 0x094C; TimestampLatchValue / GevTimestampValue).
@@ -165,7 +164,19 @@ The receiver (SkellyCam) uses the standard GigE Vision timestamp latch. No PTP m
 
 Expected accuracy is tens of microseconds with software timestamps (estimate), well inside the UVC timing error.
 
-The bridge has no IEEE 1588 yet. PTP is planned as an option next to the latch, off by default ([ADR-ZQB8](../decisions/entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md)).
+### PTP
+
+PTP (IEEE 1588) is an option next to the latch ([ADR-ZQB8](../decisions/entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md), [ADR-H7JV](../decisions/entries/H7JV-the-bridge-runs-ptp4l-and-smooths-its-clock.md)). It gives two or more bridges one time.
+
+- PTP is off by default. The feature PtpEnable or the config key `ptp` turns it on. The bridge refuses a change of PtpEnable while a source acquires, and it refuses TimestampReset while PTP is on.
+- Only a device with a PTP hardware clock on its interface has the PTP features.
+- The bridge runs `ptp4l` of linuxptp with the default profile while PTP is on. When `ptp4l` stops by itself, the bridge starts it again after 5 s. The PTP election chooses the master, and a bridge can be the master.
+- The device clock is a line over CLOCK\_MONOTONIC. The bridge moves it to the PTP clock each second:
+  - With no active stream, it steps to the PTP time.
+  - With an active stream, a difference of 1 ms or less goes away gradually, with a rate of 100 ppm or less. A larger difference waits until no stream is active.
+- When the master is lost, the streams continue with no jump, and PtpStatus and PtpGrandmasterClockID show the change.
+- PtpServoStatus is Locked when the port is the master or follows one, and the device clock is not more than 5 µs from the PTP clock.
+- The goal between two bridges is 1 µs. It is not measured yet.
 
 ## 7. GenICam features (XML)
 
@@ -182,6 +193,7 @@ Must have:
   - AcquisitionMode (Continuous only), AcquisitionStart, AcquisitionStop.
 - Transport: GevStreamChannelSelector, GevSCPSPacketSize (with the fire-test-packet and do-not-fragment bits), GevSCPD, GevSCPHostPort, GevSCDA, GevHeartbeatTimeout.
 - Time: GevTimestampTickFrequency, TimestampLatch, TimestampLatchValue, TimestampReset. Also publish the older Gev names where they differ, for wider receiver compatibility.
+- PTP, only on a device with a PTP clock (section 6): PtpEnable, PtpDataSetLatch, PtpStatus, PtpServoStatus, PtpOffsetFromMaster, PtpClockID and PtpGrandmasterClockID. A receiver writes PtpDataSetLatch before it reads the values.
 - Throughput: DeviceLinkThroughputLimit and DeviceLinkThroughputLimitMode.
 - Chunks:
   - ChunkModeActive, ChunkSelector, ChunkEnable, ChunkTimestamp, ChunkExposureTime, ChunkGain.
@@ -231,7 +243,8 @@ Camera mapping and config:
   - the camera-to-channel mapping;
   - the network interface;
   - default video mode, exposure and gain per channel;
-  - the device name strings.
+  - the device name strings;
+  - `ptp`, which turns PTP on at the start (section 6).
 - Everything else is set live over GenICam.
 
 Missing at the start ([ADR-8S6F](../decisions/entries/8S6F-a-missing-camera-keeps-its-channel.md)):

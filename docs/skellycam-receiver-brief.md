@@ -57,8 +57,9 @@ from CSI cameras. Neither is in scope now, but do not design them out.
   fire-test-packet and do-not-fragment bits of GevSCPSPacketSize).
 - Possibly present: ForceIP, and an event channel for lost-camera and frame-drop events. Make sure
   that the receiver also works when they are not present.
-- Not present in Phase 1: PTP / IEEE 1588 features, multicast, IP configuration over GVCP, action
-  commands.
+- Possibly present: the PTP features, only on a device with a PTP clock. PTP is off by default, and the
+  receiver can ignore it ([section 6 of the spec](../specs/phase1-bridge.md#ptp)).
+- Not present in Phase 1: multicast, IP configuration over GVCP, action commands.
 
 ### GenICam features that you use
 

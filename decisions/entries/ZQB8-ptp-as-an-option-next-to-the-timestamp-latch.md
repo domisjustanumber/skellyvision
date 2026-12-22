@@ -2,7 +2,7 @@
 
 **Status:** accepted, 2026-12-22 (user, in a planning review). The rules for the receiver are in
 [section 10](../../specs/phase1-bridge.md#10-receiver-requirements-for-skellycam) of the Phase 1 spec. The
-rules for the bridge go into section 6 when the code has PTP.
+rules for the bridge are in [section 6](../../specs/phase1-bridge.md#ptp).
 
 ## Decision
 

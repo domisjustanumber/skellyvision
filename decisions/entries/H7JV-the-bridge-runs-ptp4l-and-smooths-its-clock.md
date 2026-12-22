@@ -1,8 +1,9 @@
 # H7JV — The bridge runs ptp4l, and keeps its own device clock that follows the PTP clock
 
-**Status:** proposed, 2026-12-22. It gives the details of rules 2 to 7 of
-[ADR-ZQB8](ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md). The text for section 6 and section 7 of the
-Phase 1 spec goes in when this entry is accepted.
+**Status:** accepted, 2026-12-22 (user; the agent proposed it after the tests on the LuckFox Aura). Absorbed into
+[`specs/phase1-bridge.md#ptp`](../../specs/phase1-bridge.md#ptp),
+[`specs/phase1-bridge.md#7-genicam-features-xml`](../../specs/phase1-bridge.md#7-genicam-features-xml),
+[`specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug`](../../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug), 2026-12-22 (at landing, before the first push; no PR yet).
 
 ## Decision
 
