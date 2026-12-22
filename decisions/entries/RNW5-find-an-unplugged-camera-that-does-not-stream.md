@@ -10,6 +10,8 @@
 2. When a start fails and the bridge then cannot open the camera, the status is `Absent` and not `Error`.
 3. On Linux, a USB camera is gone when `VIDIOC_QUERYCAP` on its node gives ENODEV. The other capture
    modules say that the camera is there.
+4. A channel whose camera is `Absent` takes no share of `DeviceLinkThroughputLimit`, also when a receiver
+   started it.
 
 ## Reason
 
@@ -17,6 +19,8 @@
   receiver started the channel. It was then `Error`.
 - A receiver uses the status to tell the user which cameras are there
   ([ADR-8S6F](8S6F-a-missing-camera-keeps-its-channel.md)).
+- A receiver can start each channel, also one with no camera. In a test with two absent cameras of four,
+  each stream had a limit of 225 Mbit/s, and a CSI camera that sent 182 Mbit/s lost 3 frames of 1,673.
 
 ## Consequences
 
@@ -29,6 +33,9 @@
 - LuckFox Aura with the image of commit `f23abfc`: an ELP AR0234 on the USB-C port was unplugged while no
   receiver had control. The status in the log of the bridge stayed 1 (`Ready`), and was 4 (`Error`)
   after a receiver started the channel.
+- The fixed program on the same board: the ELP was connected and unplugged two times on the USB-C port with
+  no receiver. The status was `Ready` or `Absent` at the next log line of each change. The status stayed
+  `Absent` while a receiver started the channel of the unplugged camera.
 - `src/camera/mod.rs` has a test with a camera that goes and comes back, with a stream and without one.
 
 ## Alternatives rejected

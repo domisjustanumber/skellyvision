@@ -205,7 +205,7 @@ Nice to have:
   - Pacing rate = a high percentile of recent frame sizes ÷ (0.7 × frame interval), capped by the stream's share of the throughput limit.
 - On Windows, pacing is in userspace only, because Windows has no equal of SO\_TXTIME with fq ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The user adds a firewall rule for UDP 3956.
 - GevSCPD is honoured as an extra inter-packet gap on top of the pacing rate. The gap is part of the send time.
-- DeviceLinkThroughputLimit defaults to 900 Mbit/s and is split across active streams. Each stream's measured bitrate is readable, so headroom is visible.
+- DeviceLinkThroughputLimit defaults to 900 Mbit/s and is split across active streams. A channel with an absent camera takes no share. Each stream's measured bitrate is readable, so headroom is visible.
 - Jumbo frames: default packets are 1500 bytes; up to 9000 are allowed once the receiver's test packet passes. The gain is mostly CPU: at 400 Mbit/s, 1500-byte packets are about 34,000 per second against about 5,600 at 9000. Every hop must support the size, and a mismatch silently drops large packets, which is why the test packet is a must-have.
 - The bridge uses SO\_TXTIME with fq only, in software. ETF and hardware offload are not available on Rockchip's stmmac glue, so they are not used.
 

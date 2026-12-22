@@ -964,7 +964,16 @@ impl DeviceState {
         if !self.throughput_limit_on {
             return None;
         }
-        let active = self.sources.iter().filter(|s| s.acquiring).count().max(1);
+        // A receiver can start a channel whose camera is absent. That channel sends nothing.
+        let active = self
+            .sources
+            .iter()
+            .zip(&self.camera_status)
+            .filter(|(s, status)| {
+                s.acquiring && status.load(Ordering::Relaxed) != CameraStatus::Absent as u32
+            })
+            .count()
+            .max(1);
         Some(self.throughput_limit_bps as u64 / 8 / active as u64)
     }
 }
@@ -1076,6 +1085,23 @@ pub(crate) mod tests {
             (0..n).map(|_| Arc::new(AtomicU32::new(1))).collect(),
             900_000_000,
         )
+    }
+
+    #[test]
+    fn a_channel_with_an_absent_camera_takes_no_share_of_the_limit() {
+        let mut s = sample_state(4);
+        for source in &mut s.sources {
+            source.acquiring = true;
+        }
+        assert_eq!(s.stream_share_bytes_per_s(), Some(900_000_000 / 8 / 4));
+        for status in &s.camera_status[2..] {
+            status.store(CameraStatus::Absent as u32, Ordering::Relaxed);
+        }
+        assert_eq!(s.stream_share_bytes_per_s(), Some(900_000_000 / 8 / 2));
+        for status in &s.camera_status {
+            status.store(CameraStatus::Absent as u32, Ordering::Relaxed);
+        }
+        assert_eq!(s.stream_share_bytes_per_s(), Some(900_000_000 / 8));
     }
 
     #[test]
