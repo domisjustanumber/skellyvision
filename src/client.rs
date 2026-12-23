@@ -81,6 +81,17 @@ pub struct Controller {
     sock: UdpSocket,
     pub device: SocketAddrV4,
     req_id: u16,
+    in_control: bool,
+}
+
+/// An error path also gives the control back, so that the next client does not wait for the
+/// heartbeat timeout of the device.
+impl Drop for Controller {
+    fn drop(&mut self) {
+        if self.in_control {
+            let _ = self.release();
+        }
+    }
 }
 
 impl Controller {
@@ -92,6 +103,7 @@ impl Controller {
             sock,
             device,
             req_id: 0,
+            in_control: false,
         })
     }
 
@@ -183,10 +195,13 @@ impl Controller {
             } else {
                 CCP_CONTROL
             },
-        )
+        )?;
+        self.in_control = true;
+        Ok(())
     }
 
     pub fn release(&mut self) -> Result<()> {
+        self.in_control = false;
         self.write_reg(reg::CCP, 0)
     }
 
@@ -585,6 +600,12 @@ pub fn negotiate_packet_size(
     let ip = ctrl.local_ip()?;
     ctrl.write_reg(base + reg::SC_DEST_ADDRESS, u32::from(ip))?;
     ctrl.write_reg(base + reg::SC_PORT, rx.port() as u32)?;
+    // A firewall of the host lets the stream in as the answer to this packet.
+    if let Ok(port @ 1..) = ctrl.read_reg(base + reg::SC_SOURCE_PORT) {
+        let _ = rx
+            .sock
+            .send_to(&[0], SocketAddrV4::new(*ctrl.device.ip(), port as u16));
+    }
     let mut buf = vec![0u8; 10000];
     for &size in sizes {
         ctrl.write_reg(
@@ -653,6 +674,42 @@ mod tests {
         assert!((b - 1.000_01).abs() < 1e-9, "{b}");
         assert!((a - 1000.0).abs() < 2.0, "{a}");
         assert!(rms < 2.0);
+    }
+
+    #[test]
+    fn the_stream_port_is_opened_and_an_error_gives_the_control_back() {
+        let device = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let source = UdpSocket::bind("127.0.0.1:0").unwrap();
+        source
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let SocketAddr::V4(addr) = device.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let source_port = source.local_addr().unwrap().port() as u32;
+        // The device answers each command, and stops when CCP becomes 0. It sends no test packet.
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            loop {
+                let (n, from) = device.recv_from(&mut buf).unwrap();
+                let ack = fake_ack(&buf[..n], 0, &source_port.to_be_bytes()).unwrap();
+                device.send_to(&ack, from).unwrap();
+                if buf[2..4] == cmd::WRITEREG.to_be_bytes()
+                    && buf[8..12] == reg::CCP.to_be_bytes()
+                    && buf[12..16] == [0; 4]
+                {
+                    return;
+                }
+            }
+        });
+        let mut c = Controller::connect(addr).unwrap();
+        c.take_control(false).unwrap();
+        let rx = StreamReceiver::bind(Ipv4Addr::LOCALHOST, addr).unwrap();
+        assert!(negotiate_packet_size(&mut c, 0, &rx, &[1500]).is_err());
+        let (_, from) = source.recv_from(&mut [0u8; 16]).unwrap();
+        assert_eq!(from.port(), rx.port());
+        drop(c);
+        server.join().unwrap();
     }
 
     #[test]
