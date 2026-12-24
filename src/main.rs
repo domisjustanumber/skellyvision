@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
-use gige_bridge::app::{Bridge, serve};
+use gige_bridge::app::{device_xml, serve};
 use gige_bridge::config::Config;
 use gige_bridge::gev::consts::GVCP_PORT;
 use gige_bridge::gev::pacing::interface_has_fq;
@@ -178,14 +178,7 @@ fn main() -> Result<()> {
             serve(&cfg, &STOP)?;
         }
         Cmd::Xml { config } => {
-            let mut cfg = Config::load(&config)?;
-            cfg.gvcp_bind = "127.0.0.1".into();
-            cfg.gvcp_port = 0;
-            cfg.stats_interval_s = 0;
-            let bridge = Bridge::start(&cfg)?;
-            let xml = gige_bridge::gev::xml::generate(&bridge.state.lock().unwrap());
-            bridge.shutdown();
-            print!("{xml}");
+            print!("{}", device_xml(&Config::load(&config)?)?);
         }
         Cmd::Cameras => cameras()?,
         Cmd::CheckNet { interface } => check_net(&interface)?,

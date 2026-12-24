@@ -10,11 +10,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 
 use crate::camera::{
-    CameraInfo, Controls, Opener, RunnerParts, SourceCmd, SourceRunner, StartParams, spawn_runner,
+    Camera, CameraInfo, Controls, Opener, RunnerParts, SourceCmd, SourceRunner, StartParams,
+    spawn_runner,
 };
 use crate::config::{CameraConfig, CameraSource, Config};
 use crate::frame::{FrameQueue, PayloadKind, SourceStats, VideoMode, mode_is_valid, nearest_rate};
-use crate::gev::gvcp::{GvcpServer, StreamControl};
+use crate::gev::gvcp::{self, GvcpServer, StreamControl};
 use crate::gev::pacing::interface_has_fq;
 use crate::gev::regs::{DeviceState, Effect, Identity, NetworkInfo, SourceRegs};
 use crate::gev::sender::Channel;
@@ -242,41 +243,24 @@ impl StreamControl for Streams {
     }
 }
 
-/// A running bridge.
-pub struct Bridge {
-    pub state: Arc<Mutex<DeviceState>>,
-    pub channels: Vec<Arc<Channel>>,
-    runners: Vec<SourceRunner>,
-    senders: Vec<JoinHandle<()>>,
-    gvcp: GvcpServer,
-    stats_stop: Arc<AtomicBool>,
-    stats_thread: Option<JoinHandle<()>>,
+/// The device before it has a socket or a thread: its cameras are open, and its registers and its
+/// XML are made.
+struct Device {
+    cameras: Vec<Option<Box<dyn Camera>>>,
+    state: DeviceState,
+    stats: Vec<Arc<SourceStats>>,
+    status: Vec<Arc<AtomicU32>>,
+    stream_ip: Ipv4Addr,
+    interface: Option<String>,
     #[cfg(target_os = "linux")]
-    ptp: Option<crate::ptp::PtpRunner>,
-    /// The cameras that were there at the start.
-    pub cameras_found: usize,
-    appeared: Arc<AtomicBool>,
+    ptp_clock: Option<crate::ptp::PtpClock>,
 }
 
-impl Bridge {
-    /// Opens each camera and socket. The channel of a camera that does not open stays, with the
-    /// status `Absent`. Nothing is sent until a controller starts acquisition.
-    pub fn start(cfg: &Config) -> Result<Self> {
-        let (netinfo, stream_ip, iface) = network(cfg)?;
-        let fq = iface.as_deref().and_then(interface_has_fq);
-        match (&iface, fq) {
-            _ if !crate::gev::pacing::KERNEL_PACING => {
-                log::info!("this system has no kernel pacing: the bridge paces in userspace")
-            }
-            (Some(i), Some(false)) => log::warn!(
-                "interface {i} has no fq qdisc: the bridge paces in userspace. To use fq: sudo tc qdisc replace dev {i} root fq"
-            ),
-            (Some(i), None) => log::warn!(
-                "could not read the qdisc of {i} (tc is not installed, or the kernel has no traffic control): the bridge paces in userspace"
-            ),
-            _ => {}
-        }
-
+impl Device {
+    /// Opens each camera. The channel of a camera that does not open stays, with the status
+    /// `Absent`.
+    fn open(cfg: &Config) -> Result<Self> {
+        let (netinfo, stream_ip, interface) = network(cfg)?;
         let mut cameras = Vec::new();
         let mut sources = Vec::new();
         for c in &cfg.cameras {
@@ -331,7 +315,7 @@ impl Bridge {
             cfg.throughput_limit_mbps.saturating_mul(1_000_000),
         );
         #[cfg(target_os = "linux")]
-        let ptp_clock = iface.as_deref().and_then(|i| {
+        let ptp_clock = interface.as_deref().and_then(|i| {
             crate::ptp::PtpClock::open(i)
                 .inspect_err(|e| log::info!("this device has no PTP features: {e:#}"))
                 .ok()
@@ -349,20 +333,72 @@ impl Bridge {
         }
         let x = xml::generate(&st);
         st.set_xml(x.into_bytes(), XML_FILE_NAME);
+        Ok(Self {
+            cameras,
+            state: st,
+            stats,
+            status,
+            stream_ip,
+            interface,
+            #[cfg(target_os = "linux")]
+            ptp_clock,
+        })
+    }
+}
+
+/// The GenICam XML that the bridge serves for this config. It opens the cameras, but no socket.
+pub fn device_xml(cfg: &Config) -> Result<String> {
+    Ok(String::from_utf8(Device::open(cfg)?.state.xml)?)
+}
+
+/// A running bridge.
+pub struct Bridge {
+    pub state: Arc<Mutex<DeviceState>>,
+    pub channels: Vec<Arc<Channel>>,
+    runners: Vec<SourceRunner>,
+    senders: Vec<JoinHandle<()>>,
+    gvcp: GvcpServer,
+    stats_stop: Arc<AtomicBool>,
+    stats_thread: Option<JoinHandle<()>>,
+    #[cfg(target_os = "linux")]
+    ptp: Option<crate::ptp::PtpRunner>,
+    /// The cameras that were there at the start.
+    pub cameras_found: usize,
+    appeared: Arc<AtomicBool>,
+}
+
+impl Bridge {
+    /// Opens the device, then each socket, then starts the threads. So an error leaves no thread.
+    /// Nothing is sent until a controller starts acquisition.
+    pub fn start(cfg: &Config) -> Result<Self> {
+        let mut device = Device::open(cfg)?;
+        let fq = device.interface.as_deref().and_then(interface_has_fq);
+        match (&device.interface, fq) {
+            _ if !crate::gev::pacing::KERNEL_PACING => {
+                log::info!("this system has no kernel pacing: the bridge paces in userspace")
+            }
+            (Some(i), Some(false)) => log::warn!(
+                "interface {i} has no fq qdisc: the bridge paces in userspace. To use fq: sudo tc qdisc replace dev {i} root fq"
+            ),
+            (Some(i), None) => log::warn!(
+                "could not read the qdisc of {i} (tc is not installed, or the kernel has no traffic control): the bridge paces in userspace"
+            ),
+            _ => {}
+        }
 
         let mut channels = Vec::new();
-        for (i, stat) in stats.iter().enumerate() {
+        for (i, stat) in device.stats.iter().enumerate() {
             let q = Arc::new(FrameQueue::new(cfg.queue_frames));
             let ch = Channel::open(
                 i,
-                SocketAddrV4::new(stream_ip, 0),
+                SocketAddrV4::new(device.stream_ip, 0),
                 q,
                 stat.clone(),
                 cfg.resend_frames,
                 cfg.pacing,
                 fq,
             )?;
-            st.channels[i].source_port = ch.local_port();
+            device.state.channels[i].source_port = ch.local_port();
             log::info!(
                 "channel {i}: stream socket port {}, pacing {}",
                 ch.local_port(),
@@ -376,11 +412,25 @@ impl Bridge {
             );
             channels.push(ch);
         }
-        let state = Arc::new(Mutex::new(st));
+        let bind: Ipv4Addr = cfg.gvcp_bind.parse()?;
+        let socket = gvcp::bind(SocketAddrV4::new(bind, cfg.gvcp_port))
+            .with_context(|| format!("bind GVCP on {}:{}", bind, cfg.gvcp_port))?;
+        log::info!("GVCP on {}", socket.local_addr()?);
+
+        // No error can come after this line.
+        let Device {
+            cameras,
+            state,
+            stats,
+            status,
+            ..
+        } = device;
+        let state = Arc::new(Mutex::new(state));
         let senders = channels.iter().map(|c| c.spawn(state.clone())).collect();
         #[cfg(target_os = "linux")]
-        let ptp = ptp_clock
-            .zip(iface)
+        let ptp = device
+            .ptp_clock
+            .zip(device.interface)
             .map(|(c, i)| crate::ptp::PtpRunner::spawn(c, i, state.clone()));
 
         let cameras_found = cameras.iter().flatten().count();
@@ -410,14 +460,7 @@ impl Bridge {
             channels: channels.clone(),
             runners: runners.iter().map(|r| r.tx.clone()).collect(),
         });
-        let bind: Ipv4Addr = cfg.gvcp_bind.parse()?;
-        let gvcp = GvcpServer::bind(
-            SocketAddrV4::new(bind, cfg.gvcp_port),
-            state.clone(),
-            streams,
-        )
-        .with_context(|| format!("bind GVCP on {}:{}", bind, cfg.gvcp_port))?;
-        log::info!("GVCP on {}", gvcp.local_addr()?);
+        let gvcp = GvcpServer::new(socket, state.clone(), streams);
 
         let stats_stop = Arc::new(AtomicBool::new(false));
         let stats_thread = (cfg.stats_interval_s > 0).then(|| {

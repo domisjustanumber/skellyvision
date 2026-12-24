@@ -307,30 +307,35 @@ pub struct GvcpServer {
     stop: Arc<AtomicBool>,
 }
 
+/// Binds the GVCP socket on `bind` (port 0 lets the system choose, for tests).
+pub fn bind(bind: SocketAddrV4) -> io::Result<UdpSocket> {
+    let sock = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    sock.set_reuse_address(true)?;
+    sock.set_broadcast(true)?;
+    sock.bind(&SocketAddr::V4(bind).into())?;
+    let socket: UdpSocket = sock.into();
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+    enable_rx_timestamps(&socket);
+    Ok(socket)
+}
+
 impl GvcpServer {
-    /// Binds the GVCP socket on `bind` (port 0 lets the system choose, for tests).
-    pub fn bind(
-        bind: SocketAddrV4,
+    /// A server on a socket of [`bind`].
+    pub fn new(
+        socket: UdpSocket,
         state: Arc<Mutex<DeviceState>>,
         streams: Arc<dyn StreamControl>,
-    ) -> io::Result<Self> {
-        let sock = socket2::Socket::new(
-            socket2::Domain::IPV4,
-            socket2::Type::DGRAM,
-            Some(socket2::Protocol::UDP),
-        )?;
-        sock.set_reuse_address(true)?;
-        sock.set_broadcast(true)?;
-        sock.bind(&SocketAddr::V4(bind).into())?;
-        let socket: UdpSocket = sock.into();
-        socket.set_read_timeout(Some(Duration::from_millis(100)))?;
-        enable_rx_timestamps(&socket);
-        Ok(Self {
+    ) -> Self {
+        Self {
             socket,
             state,
             streams,
             stop: Arc::new(AtomicBool::new(false)),
-        })
+        }
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddrV4> {
@@ -732,8 +737,11 @@ mod tests {
             fn resend(&self, _: SocketAddrV4, _: u16, _: u64, _: u32, _: u32) {}
         }
         let state = Arc::new(Mutex::new(sample_state(1)));
-        let server =
-            GvcpServer::bind("127.0.0.1:0".parse().unwrap(), state.clone(), Arc::new(Nop)).unwrap();
+        let server = GvcpServer::new(
+            bind("127.0.0.1:0".parse().unwrap()).unwrap(),
+            state.clone(),
+            Arc::new(Nop),
+        );
         let addr = server.local_addr().unwrap();
         let stop = server.stop_handle();
         let t = std::thread::spawn(move || server.run());
