@@ -37,6 +37,7 @@ These entries are `accepted`.
 | [VC49](entries/VC49-csi-cameras-and-bridge-start-in-the-aura-image.md) | The LuckFox Aura image has an OV9281 on each CSI port, and starts the bridge when `/userdata/bridge.toml` is there | accepted |
 | [ZQB8](entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md) | PTP is an option next to the timestamp latch, off by default; an Aura can be the PTP master; the latch always runs | accepted |
 | [XH7J](entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md) | The Aura image sets the receive delay of its Ethernet driver to 33 µs; the latch then agrees with PTP to 4 µs, not 84 µs | accepted |
+| [Y0SC](entries/Y0SC-ci-builds-the-aura-image-with-the-local-tool.md) | CI builds the LuckFox Aura image with `tools/build_aura_image.py`, the tool of a local build; a change of a tool of the build starts the job | accepted |
 
 ### Proposed
 

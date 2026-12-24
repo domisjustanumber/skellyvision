@@ -40,12 +40,16 @@ def test_each_input_file_is_there_and_changes_its_part(tmp_path: Path) -> None:
     image = tmp_path / bai.IMAGE_DIR
     (image / "build-container").mkdir(parents=True)
     (tmp_path / "kernel" / "dts").mkdir(parents=True)
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "aura_image.py").write_text("a")
     for name in ("board.mk", "uboot-ab.config", "kernel.config", "buildroot.config"):
         (image / name).write_text("a")
     before = bai.part_hashes(tmp_path)
     (tmp_path / "kernel" / "dts" / "new.dtsi").write_text("b")
     after = bai.part_hashes(tmp_path)
     assert [k for k in before if before[k] != after[k]] == ["kernel"]
+    (tmp_path / "tools" / "aura_image.py").write_text("b")
+    assert [k for k in before if after[k] != bai.part_hashes(tmp_path)[k]] == ["all"]
 
 
 def test_the_label_shows_changes_that_are_not_committed() -> None:
@@ -63,13 +67,39 @@ def test_the_manifest_is_for_the_devices_of_the_image() -> None:
     assert made["update"]["compatible"] == system["system"]["compatible"]
 
 
-def test_the_ci_job_has_the_same_values() -> None:
-    for value in (bai.SDK_DRIVE_ID, bai.SDK_SHA256, bai.BASE_CONFIG, f'"{bai.GLIBC}"'):
+def test_the_ci_job_runs_this_tool_with_the_same_sdk() -> None:
+    for value in (bai.SDK_DRIVE_ID, bai.SDK_SHA256, f'"{bai.GLIBC}"', f"WORK: {bai.MOUNT.as_posix()}\n"):
         assert value in WORKFLOW, value
-    assert f"for f in {' '.join(bai.REQUIRED_FILES)}; do" in WORKFLOW
-    for line in bai.manifest("$LABEL").splitlines():
-        assert f"          {line}\n" in WORKFLOW or not line
-    assert "images/luckfox-aura/build-container\n" in WORKFLOW
+    assert "python3 tools/build_aura_image.py " in WORKFLOW
+
+
+def test_a_change_of_a_tool_of_the_build_starts_the_ci_job() -> None:
+    """The trigger list of the job `aura` holds each tool that the build runs."""
+    paths = re.search(r"paths=\(([^)]*)\)", WORKFLOW)
+    assert paths
+    source = Path(bai.__file__).read_text(encoding="utf-8")
+    used = {n for n in re.findall(r"\w+\.py\b", source) if (ROOT / "tools" / n).is_file()}
+    assert {"build_aura_image.py", "aura_image.py", "check_image_rootfs.py"} <= used
+    assert {f"tools/{n}" for n in used} <= set(paths[1].split())
+
+
+def test_the_label_of_the_command_line_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels = []
+
+    def builder(_work: Path, _keys: Path, label: str) -> None:
+        labels.append(label)
+        raise bai.BuildError("stop")
+
+    monkeypatch.setattr(bai, "check_computer", lambda _: None)
+    monkeypatch.setattr(bai, "Builder", builder)
+    program = tmp_path / "gige-bridge"
+    program.touch()
+    command = ["--work", str(tmp_path), "--bridge", str(program)]
+    assert bai.main([*command, "--label", "1.2.3"]) == 1
+    assert bai.main(command) == 1
+    assert labels[0] == "1.2.3" and re.fullmatch(r".+\+g[0-9a-f]{7}(\.dirty)?", labels[1])
 
 
 def test_a_missing_file_in_the_image_is_found() -> None:

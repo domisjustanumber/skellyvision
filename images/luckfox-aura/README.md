@@ -2,7 +2,8 @@
 
 The CI job `aura` of [`binaries.yml`](../../.github/workflows/binaries.yml) builds this image from
 the LuckFox Aura SDK (Buildroot). Decision:
-[ADR-S83C](../../decisions/entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md).
+[ADR-S83C](../../decisions/entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md). The job and a build
+on your computer run the same tool, `tools/build_aura_image.py`.
 
 The job makes two files:
 
@@ -41,6 +42,7 @@ python3 tools/build_aura_image.py --work ../aura-build
 - The first build makes a development signing key in `../aura-build/keys`. Keep this folder. A device takes
   a bundle only when the key of its image signed it. `--keys` uses the `key.pem` and `cert.pem` of another
   folder.
+- `--label` sets the label. Without it, the label is the version and the commit.
 - A label that ends with `.dirty` shows that the repository had changes that were not committed.
 
 ### Build on Windows
@@ -124,12 +126,12 @@ Ethernet interface has the fq qdisc. Without fq, the bridge does it in userspace
 - The bridge reads the qdisc one time, at its start. A script that starts the bridge must have a
   number above 45.
 
-After the build, CI compares the kernel, Buildroot and U-Boot settings of this folder with the final
-`.config` of each. A lost kernel or Buildroot setting stops the job. A lost U-Boot setting gives a
+After the build, the tool compares the kernel, Buildroot and U-Boot settings of this folder with the final
+`.config` of each. A lost kernel or Buildroot setting stops the build. A lost U-Boot setting gives a
 warning.
 
-CI also compares the root file system of the image with the folder `overlay`. A file that the SDK
-replaced, or a file that root does not own, stops the job.
+The tool also compares the root file system of the image with the folder `overlay`. A file that the SDK
+replaced, or a file that root does not own, stops the build.
 
 ## Clock sync
 
