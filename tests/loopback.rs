@@ -58,13 +58,13 @@ stats_interval_s = 0
 
 [[camera]]
 channel = 0
-replay = "{}"
+replay = '{}'
 fps = 60
 replay_rates = [60, 30]
 
 [[camera]]
 channel = 1
-replay = "{}"
+replay = '{}'
 fps = 30
 "#,
         dir0.path().display(),

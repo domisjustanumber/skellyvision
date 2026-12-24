@@ -111,14 +111,14 @@ stats_interval_s = 0
 
 [[camera]]
 channel = 0
-y8_replay = "{}"
+y8_replay = '{}'
 encoder = "x264"
 fps = 30
 qp_max = 30
 
 [[camera]]
 channel = 1
-replay = "{}"
+replay = '{}'
 fps = 30
 "#,
         pgm.path().display(),

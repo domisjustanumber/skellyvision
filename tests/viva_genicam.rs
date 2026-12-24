@@ -69,13 +69,13 @@ serial = "0042"
 
 [[camera]]
 channel = 0
-replay = "{}"
+replay = '{}'
 fps = 30
 exposure_us = 2000
 
 [[camera]]
 channel = 1
-replay = "{}"
+replay = '{}'
 fps = 30
 "#,
         dir0.path().display(),

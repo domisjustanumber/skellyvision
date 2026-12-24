@@ -45,10 +45,10 @@ pacing = "userspace"
 stats_interval_s = 0
 [[camera]]
 channel = 0
-replay = "{}"
+replay = '{}'
 [[camera]]
 channel = 1
-replay = "{}"
+replay = '{}'
 "#,
         missing.display(),
         there.display()
