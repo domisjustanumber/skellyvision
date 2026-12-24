@@ -1,1 +1,21 @@
 % The sources of research-only work. CITATIONS.md of the repository root gives the form of an entry.
+
+@online{smelkov-ehci-limit,
+  title = {[PATCH v4 2/2] USB: EHCI: Allow users to override 80% max periodic bandwidth},
+  author = {Smelkov, Kirill},
+  url = {https://lkml.rescloud.iu.edu/1107.0/00738.html},
+  urldate = {2026-12-23},
+  review = {excerpt},
+  note = {Read a summary of the full message that a web reader tool made, not the message itself.},
+  claim = {The setting uframe_periodic_max was made for two USB 2.0 video devices that need 110 us together. It worked on one Intel controller. Hardware is usually not tested above the standard limit.},
+}
+
+@online{rojtberg-mjpeg-quirk,
+  title = {uvcvideo: extend UVC_QUIRK_FIX_BANDWIDTH to MJPEG streams},
+  author = {Rojtberg, Pavel},
+  url = {https://lore.kernel.org/linux-media/3352116.QQFTFoArGT@avalon/T/},
+  urldate = {2026-12-23},
+  review = {excerpt},
+  note = {Read the text that a web search gave for this thread. The page itself refused the reader.},
+  claim = {A patch of 2017 extends UVC_QUIRK_FIX_BANDWIDTH to MJPEG streams.},
+}

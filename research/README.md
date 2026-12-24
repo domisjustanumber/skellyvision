@@ -20,3 +20,4 @@ A note has these parts:
 
 | Note | Subject |
 |---|---|
+| [More USB cameras on one LuckFox Aura](usb-bandwidth-on-the-aura.md) | A smaller USB reservation for each camera, and the kernel setting that can do most of it with no driver change |
