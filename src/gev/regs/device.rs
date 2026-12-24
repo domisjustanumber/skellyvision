@@ -1,127 +1,15 @@
-//! The register map of the device: the bootstrap registers, one stream channel block for each
-//! camera, the feature registers of the GenICam XML, and the XML file in device memory.
-//!
-//! The GVCP server calls [`DeviceState::read_mem`] and [`DeviceState::write_u32`] and friends
-//! under one mutex. A write can return [`Effect`]s. The server does them after it releases the
-//! lock, for example a start of acquisition or a test packet.
+//! The state of the device under the GVCP mutex, and the reads and writes of its registers.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
-use super::consts::*;
-use crate::encode::EncoderSettings;
-use crate::frame::{PayloadKind, SourceStats, VideoMode, mode_is_valid, nearest_rate};
+use super::map::*;
+use super::source::{ModeEntry, SourceRegs, device_mode_list};
+use crate::frame::SourceStats;
+use crate::gev::consts::*;
 use crate::ptp::{DeviceClock, PtpReport, PtpState};
-
-/// The range of DeviceLinkThroughputLimit, in bits per second. The register has 32 bits.
-pub const MIN_THROUGHPUT_BPS: u32 = 1_000_000;
-pub const MAX_THROUGHPUT_BPS: u32 = 4_000_000_000;
-
-/// The device-level feature registers.
-pub mod feat {
-    /// DeviceFirmwareVersion, a 32-byte string.
-    pub const FIRMWARE_VERSION: u32 = 0x0001_0000;
-    pub const FIRMWARE_VERSION_LEN: u32 = 32;
-    pub const SOURCE_COUNT: u32 = 0x0001_0040;
-    /// DeviceLinkThroughputLimit, in bits per second.
-    pub const THROUGHPUT_LIMIT: u32 = 0x0001_0044;
-    /// DeviceLinkThroughputLimitMode: 0 = Off, 1 = On.
-    pub const THROUGHPUT_LIMIT_MODE: u32 = 0x0001_0048;
-    pub const CHUNK_MODE_ACTIVE: u32 = 0x0001_004C;
-    /// ChunkEnable of chunk selector `s` is at `CHUNK_ENABLE_BASE + 4 * s`.
-    pub const CHUNK_ENABLE_BASE: u32 = 0x0001_0050;
-
-    /// The PTP features (spec section 6). Only a device with a PTP clock has them.
-    pub const PTP_ENABLE: u32 = 0x0001_0080;
-    pub const PTP_DATA_SET_LATCH: u32 = 0x0001_0084;
-    /// PtpStatus: see [`crate::ptp::PortState`]. This and the next three are latched values.
-    pub const PTP_STATUS: u32 = 0x0001_0088;
-    /// PtpServoStatus: 0 = Unknown, 1 = Locked.
-    pub const PTP_SERVO_STATUS: u32 = 0x0001_008C;
-    /// PtpOffsetFromMaster in nanoseconds, a signed 64-bit number.
-    pub const PTP_OFFSET: u32 = 0x0001_0090;
-    pub const PTP_GRANDMASTER_ID: u32 = 0x0001_0098;
-    pub const PTP_CLOCK_ID: u32 = 0x0001_00A0;
-    pub const PTP_CLOCK_ID_END: u32 = 0x0001_00A7;
-
-    /// The first per-source block. Source `i` starts at `SOURCE_BASE + i * SOURCE_STRIDE`.
-    pub const SOURCE_BASE: u32 = 0x0002_0000;
-    pub const SOURCE_STRIDE: u32 = 0x0000_1000;
-
-    /// Offsets inside a source block.
-    pub const WIDTH: u32 = 0x00;
-    pub const HEIGHT: u32 = 0x04;
-    /// AcquisitionFrameRate, a big-endian f64.
-    pub const FRAME_RATE: u32 = 0x08;
-    /// ExposureTime in microseconds, a big-endian f64.
-    pub const EXPOSURE_TIME: u32 = 0x10;
-    /// Gain, a big-endian f64.
-    pub const GAIN: u32 = 0x18;
-    /// ExposureAuto: 0 = Off, 2 = Continuous.
-    pub const EXPOSURE_AUTO: u32 = 0x20;
-    pub const PIXEL_FORMAT: u32 = 0x24;
-    pub const PAYLOAD_SIZE: u32 = 0x28;
-    /// AcquisitionMode: only 0 = Continuous.
-    pub const ACQUISITION_MODE: u32 = 0x2C;
-    pub const ACQUISITION_START: u32 = 0x30;
-    pub const ACQUISITION_STOP: u32 = 0x34;
-    /// ImageCompressionMode: 1 = JPEG (a UVC camera), 2 = H264 (an encoding source).
-    pub const COMPRESSION_MODE: u32 = 0x38;
-    /// BridgeCameraStatus: see [`super::CameraStatus`].
-    pub const CAMERA_STATUS: u32 = 0x3C;
-    pub const FRAMES_CAPTURED: u32 = 0x40;
-    pub const FRAMES_SENT: u32 = 0x48;
-    pub const FRAMES_DROPPED: u32 = 0x50;
-    pub const TIMESTAMP_FALLBACKS: u32 = 0x58;
-    pub const MEASURED_BITRATE: u32 = 0x60;
-    /// BridgeVideoMode: an index into the mode list of the whole device.
-    pub const VIDEO_MODE: u32 = 0x68;
-    /// AcquisitionStatus: 1 while the source acquires.
-    pub const ACQUISITION_STATUS: u32 = 0x6C;
-    pub const EXPOSURE_MIN: u32 = 0x70;
-    pub const EXPOSURE_MAX: u32 = 0x78;
-    pub const GAIN_MIN: u32 = 0x80;
-    pub const GAIN_MAX: u32 = 0x88;
-    pub const WIDTH_MAX: u32 = 0x90;
-    pub const HEIGHT_MAX: u32 = 0x94;
-    /// The encoder features of an encoding source (spec `phase2-csi.md`, section 6). They can
-    /// change only while the source does not acquire.
-    /// BridgeEncoderGopLength: frames from one IDR frame to the next.
-    pub const ENCODER_GOP: u32 = 0x98;
-    /// BridgeEncoderQpMin and BridgeEncoderQpMax.
-    pub const ENCODER_QP_MIN: u32 = 0x9C;
-    pub const ENCODER_QP_MAX: u32 = 0xA0;
-    /// BridgeEncoderMaxBitrate, in bits per second.
-    pub const ENCODER_MAX_BITRATE: u32 = 0xA4;
-    /// BridgeModeList, a 1024-byte string: "1280x720@120,60;1920x1080@60".
-    pub const MODE_LIST: u32 = 0x400;
-    pub const MODE_LIST_LEN: u32 = 1024;
-
-    /// Where the XML file is in device memory.
-    pub const XML_ADDRESS: u32 = 0x0010_0000;
-}
-
-/// The chunk selectors, in the order of the ChunkSelector enumeration.
-pub mod chunk {
-    pub const SEL_TIMESTAMP: usize = 0;
-    pub const SEL_EXPOSURE_TIME: usize = 1;
-    pub const SEL_GAIN: usize = 2;
-    pub const SEL_TIMESTAMP_SOURCE: usize = 3;
-    pub const SEL_UVC_DEBUG: usize = 4;
-    pub const COUNT: usize = 5;
-
-    /// The chunk ids on the wire.
-    pub const ID_JPEG: u32 = 0xB000_0001;
-    pub const ID_TIMESTAMP: u32 = 0xB000_0002;
-    pub const ID_EXPOSURE_TIME: u32 = 0xB000_0003;
-    pub const ID_GAIN: u32 = 0xB000_0004;
-    pub const ID_TIMESTAMP_SOURCE: u32 = 0xB000_0005;
-    pub const ID_UVC_DEBUG: u32 = 0xB000_0006;
-    /// The H.264 access unit of a frame from an encoding source (spec `phase2-csi.md`).
-    pub const ID_H264: u32 = 0xB000_0007;
-}
 
 /// The state of the camera of a source, as `BridgeCameraStatus` reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,141 +81,6 @@ impl ChannelRegs {
             Some(SocketAddrV4::new(self.dest, self.host_port))
         }
     }
-}
-
-/// The settings and the static facts of one source (one camera).
-#[derive(Debug, Clone)]
-pub struct SourceRegs {
-    pub modes: Vec<VideoMode>,
-    pub width: u32,
-    pub height: u32,
-    pub fps: f64,
-    pub exposure_us: f64,
-    pub gain: f64,
-    pub exposure_auto: bool,
-    pub exposure_range: (f64, f64),
-    /// The exposure values that the camera can set, lowest first. A write moves to the nearest
-    /// one, and a read gives the value in use. Empty: any value in the range.
-    pub exposure_steps: Vec<f64>,
-    pub gain_range: (f64, f64),
-    pub pixel_format: u32,
-    pub payload_size: u32,
-    pub acquiring: bool,
-    /// JPEG from a UVC camera, or H.264 from an encoder.
-    pub payload: PayloadKind,
-    /// The encoder settings of an encoding source.
-    pub encoder: EncoderSettings,
-    /// The high word of an f64 register, written by WRITEREG before its low word.
-    pending_high: Option<(u32, u32)>,
-}
-
-impl SourceRegs {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        modes: Vec<VideoMode>,
-        width: u32,
-        height: u32,
-        fps: f64,
-        exposure_us: f64,
-        gain: f64,
-        exposure_range: (f64, f64),
-        gain_range: (f64, f64),
-        pixel_format: u32,
-    ) -> Self {
-        let mut s = Self {
-            modes,
-            width,
-            height,
-            fps,
-            exposure_us,
-            gain,
-            exposure_auto: false,
-            exposure_range,
-            exposure_steps: Vec::new(),
-            gain_range,
-            pixel_format,
-            payload_size: 0,
-            acquiring: false,
-            payload: PayloadKind::Jpeg,
-            encoder: EncoderSettings::default(),
-            pending_high: None,
-        };
-        s.payload_size = worst_case_jpeg_size(width, height);
-        s
-    }
-
-    /// The text of BridgeModeList.
-    pub fn mode_list_text(&self) -> String {
-        self.modes
-            .iter()
-            .map(|m| {
-                let rates: Vec<String> = m.fps.iter().map(|f| format_rate(*f)).collect();
-                format!("{}x{}@{}", m.width, m.height, rates.join(","))
-            })
-            .collect::<Vec<_>>()
-            .join(";")
-    }
-}
-
-fn format_rate(f: f64) -> String {
-    if (f - f.round()).abs() < 1e-6 {
-        format!("{}", f.round() as i64)
-    } else {
-        format!("{f:.3}")
-    }
-}
-
-/// PayloadSize: a worst-case JPEG size. A JPEG of a camera image is far below 2 bytes per pixel,
-/// so the bridge uses width x height x 2 plus room for the chunks.
-/// The value of ImageCompressionMode for a kind of payload.
-pub fn compression_value(p: PayloadKind) -> u32 {
-    match p {
-        PayloadKind::Jpeg => 1,
-        PayloadKind::H264 => 2,
-    }
-}
-
-pub fn worst_case_jpeg_size(width: u32, height: u32) -> u32 {
-    width.saturating_mul(height).saturating_mul(2) + 4096
-}
-
-/// One entry of the device-wide mode list of BridgeVideoMode.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModeEntry {
-    pub width: u32,
-    pub height: u32,
-    pub fps: f64,
-}
-
-impl ModeEntry {
-    pub fn name(&self) -> String {
-        format!(
-            "Mode{}x{}at{}",
-            self.width,
-            self.height,
-            format_rate(self.fps).replace('.', "p")
-        )
-    }
-}
-
-/// Builds the device-wide mode list from the modes of each source.
-pub fn device_mode_list(sources: &[SourceRegs]) -> Vec<ModeEntry> {
-    let mut out: Vec<ModeEntry> = Vec::new();
-    for s in sources {
-        for m in &s.modes {
-            for f in &m.fps {
-                let e = ModeEntry {
-                    width: m.width,
-                    height: m.height,
-                    fps: *f,
-                };
-                if !out.contains(&e) {
-                    out.push(e);
-                }
-            }
-        }
-    }
-    out
 }
 
 /// The whole state of the device under the GVCP mutex.
@@ -574,7 +327,8 @@ impl DeviceState {
             a if a >= feat::SOURCE_BASE && a < feat::SOURCE_BASE + n * feat::SOURCE_STRIDE => {
                 let src = ((a - feat::SOURCE_BASE) / feat::SOURCE_STRIDE) as usize;
                 let off = (a - feat::SOURCE_BASE) % feat::SOURCE_STRIDE;
-                self.read_source(src, off)?
+                let status = self.camera_status[src].load(Ordering::Relaxed);
+                self.sources[src].read(off, &self.stats[src], status, &self.mode_list)?
             }
             _ => return Err(status::INVALID_ADDRESS),
         };
@@ -629,84 +383,6 @@ impl DeviceState {
         })
     }
 
-    fn read_source(&self, src: usize, off: u32) -> RegResult<u32> {
-        let s = &self.sources[src];
-        let st = &self.stats[src];
-        let hi_lo = |v: u64, low: bool| if low { v as u32 } else { (v >> 32) as u32 };
-        if (feat::MODE_LIST..feat::MODE_LIST + feat::MODE_LIST_LEN).contains(&off) {
-            return Ok(string_word(
-                &s.mode_list_text(),
-                feat::MODE_LIST_LEN,
-                off - feat::MODE_LIST,
-            ));
-        }
-        let f64_at = |base: u32, v: f64| -> Option<u32> {
-            if off == base {
-                Some((v.to_bits() >> 32) as u32)
-            } else if off == base + 4 {
-                Some(v.to_bits() as u32)
-            } else {
-                None
-            }
-        };
-        for (base, v) in [
-            (feat::FRAME_RATE, s.fps),
-            (feat::EXPOSURE_TIME, s.exposure_us),
-            (feat::GAIN, s.gain),
-            (feat::EXPOSURE_MIN, s.exposure_range.0),
-            (feat::EXPOSURE_MAX, s.exposure_range.1),
-            (feat::GAIN_MIN, s.gain_range.0),
-            (feat::GAIN_MAX, s.gain_range.1),
-        ] {
-            if let Some(w) = f64_at(base, v) {
-                return Ok(w);
-            }
-        }
-        for (base, counter) in [
-            (feat::FRAMES_CAPTURED, &st.frames_captured),
-            (feat::FRAMES_SENT, &st.frames_sent),
-            (feat::FRAMES_DROPPED, &st.frames_dropped),
-            (feat::TIMESTAMP_FALLBACKS, &st.timestamp_fallbacks),
-            (feat::MEASURED_BITRATE, &st.bitrate_bps),
-        ] {
-            if off == base || off == base + 4 {
-                return Ok(hi_lo(counter.load(Ordering::Relaxed), off == base + 4));
-            }
-        }
-        Ok(match off {
-            feat::WIDTH => s.width,
-            feat::HEIGHT => s.height,
-            feat::EXPOSURE_AUTO => {
-                if s.exposure_auto {
-                    2
-                } else {
-                    0
-                }
-            }
-            feat::PIXEL_FORMAT => s.pixel_format,
-            feat::PAYLOAD_SIZE => s.payload_size,
-            feat::ACQUISITION_MODE => 0,
-            feat::ACQUISITION_START | feat::ACQUISITION_STOP => 0,
-            feat::COMPRESSION_MODE => compression_value(s.payload),
-            feat::ENCODER_GOP => s.encoder.gop,
-            feat::ENCODER_QP_MIN => s.encoder.qp_min,
-            feat::ENCODER_QP_MAX => s.encoder.qp_max,
-            feat::ENCODER_MAX_BITRATE => s.encoder.max_bitrate_bps.min(u32::MAX as u64) as u32,
-            feat::CAMERA_STATUS => self.camera_status[src].load(Ordering::Relaxed),
-            feat::VIDEO_MODE => self
-                .mode_list
-                .iter()
-                .position(|e| {
-                    e.width == s.width && e.height == s.height && (e.fps - s.fps).abs() < 0.01
-                })
-                .unwrap_or(0) as u32,
-            feat::ACQUISITION_STATUS => s.acquiring as u32,
-            feat::WIDTH_MAX => s.modes.iter().map(|m| m.width).max().unwrap_or(0),
-            feat::HEIGHT_MAX => s.modes.iter().map(|m| m.height).max().unwrap_or(0),
-            _ => return Err(status::INVALID_ADDRESS),
-        })
-    }
-
     /// Writes `data` at `addr`, one 32-bit register at a time. An error stops the write, and the
     /// registers before it keep their new values. So `effects` also gets their effects then.
     pub fn write_mem(
@@ -751,8 +427,18 @@ impl DeviceState {
         Ok(None)
     }
 
-    /// Writes one 32-bit register.
+    /// Writes one 32-bit register. A known read-only register answers WRITE_PROTECT, an unknown
+    /// one INVALID_ADDRESS.
     pub fn write_u32(&mut self, addr: u32, v: u32, monotonic_ns: u64) -> RegResult<Vec<Effect>> {
+        match self.write_known(addr, v, monotonic_ns) {
+            Err(status::INVALID_ADDRESS) if self.read_u32(addr).is_ok() => {
+                Err(status::WRITE_PROTECT)
+            }
+            r => r,
+        }
+    }
+
+    fn write_known(&mut self, addr: u32, v: u32, monotonic_ns: u64) -> RegResult<Vec<Effect>> {
         let n = self.n_channels() as u32;
         if (reg::USER_DEFINED_NAME..reg::USER_DEFINED_NAME + 16).contains(&addr) {
             self.write_string(addr, &v.to_be_bytes())?;
@@ -760,7 +446,7 @@ impl DeviceState {
         }
         match addr {
             reg::HEARTBEAT_TIMEOUT => {
-                self.heartbeat_timeout_ms = v.clamp(500, 600_000);
+                self.heartbeat_timeout_ms = v.clamp(MIN_HEARTBEAT_MS, MAX_HEARTBEAT_MS);
                 Ok(vec![])
             }
             reg::TIMESTAMP_CONTROL => {
@@ -826,17 +512,9 @@ impl DeviceState {
             a if a >= feat::SOURCE_BASE && a < feat::SOURCE_BASE + n * feat::SOURCE_STRIDE => {
                 let src = ((a - feat::SOURCE_BASE) / feat::SOURCE_STRIDE) as usize;
                 let off = (a - feat::SOURCE_BASE) % feat::SOURCE_STRIDE;
-                self.write_source(src, off, v)
+                self.sources[src].write(src, off, v, &self.mode_list)
             }
-            _ => {
-                // A known read-only register answers WRITE_PROTECT, an unknown one
-                // INVALID_ADDRESS.
-                if self.read_u32(addr).is_ok() {
-                    Err(status::WRITE_PROTECT)
-                } else {
-                    Err(status::INVALID_ADDRESS)
-                }
-            }
+            _ => Err(status::INVALID_ADDRESS),
         }
     }
 
@@ -873,136 +551,6 @@ impl DeviceState {
             reg::SC_CONFIGURATION => Ok(vec![]),
             reg::SC_SOURCE_PORT | reg::SC_CAPABILITY => Err(status::WRITE_PROTECT),
             _ => Err(status::INVALID_ADDRESS),
-        }
-    }
-
-    fn write_source(&mut self, src: usize, off: u32, v: u32) -> RegResult<Vec<Effect>> {
-        let mode_list = self.mode_list.clone();
-        let s = &mut self.sources[src];
-        // The f64 registers: the high word waits for the low word.
-        for base in [feat::FRAME_RATE, feat::EXPOSURE_TIME, feat::GAIN] {
-            if off == base {
-                s.pending_high = Some((base, v));
-                return Ok(vec![]);
-            }
-            if off == base + 4 {
-                let high = match s.pending_high.take() {
-                    Some((b, h)) if b == base => h,
-                    _ => {
-                        let cur = match base {
-                            feat::FRAME_RATE => s.fps,
-                            feat::EXPOSURE_TIME => s.exposure_us,
-                            _ => s.gain,
-                        };
-                        (cur.to_bits() >> 32) as u32
-                    }
-                };
-                let value = f64::from_bits(((high as u64) << 32) | v as u64);
-                return set_source_f64(s, src, base, value);
-            }
-        }
-        match off {
-            feat::WIDTH => {
-                if s.acquiring {
-                    return Err(status::ACCESS_DENIED);
-                }
-                if !s.modes.iter().any(|m| m.width == v) {
-                    return Err(status::INVALID_PARAMETER);
-                }
-                s.width = v;
-                if !s.modes.iter().any(|m| m.width == v && m.height == s.height) {
-                    s.height = s.modes.iter().find(|m| m.width == v).unwrap().height;
-                }
-                fix_rate(s);
-                Ok(vec![Effect::ModeChanged(src)])
-            }
-            feat::HEIGHT => {
-                if s.acquiring {
-                    return Err(status::ACCESS_DENIED);
-                }
-                if !s.modes.iter().any(|m| m.width == s.width && m.height == v) {
-                    return Err(status::INVALID_PARAMETER);
-                }
-                s.height = v;
-                fix_rate(s);
-                Ok(vec![Effect::ModeChanged(src)])
-            }
-            feat::VIDEO_MODE => {
-                if s.acquiring {
-                    return Err(status::ACCESS_DENIED);
-                }
-                let e = mode_list.get(v as usize).ok_or(status::INVALID_PARAMETER)?;
-                if !mode_is_valid(&s.modes, e.width, e.height, e.fps) {
-                    return Err(status::INVALID_PARAMETER);
-                }
-                s.width = e.width;
-                s.height = e.height;
-                s.fps = e.fps;
-                s.payload_size = worst_case_jpeg_size(s.width, s.height);
-                Ok(vec![Effect::ModeChanged(src)])
-            }
-            feat::ENCODER_GOP
-            | feat::ENCODER_QP_MIN
-            | feat::ENCODER_QP_MAX
-            | feat::ENCODER_MAX_BITRATE => {
-                if s.payload != PayloadKind::H264 {
-                    return Err(status::WRITE_PROTECT);
-                }
-                if s.acquiring {
-                    return Err(status::ACCESS_DENIED);
-                }
-                let mut e = s.encoder;
-                match off {
-                    feat::ENCODER_GOP => e.gop = v,
-                    feat::ENCODER_QP_MIN => e.qp_min = v,
-                    feat::ENCODER_QP_MAX => e.qp_max = v,
-                    _ => e.max_bitrate_bps = v as u64,
-                }
-                let c = e.clamped();
-                // A value that the clamp changes is out of range, but QP min may move up to
-                // QP max only when QP max is the value that changed.
-                if c != e && !(off == feat::ENCODER_QP_MAX && c.qp_max == e.qp_max) {
-                    return Err(status::INVALID_PARAMETER);
-                }
-                s.encoder = c;
-                Ok(vec![])
-            }
-            feat::EXPOSURE_AUTO => {
-                s.exposure_auto = match v {
-                    0 => false,
-                    2 => true,
-                    _ => return Err(status::INVALID_PARAMETER),
-                };
-                Ok(vec![Effect::ApplyControls(src)])
-            }
-            feat::ACQUISITION_MODE => {
-                if v == 0 {
-                    Ok(vec![])
-                } else {
-                    Err(status::INVALID_PARAMETER)
-                }
-            }
-            feat::ACQUISITION_START => {
-                if v == 0 {
-                    return Ok(vec![]);
-                }
-                s.acquiring = true;
-                Ok(vec![Effect::StartAcquisition(src)])
-            }
-            feat::ACQUISITION_STOP => {
-                if v == 0 {
-                    return Ok(vec![]);
-                }
-                s.acquiring = false;
-                Ok(vec![Effect::StopAcquisition(src)])
-            }
-            _ => {
-                if self.read_source(src, off).is_ok() {
-                    Err(status::WRITE_PROTECT)
-                } else {
-                    Err(status::INVALID_ADDRESS)
-                }
-            }
         }
     }
 
@@ -1045,47 +593,8 @@ impl DeviceState {
     }
 }
 
-fn fix_rate(s: &mut SourceRegs) {
-    if let Some(r) = nearest_rate(&s.modes, s.width, s.height, s.fps) {
-        s.fps = r;
-    }
-    s.payload_size = worst_case_jpeg_size(s.width, s.height);
-}
-
-fn set_source_f64(s: &mut SourceRegs, src: usize, base: u32, value: f64) -> RegResult<Vec<Effect>> {
-    if !value.is_finite() {
-        return Err(status::INVALID_PARAMETER);
-    }
-    match base {
-        feat::FRAME_RATE => {
-            if s.acquiring {
-                return Err(status::ACCESS_DENIED);
-            }
-            if !mode_is_valid(&s.modes, s.width, s.height, value) {
-                return Err(status::INVALID_PARAMETER);
-            }
-            s.fps = nearest_rate(&s.modes, s.width, s.height, value).unwrap_or(value);
-            Ok(vec![Effect::ModeChanged(src)])
-        }
-        feat::EXPOSURE_TIME => {
-            if value < s.exposure_range.0 || value > s.exposure_range.1 {
-                return Err(status::INVALID_PARAMETER);
-            }
-            s.exposure_us = crate::camera::snap_to_steps(&s.exposure_steps, value);
-            Ok(vec![Effect::ApplyControls(src)])
-        }
-        _ => {
-            if value < s.gain_range.0 || value > s.gain_range.1 {
-                return Err(status::INVALID_PARAMETER);
-            }
-            s.gain = value;
-            Ok(vec![Effect::ApplyControls(src)])
-        }
-    }
-}
-
 /// The 32-bit word at byte `off` of a string register of `size` bytes, zero-padded.
-fn string_word(s: &str, size: u32, off: u32) -> u32 {
+pub(super) fn string_word(s: &str, size: u32, off: u32) -> u32 {
     let bytes = s.as_bytes();
     let mut w = [0u8; 4];
     for (i, b) in w.iter_mut().enumerate() {
@@ -1101,6 +610,7 @@ fn string_word(s: &str, size: u32, off: u32) -> u32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::frame::VideoMode;
 
     #[test]
     fn a_device_with_no_ptp_clock_has_no_ptp_registers() {
