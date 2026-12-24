@@ -2,6 +2,8 @@
 //! section 6): CLOCK_MONOTONIC on Linux, QueryPerformanceCounter (QPC) on Windows. On macOS only the
 //! receiver runs. It uses CLOCK_UPTIME_RAW, because CLOCK_MONOTONIC has steps of 1 us there.
 
+#[cfg(all(target_os = "linux", feature = "rockchip"))]
+pub(crate) use imp::clock_ns;
 pub use imp::{monotonic_ns, sleep_until_ns};
 #[cfg(windows)]
 pub use imp::{qpc_frequency, qpc_to_ns};
@@ -25,7 +27,8 @@ mod imp {
         clock_ns(libc::CLOCK_REALTIME)
     }
 
-    fn clock_ns(id: libc::clockid_t) -> u64 {
+    /// The time of a clock now, in nanoseconds.
+    pub fn clock_ns(id: libc::clockid_t) -> u64 {
         let mut ts = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,

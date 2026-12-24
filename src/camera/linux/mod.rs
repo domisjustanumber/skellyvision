@@ -5,6 +5,10 @@
 
 #[cfg(feature = "rockchip")]
 pub mod csi;
+#[cfg(feature = "v4l2")]
+mod ioctl;
+#[cfg(feature = "v4l2")]
+mod queue;
 pub mod usb;
 pub mod uvc_meta;
 #[cfg(feature = "v4l2")]

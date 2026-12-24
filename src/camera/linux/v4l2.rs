@@ -2,27 +2,29 @@
 //!
 //! The bridge copies each MJPEG buffer as it is (no decode). It reads the metadata node of the
 //! same camera to get the PTS and SCR of each frame, and turns the PTS into start of exposure
-//! with [`FrameTimer`]. The buffer queues are written here on the raw ioctls, not with the `v4l`
-//! crate's stream type, because that type queues a buffer twice after a poll timeout.
+//! with [`FrameTimer`]. The buffer queues are a [`CaptureQueue`], not the stream type of the `v4l`
+//! crate, because that type queues a buffer twice after a poll timeout.
 
 use std::collections::VecDeque;
 use std::io;
+use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use v4l::control::{Control, Value};
-use v4l::device::{Device, Handle};
+use v4l::device::Device;
 use v4l::format::{Format, FourCC};
 use v4l::fraction::Fraction;
 use v4l::frameinterval::FrameIntervalEnum;
 use v4l::framesize::FrameSizeEnum;
-use v4l::v4l_sys::{v4l2_buffer, v4l2_queryctrl, v4l2_querymenu, v4l2_requestbuffers};
+use v4l::v4l_sys::v4l2_querymenu;
 use v4l::v4l2;
 use v4l::video::Capture;
 use v4l::video::capture::Parameters;
 
+use super::ioctl;
+use super::queue::{BUF_TYPE_META_CAPTURE, BUF_TYPE_VIDEO_CAPTURE, CaptureQueue};
 use super::usb::{self, SYS_USB, SYS_V4L};
 use super::uvc_meta;
 use crate::camera::uvc_clock::{ClockConfig, ClockSample, FrameTimer};
@@ -45,10 +47,6 @@ const EXPOSURE_AUTO_MODE: i64 = 0;
 const EXPOSURE_MANUAL: i64 = 1;
 const EXPOSURE_APERTURE_PRIORITY: i64 = 3;
 
-const BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
-const BUF_TYPE_META_CAPTURE: u32 = 13;
-const MEMORY_MMAP: u32 = 1;
-const BUF_FLAG_ERROR: u32 = 0x40;
 const CTRL_FLAG_DISABLED: u32 = 0x1;
 const CTRL_TYPE_MENU: u32 = 3;
 
@@ -59,151 +57,14 @@ const VIDEO_BUFFERS: u32 = 8;
 /// change shows in the image after 0 to 4 frames.
 const SETTLE_FRAMES: u32 = 4;
 
+/// The descriptor of an open node.
+fn node(dev: &Device) -> BorrowedFd<'_> {
+    // SAFETY: the device keeps its descriptor open for the lifetime of the borrow.
+    unsafe { BorrowedFd::borrow_raw(dev.handle().fd()) }
+}
+
 fn mjpg() -> FourCC {
     FourCC::new(b"MJPG")
-}
-
-/// One dequeued buffer.
-#[derive(Debug, Clone, Copy)]
-struct Dequeued {
-    index: usize,
-    bytesused: usize,
-    sequence: u32,
-    flags: u32,
-    timestamp_ns: u64,
-}
-
-/// A queue of mmap buffers on one node.
-struct MmapQueue {
-    handle: Arc<Handle>,
-    typ: u32,
-    bufs: Vec<(*mut u8, usize)>,
-    streaming: bool,
-}
-
-// The mapped buffers belong to this queue alone.
-unsafe impl Send for MmapQueue {}
-
-impl MmapQueue {
-    fn desc(&self) -> v4l2_buffer {
-        v4l2_buffer {
-            type_: self.typ,
-            memory: MEMORY_MMAP,
-            ..unsafe { std::mem::zeroed() }
-        }
-    }
-
-    fn ioctl<T>(&self, req: v4l2::vidioc::_IOC_TYPE, arg: &mut T) -> io::Result<()> {
-        unsafe {
-            v4l2::ioctl(
-                self.handle.fd(),
-                req,
-                arg as *mut T as *mut std::ffi::c_void,
-            )
-        }
-    }
-
-    fn new(dev: &Device, typ: u32, count: u32) -> io::Result<Self> {
-        let mut q = Self {
-            handle: dev.handle(),
-            typ,
-            bufs: Vec::new(),
-            streaming: false,
-        };
-        let mut req = v4l2_requestbuffers {
-            count,
-            type_: typ,
-            memory: MEMORY_MMAP,
-            ..unsafe { std::mem::zeroed() }
-        };
-        q.ioctl(v4l2::vidioc::VIDIOC_REQBUFS, &mut req)?;
-        for index in 0..req.count {
-            let mut b = v4l2_buffer { index, ..q.desc() };
-            q.ioctl(v4l2::vidioc::VIDIOC_QUERYBUF, &mut b)?;
-            let len = b.length as usize;
-            let ptr = unsafe {
-                v4l2::mmap(
-                    std::ptr::null_mut(),
-                    len,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED,
-                    q.handle.fd(),
-                    b.m.offset as libc::off_t,
-                )?
-            };
-            q.bufs.push((ptr as *mut u8, len));
-        }
-        Ok(q)
-    }
-
-    fn queue(&self, index: usize) -> io::Result<()> {
-        let mut b = v4l2_buffer {
-            index: index as u32,
-            ..self.desc()
-        };
-        self.ioctl(v4l2::vidioc::VIDIOC_QBUF, &mut b)
-    }
-
-    fn start(&mut self) -> io::Result<()> {
-        for i in 0..self.bufs.len() {
-            self.queue(i)?;
-        }
-        let mut t = self.typ;
-        self.ioctl(v4l2::vidioc::VIDIOC_STREAMON, &mut t)?;
-        self.streaming = true;
-        Ok(())
-    }
-
-    /// Waits up to `timeout` for a filled buffer. The caller gives it back with `queue`.
-    fn dequeue(&self, timeout: Duration) -> io::Result<Option<Dequeued>> {
-        let n = self.handle.poll(
-            libc::POLLIN,
-            timeout.as_millis().min(i32::MAX as u128) as i32,
-        )?;
-        if n == 0 {
-            return Ok(None);
-        }
-        let mut b = self.desc();
-        match self.ioctl(v4l2::vidioc::VIDIOC_DQBUF, &mut b) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
-            Err(e) => return Err(e),
-        }
-        Ok(Some(Dequeued {
-            index: b.index as usize,
-            bytesused: b.bytesused as usize,
-            sequence: b.sequence,
-            flags: b.flags,
-            timestamp_ns: b.timestamp.tv_sec as u64 * 1_000_000_000
-                + b.timestamp.tv_usec as u64 * 1_000,
-        }))
-    }
-
-    fn data(&self, d: &Dequeued) -> &[u8] {
-        let (p, len) = self.bufs[d.index];
-        unsafe { std::slice::from_raw_parts(p, d.bytesused.min(len)) }
-    }
-}
-
-impl Drop for MmapQueue {
-    fn drop(&mut self) {
-        if self.streaming {
-            let mut t = self.typ;
-            let _ = self.ioctl(v4l2::vidioc::VIDIOC_STREAMOFF, &mut t);
-        }
-        for (p, len) in self.bufs.drain(..) {
-            unsafe {
-                let _ = v4l2::munmap(p as *mut std::ffi::c_void, len);
-            }
-        }
-        let mut req = v4l2_requestbuffers {
-            count: 0,
-            type_: self.typ,
-            memory: MEMORY_MMAP,
-            ..unsafe { std::mem::zeroed() }
-        };
-        let _ = self.ioctl(v4l2::vidioc::VIDIOC_REQBUFS, &mut req);
-    }
 }
 
 /// The nodes of one camera.
@@ -339,18 +200,7 @@ struct Ctrl {
 /// type of new kernels.
 fn query_control(dev: &Device, id: u32) -> Option<Ctrl> {
     let fd = dev.handle().fd();
-    let mut q = v4l2_queryctrl {
-        id,
-        ..unsafe { std::mem::zeroed() }
-    };
-    unsafe {
-        v4l2::ioctl(
-            fd,
-            v4l2::vidioc::VIDIOC_QUERYCTRL,
-            &mut q as *mut _ as *mut std::ffi::c_void,
-        )
-    }
-    .ok()?;
+    let q = ioctl::query_control(fd, id)?;
     if q.flags & CTRL_FLAG_DISABLED != 0 {
         return None;
     }
@@ -360,15 +210,9 @@ fn query_control(dev: &Device, id: u32) -> Option<Ctrl> {
             let mut m = v4l2_querymenu {
                 id,
                 index: index as u32,
-                ..unsafe { std::mem::zeroed() }
+                ..ioctl::zeroed()
             };
-            let r = unsafe {
-                v4l2::ioctl(
-                    fd,
-                    v4l2::vidioc::VIDIOC_QUERYMENU,
-                    &mut m as *mut _ as *mut std::ffi::c_void,
-                )
-            };
+            let r = ioctl::vioctl(fd, v4l2::vidioc::VIDIOC_QUERYMENU, &mut m);
             // The driver gives an error for an item that the camera does not have.
             if r.is_ok() {
                 items.push(index as i64);
@@ -451,8 +295,8 @@ pub struct V4l2Camera {
     nodes: Nodes,
     dev: Device,
     meta_dev: Option<Device>,
-    video: Option<MmapQueue>,
-    meta: Option<MmapQueue>,
+    video: Option<CaptureQueue>,
+    meta: Option<CaptureQueue>,
     intervals: Vec<(u32, u32, Vec<Fraction>)>,
     exposure: Option<Ctrl>,
     exposure_auto: Option<Ctrl>,
@@ -738,7 +582,7 @@ impl Camera for V4l2Camera {
         self.seq0 = None;
         // The metadata queue starts first, so the first frame has its blocks.
         if let Some(md) = &self.meta_dev {
-            match MmapQueue::new(md, BUF_TYPE_META_CAPTURE, 16).and_then(|mut q| {
+            match CaptureQueue::mapped(node(md), BUF_TYPE_META_CAPTURE, 16).and_then(|mut q| {
                 q.start()?;
                 Ok(q)
             }) {
@@ -746,7 +590,7 @@ impl Camera for V4l2Camera {
                 Err(e) => log::warn!("cannot stream the metadata node: {e}"),
             }
         }
-        let mut q = MmapQueue::new(&self.dev, BUF_TYPE_VIDEO_CAPTURE, VIDEO_BUFFERS)
+        let mut q = CaptureQueue::mapped(node(&self.dev), BUF_TYPE_VIDEO_CAPTURE, VIDEO_BUFFERS)
             .context("allocate the capture buffers")?;
         q.start().context("start streaming")?;
         self.video = Some(q);
@@ -789,7 +633,7 @@ impl Camera for V4l2Camera {
             let arrival_ns = monotonic_ns();
             let jpeg = q.data(&d).to_vec();
             q.queue(d.index).context("requeue a capture buffer")?;
-            if d.flags & BUF_FLAG_ERROR != 0 || jpeg.len() < 4 {
+            if d.bad || jpeg.len() < 4 {
                 log::debug!("dropped a damaged frame (sequence {})", d.sequence);
                 if Instant::now() >= end {
                     return Ok(None);
