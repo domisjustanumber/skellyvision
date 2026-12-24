@@ -36,7 +36,7 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 - Check the constant error of the timestamp latch against a true reference, for example the LED test. The
   comparison with PTP on a laptop has software timestamps ([ADR-XH7J](entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md)).
-- Test the timestamp latch on Windows and macOS. Then test two Auras, first with a switch that has no
+- Test the timestamp latch on macOS. Then test two Auras, first with a switch that has no
   PTP support. The sequence is in [ADR-ZQB8](entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md).
 
 ## Camera status

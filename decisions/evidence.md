@@ -19,3 +19,4 @@ accepted entry uses, or that a later measurement replaces, is in [historical.md]
 | [VB8K](entries/VB8K-one-hour-of-the-aura-image-with-send-times.md) | The Aura image streams two OV9281 cameras for one hour with fq send times and no lost frame; the bridge uses 85 % of one core at 194 Mbit/s | evidence |
 | [NT0Q](entries/NT0Q-usb-3-0-and-two-csi-cameras-at-once.md) | A USB 3.0 AR0234 at 1080p120 and two CSI OV9281 cameras stream at once for 60 s with no lost frame | evidence |
 | [QN83](entries/QN83-how-steady-the-timestamp-latch-is.md) | The latch maps the clock with steps of 2 µs rms with two streams; its constant error is not known, at most 140 µs | evidence |
+| [Z3TW](entries/Z3TW-the-timestamp-latch-on-windows.md) | On Windows the timestamp latch has steps of 1 to 6 µs rms and a lowest round trip of 94 to 104 µs; its constant error is not known, at most approximately 50 µs | evidence |
