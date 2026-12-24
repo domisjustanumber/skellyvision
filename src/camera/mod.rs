@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
-use crate::config::{CameraConfig, CameraSource};
+use crate::config::{CameraConfig, CameraSource, UvcSource};
 use crate::encode::{EncoderKind, EncoderSettings, new_encoder};
 use crate::frame::{Frame, FrameQueue, PayloadKind, SourceStats, TimestampSource, VideoMode};
 use crate::gev::regs::CameraStatus;
@@ -86,8 +86,8 @@ pub trait Backend: Sync {
     fn name(&self) -> &'static str;
     /// The cameras that the module can open, as `cameras` prints them.
     fn list(&self) -> Result<Vec<serde_json::Value>>;
-    /// Opens the camera of a config entry. The entry is not a replay entry.
-    fn open(&self, cfg: &CameraConfig) -> Result<Box<dyn Camera>>;
+    /// Opens a UVC camera.
+    fn open(&self, uvc: &UvcSource) -> Result<Box<dyn Camera>>;
 }
 
 /// The capture module of this platform, if this build has one.
@@ -107,38 +107,26 @@ pub fn native_backend() -> Option<&'static dyn Backend> {
 /// Opens the camera of one config entry: a replay folder, or a real camera through the
 /// capture module of this platform.
 pub fn open_camera(cfg: &CameraConfig) -> Result<Box<dyn Camera>> {
-    match cfg.source()? {
-        CameraSource::Replay(dir) => Ok(Box::new(replay::ReplayCamera::open(
-            &dir,
-            cfg.replay_rates.as_deref().unwrap_or(&[]),
-        )?)),
-        CameraSource::Y8Replay(dir) => {
-            let raw = y8_replay::Y8Replay::open(&dir, cfg.replay_rates.as_deref().unwrap_or(&[]))?;
-            Ok(Box::new(encoded::EncodedCamera::new(
-                Box::new(raw),
-                new_encoder(encoder_kind(cfg)?)?,
-            )))
-        }
-        CameraSource::Csi { video, subdev } => {
-            #[cfg(all(target_os = "linux", feature = "rockchip"))]
-            {
-                let raw = linux::csi::CsiCamera::open(&video, subdev.as_deref(), cfg)?;
-                return Ok(Box::new(encoded::EncodedCamera::new(
-                    Box::new(raw),
-                    new_encoder(encoder_kind(cfg)?)?,
-                )));
-            }
-            #[allow(unreachable_code)]
-            {
-                let _ = (video, subdev);
-                bail!("this build has no CSI capture: build with the feature `rockchip` on Linux")
-            }
-        }
-        _ => match native_backend() {
-            Some(b) => b.open(cfg),
+    let raw: Box<dyn encoded::RawCamera> = match &cfg.source {
+        CameraSource::Uvc(uvc) => match native_backend() {
+            Some(b) => return b.open(uvc),
             None => bail!("this build has no camera capture module, only replay"),
         },
-    }
+        CameraSource::Replay { dir, rates } => {
+            return Ok(Box::new(replay::ReplayCamera::open(dir, rates)?));
+        }
+        CameraSource::Y8Replay { dir, rates } => Box::new(y8_replay::Y8Replay::open(dir, rates)?),
+        #[cfg(all(target_os = "linux", feature = "rockchip"))]
+        CameraSource::Csi(csi) => {
+            Box::new(linux::csi::CsiCamera::open(csi, cfg.exposure_us, cfg.gain)?)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "rockchip")))]
+        CameraSource::Csi(_) => {
+            bail!("this build has no CSI capture: build with the feature `rockchip` on Linux")
+        }
+    };
+    let encoder = new_encoder(encoder_kind(cfg)?)?;
+    Ok(Box::new(encoded::EncodedCamera::new(raw, encoder)))
 }
 
 /// The encoder of a config entry: the one it names, else the one of this build.

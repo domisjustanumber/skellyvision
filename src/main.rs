@@ -346,40 +346,45 @@ struct RecordArgs {
 
 fn record(a: RecordArgs) -> Result<()> {
     use gige_bridge::camera::{Controls, StartParams, open_camera};
-    use gige_bridge::config::CameraConfig;
+    use gige_bridge::config::{CameraConfig, CameraSource, CsiSource, UvcAddress, UvcSource};
     use gige_bridge::frame::{TimestampSource, nearest_rate};
     use std::io::Write;
 
-    if a.usb_port.is_none() && a.device.is_none() && a.camera_id.is_none() && a.csi_video.is_none()
-    {
+    let uvc = |address| {
+        CameraSource::Uvc(UvcSource {
+            address,
+            model_offset_ns: a.model_offset_ns,
+            fallback_latency_ns: a.fallback_latency_ns,
+        })
+    };
+    let source = if let Some(p) = a.usb_port {
+        uvc(UvcAddress::UsbPort(p))
+    } else if let Some(d) = a.device {
+        uvc(UvcAddress::Device(d))
+    } else if let Some(id) = a.camera_id {
+        uvc(UvcAddress::CameraId(id.trim().to_ascii_lowercase()))
+    } else if let Some(video) = a.csi_video {
+        CameraSource::Csi(CsiSource {
+            video,
+            subdev: a.csi_subdev,
+            model_offset_ns: a.model_offset_ns,
+            ..CsiSource::default()
+        })
+    } else {
         bail!("give --usb-port, --device or --csi-video (Linux), or --camera-id (Windows)");
-    }
+    };
     let cfg = CameraConfig {
         channel: 0,
-        usb_port: a.usb_port,
-        device: a.device,
-        camera_id: a.camera_id,
-        replay: None,
-        y8_replay: None,
-        csi_video: a.csi_video,
-        csi_subdev: a.csi_subdev,
-        csi_clock: Default::default(),
-        dma_heap: None,
+        source,
         encoder: None,
-        gop: None,
-        qp_min: None,
-        qp_max: None,
-        max_bitrate_mbps: None,
+        encoder_settings: Default::default(),
         width: a.width,
         height: a.height,
         fps: Some(a.fps),
         exposure_us: a.exposure_us,
         gain: a.gain,
         exposure_auto: a.exposure_auto,
-        model_offset_ns: a.model_offset_ns,
-        fallback_latency_ns: a.fallback_latency_ns,
-        pixel_format: None,
-        replay_rates: None,
+        pixel_format: gige_bridge::gev::xml::pfnc::MONO8,
     };
     let mut cam = open_camera(&cfg)?;
     let info = cam.info().clone();
@@ -413,7 +418,7 @@ fn record(a: RecordArgs) -> Result<()> {
             gain: a.gain,
             exposure_auto: a.exposure_auto,
         },
-        encoder: cfg.encoder_settings(),
+        encoder: cfg.encoder_settings,
     })?;
     log::info!(
         "recording {} frames of {w}x{h} at {fps} fps from {:?}",

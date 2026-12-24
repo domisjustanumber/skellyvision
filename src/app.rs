@@ -12,13 +12,13 @@ use anyhow::{Context, Result, bail};
 use crate::camera::{
     CameraInfo, Controls, Opener, RunnerParts, SourceCmd, SourceRunner, StartParams, spawn_runner,
 };
-use crate::config::{CameraConfig, Config};
+use crate::config::{CameraConfig, CameraSource, Config};
 use crate::frame::{FrameQueue, PayloadKind, SourceStats, VideoMode, mode_is_valid, nearest_rate};
 use crate::gev::gvcp::{GvcpServer, StreamControl};
 use crate::gev::pacing::interface_has_fq;
 use crate::gev::regs::{DeviceState, Effect, Identity, NetworkInfo, SourceRegs};
 use crate::gev::sender::Channel;
-use crate::gev::xml::{self, XML_FILE_NAME, pfnc};
+use crate::gev::xml::{self, XML_FILE_NAME};
 use crate::net;
 
 pub use crate::camera::open_camera;
@@ -34,7 +34,7 @@ fn absent_info(cfg: &CameraConfig) -> CameraInfo {
         }],
         exposure_range: (cfg.exposure_us, cfg.exposure_us),
         gain_range: (cfg.gain, cfg.gain),
-        payload: if cfg.encodes() {
+        payload: if cfg.source.encodes() {
             PayloadKind::H264
         } else {
             PayloadKind::Jpeg
@@ -109,11 +109,11 @@ fn source_regs(cfg: &CameraConfig, info: &CameraInfo) -> Result<SourceRegs> {
         gain,
         info.exposure_range,
         info.gain_range,
-        pfnc::from_name(&cfg.pixel_format_name()).unwrap_or(pfnc::YCBCR422_8),
+        cfg.pixel_format,
     );
     s.exposure_auto = cfg.exposure_auto;
     s.payload = info.payload;
-    s.encoder = cfg.encoder_settings();
+    s.encoder = cfg.encoder_settings;
     s.exposure_steps = info.exposure_steps_us.clone();
     Ok(s)
 }
@@ -280,11 +280,10 @@ impl Bridge {
         let mut cameras = Vec::new();
         let mut sources = Vec::new();
         for c in &cfg.cameras {
-            c.source()?;
             let cam = match open_camera(c) {
                 Ok(cam) => cam,
                 Err(e) => {
-                    let next = if c.csi_video.is_some() {
+                    let next = if matches!(c.source, CameraSource::Csi(_)) {
                         "Connect it with the power off, then start the board"
                     } else {
                         "The bridge looks for this camera each second"
@@ -391,7 +390,7 @@ impl Bridge {
             let c = cfg.cameras[i].clone();
             // The kernel finds a CSI sensor only when the board starts, and it logs an error each
             // time that a program opens a CSI port with no sensor.
-            let opener: Opener = if cam.is_none() && c.csi_video.is_some() {
+            let opener: Opener = if cam.is_none() && matches!(c.source, CameraSource::Csi(_)) {
                 Box::new(|| bail!("a CSI camera is found only when the board starts"))
             } else {
                 Box::new(move || open_camera(&c))

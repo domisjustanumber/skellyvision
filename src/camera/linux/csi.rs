@@ -30,7 +30,7 @@ use v4l::v4l2;
 use crate::camera::encoded::{RawCamera, RawFrame};
 use crate::camera::{CameraInfo, Controls, StartParams};
 use crate::clock::monotonic_ns;
-use crate::config::{CameraConfig, CsiClock};
+use crate::config::{CsiClock, CsiSource};
 use crate::encode::{Nv12Layout, PictureData};
 use crate::frame::{PayloadKind, TimestampSource, VideoMode};
 
@@ -366,7 +366,9 @@ pub struct CsiCamera {
 
 impl CsiCamera {
     /// Opens the video node and the sensor subdevice, and reads the modes of the sensor.
-    pub fn open(video: &Path, subdev: Option<&Path>, cfg: &CameraConfig) -> Result<Self> {
+    /// Opens the camera. It starts with this exposure and gain.
+    pub fn open(source: &CsiSource, exposure_us: f64, gain: f64) -> Result<Self> {
+        let video = source.video.as_path();
         let vfd = open_rw(video)?;
         let mut cap: v4l2_capability = zeroed();
         vioctl(vfd.as_raw_fd(), v4l2::vidioc::VIDIOC_QUERYCAP, &mut cap)
@@ -380,7 +382,7 @@ impl CsiCamera {
         if !mplane && caps & CAP_VIDEO_CAPTURE == 0 {
             bail!("{} is not a capture node", video.display());
         }
-        let (sub_path, sub_name) = match subdev {
+        let (sub_path, sub_name) = match &source.subdev {
             Some(p) => {
                 // The path can be a link, for example a fixed name that udev makes.
                 let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -480,16 +482,16 @@ impl CsiCamera {
             subdev: sfd,
             mplane,
             timing,
-            clock: cfg.csi_clock,
-            model_offset_ns: cfg.model_offset_ns,
-            heap_path: cfg.dma_heap.clone(),
+            clock: source.clock,
+            model_offset_ns: source.model_offset_ns,
+            heap_path: source.dma_heap.clone(),
             buffers: Vec::new(),
             layout: None,
             streaming: false,
             width: sizes[0].0,
             controls: Controls {
-                exposure_us: cfg.exposure_us,
-                gain: cfg.gain,
+                exposure_us,
+                gain,
                 exposure_auto: false,
             },
             first_sequence: None,

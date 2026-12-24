@@ -28,7 +28,7 @@ use super::uvc_meta;
 use crate::camera::uvc_clock::{ClockConfig, ClockSample, FrameTimer};
 use crate::camera::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::monotonic_ns;
-use crate::config::{CameraConfig, CameraSource};
+use crate::config::{UvcAddress, UvcSource};
 use crate::frame::{Frame, PayloadKind, UvcDebug, VideoMode};
 
 /// V4L2 control ids (linux/v4l2-controls.h).
@@ -246,17 +246,17 @@ pub fn pick_nodes(candidates: &[PathBuf], port: Option<String>) -> Result<Nodes>
 }
 
 /// Finds the nodes of a configured camera.
-pub fn find_nodes(src: &CameraSource) -> Result<Nodes> {
+pub fn find_nodes(address: &UvcAddress) -> Result<Nodes> {
     let class = Path::new(SYS_V4L);
-    match src {
-        CameraSource::UsbPort(port) => {
+    match address {
+        UvcAddress::UsbPort(port) => {
             let n = usb::video_nodes_of_port(class, port);
             if n.is_empty() {
                 bail!("no video node on USB port {port}");
             }
             pick_nodes(&n, Some(port.clone()))
         }
-        CameraSource::Device(path) => {
+        UvcAddress::Device(path) => {
             let port = usb::port_of_video(class, path);
             let mut n = match &port {
                 Some(p) => usb::video_nodes_of_port(class, p),
@@ -267,11 +267,8 @@ pub fn find_nodes(src: &CameraSource) -> Result<Nodes> {
             n.insert(0, path.clone());
             pick_nodes(&n, port)
         }
-        CameraSource::Replay(_)
-        | CameraSource::Y8Replay(_)
-        | CameraSource::Csi { .. }
-        | CameraSource::CameraId(_) => {
-            bail!("a replay source or a camera ID is not a V4L2 camera")
+        UvcAddress::CameraId(_) => {
+            bail!("camera_id is for Windows. On Linux, use usb_port or device")
         }
     }
 }
@@ -470,12 +467,8 @@ pub struct V4l2Camera {
 }
 
 impl V4l2Camera {
-    pub fn open_config(cfg: &CameraConfig) -> Result<Self> {
-        let nodes = find_nodes(&cfg.source()?)?;
-        Self::open(nodes, cfg.model_offset_ns, cfg.fallback_latency_ns)
-    }
-
-    pub fn open(nodes: Nodes, model_offset_ns: i64, fallback_latency_ns: u64) -> Result<Self> {
+    pub fn open(uvc: &UvcSource) -> Result<Self> {
+        let nodes = find_nodes(&uvc.address)?;
         let dev = Device::with_path(&nodes.capture)
             .with_context(|| format!("open {}", nodes.capture.display()))?;
         let caps = dev.query_caps()?;
@@ -556,8 +549,8 @@ impl V4l2Camera {
                     nominal_hz: clock_hz.map(f64::from),
                     ..Default::default()
                 },
-                model_offset_ns,
-                fallback_latency_ns,
+                uvc.model_offset_ns,
+                uvc.fallback_latency_ns,
             ),
             controls: Controls {
                 exposure_us: 1000.0,

@@ -42,7 +42,7 @@ mod backend {
 
     use super::source::MfCamera;
     use crate::camera::{Backend, Camera};
-    use crate::config::{CameraConfig, CameraSource};
+    use crate::config::{UvcAddress, UvcSource};
 
     /// Media Foundation capture.
     pub struct WindowsBackend;
@@ -56,22 +56,17 @@ mod backend {
             super::source::list_cameras()
         }
 
-        fn open(&self, cfg: &CameraConfig) -> Result<Box<dyn Camera>> {
-            match cfg.source()? {
-                CameraSource::CameraId(id) => Ok(Box::new(MfCamera::open(
-                    &id,
-                    cfg.model_offset_ns,
-                    cfg.fallback_latency_ns,
-                )?)),
-                CameraSource::UsbPort(_) | CameraSource::Device(_) => bail!(
-                    "camera on channel {}: usb_port and device are for Linux. On Windows, use camera_id (run `gige-bridge cameras`)",
-                    cfg.channel
-                ),
-                CameraSource::Replay(_) | CameraSource::Y8Replay(_) => {
-                    bail!("a replay entry is not a Media Foundation camera")
-                }
-                CameraSource::Csi { .. } => bail!("CSI cameras need Linux on a Rockchip SoC"),
-            }
+        fn open(&self, uvc: &UvcSource) -> Result<Box<dyn Camera>> {
+            let UvcAddress::CameraId(id) = &uvc.address else {
+                bail!(
+                    "usb_port and device are for Linux. On Windows, use camera_id (run `gige-bridge cameras`)"
+                );
+            };
+            Ok(Box::new(MfCamera::open(
+                id,
+                uvc.model_offset_ns,
+                uvc.fallback_latency_ns,
+            )?))
         }
     }
 }
