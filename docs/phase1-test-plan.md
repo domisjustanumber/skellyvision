@@ -100,8 +100,8 @@ In a second PowerShell window, receive for 60 seconds:
 .\gige-bridge.exe rx --device 127.0.0.1 --seconds 60 > rx-windows.jsonl
 ```
 
-For a test with a second PC, use the address of the bridge in place of 127.0.0.1. On that PC,
-allow the stream ports through its firewall.
+For a test with a second PC, use the address of the bridge in place of 127.0.0.1. The stream ports
+need no firewall rule on that PC ([ADR-RZB5](../decisions/entries/RZB5-the-receiver-opens-its-firewall-for-the-stream.md)).
 
 Windows paces in userspace only. For jumbo packets, set **Jumbo Packet** to 9014 in the
 properties of the network adapter.
