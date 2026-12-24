@@ -1,19 +1,19 @@
 //! The `gige-bridge` command.
 
-use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
 use gige_bridge::app::{device_xml, serve};
 use gige_bridge::config::Config;
-use gige_bridge::gev::consts::GVCP_PORT;
 use gige_bridge::gev::pacing::interface_has_fq;
-use gige_bridge::{net, rx};
+use gige_bridge::net;
+use gige_bridge::record::{self, RecordArgs};
+use gige_bridge::rx::{self, RxOptions};
 
 #[derive(Parser)]
 #[command(version, about = "USB to GigE Vision camera bridge")]
@@ -44,80 +44,10 @@ enum Cmd {
     },
     /// Capture from one camera and report frame sizes and timestamps. With --out, save the
     /// frames and a timing CSV for replay. Keep recordings outside the repository.
-    Record {
-        /// Linux: the USB port path of the camera.
-        #[arg(long, group = "camera")]
-        usb_port: Option<String>,
-        /// Linux: the video device node of the camera.
-        #[arg(long, group = "camera")]
-        device: Option<PathBuf>,
-        /// Windows: the camera ID that `cameras` prints.
-        #[arg(long, group = "camera")]
-        camera_id: Option<String>,
-        /// Rockchip: the VICAP video node of a CSI camera. The frames are encoded to H.264.
-        #[arg(long, group = "camera")]
-        csi_video: Option<PathBuf>,
-        /// Rockchip: the sensor subdevice node of the CSI camera.
-        #[arg(long, requires = "csi_video")]
-        csi_subdev: Option<PathBuf>,
-        #[arg(long)]
-        width: Option<u32>,
-        #[arg(long)]
-        height: Option<u32>,
-        #[arg(long, default_value_t = 30.0)]
-        fps: f64,
-        #[arg(long, default_value_t = 1000.0)]
-        exposure_us: f64,
-        #[arg(long, default_value_t = 0.0)]
-        gain: f64,
-        #[arg(long)]
-        exposure_auto: bool,
-        #[arg(long, default_value_t = 300)]
-        frames: usize,
-        #[arg(long)]
-        out: Option<PathBuf>,
-        #[arg(long, default_value_t = 0)]
-        model_offset_ns: i64,
-        #[arg(long, default_value_t = 30_000_000)]
-        fallback_latency_ns: u64,
-    },
+    Record(RecordArgs),
     /// Receive from a running bridge and print statistics: one JSON line for each stream each
     /// second, sync lines from the timestamp latch, and a summary at the end.
-    Rx {
-        /// The bridge address, IP or IP:port. Without it, broadcast discovery picks the first.
-        #[arg(long)]
-        device: Option<String>,
-        #[arg(long, default_value_t = 10)]
-        seconds: u64,
-        /// Packet sizes to try with the test packet, largest first.
-        #[arg(long, value_delimiter = ',', default_value = "9000,1500")]
-        packet_sizes: Vec<u32>,
-        #[arg(long)]
-        width: Option<u32>,
-        #[arg(long)]
-        height: Option<u32>,
-        #[arg(long)]
-        fps: Option<f64>,
-        #[arg(long)]
-        exposure_us: Option<f64>,
-        #[arg(long)]
-        gain: Option<f64>,
-        /// Also send the raw PTS and SCR of each frame in the debug chunk.
-        #[arg(long)]
-        uvc_debug: bool,
-        /// Save the first frames of each stream in this folder.
-        #[arg(long)]
-        save_dir: Option<PathBuf>,
-        #[arg(long, default_value_t = 30)]
-        save_frames: usize,
-        /// Only these sources, for example 0,1.
-        #[arg(long, value_delimiter = ',')]
-        sources: Vec<usize>,
-        /// Write each timestamp latch sample to this CSV file: host time before and after, and
-        /// device time, in ns.
-        #[arg(long)]
-        sync_log: Option<PathBuf>,
-    },
+    Rx(RxOptions),
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -156,16 +86,6 @@ fn catch_signals() {
     }
 }
 
-fn parse_device(s: &str) -> Result<SocketAddrV4> {
-    if let Ok(a) = s.parse::<SocketAddrV4>() {
-        return Ok(a);
-    }
-    let ip: Ipv4Addr = s
-        .parse()
-        .with_context(|| format!("{s:?} is not an IPv4 address"))?;
-    Ok(SocketAddrV4::new(ip, GVCP_PORT))
-}
-
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .format_timestamp_millis()
@@ -182,73 +102,13 @@ fn main() -> Result<()> {
         }
         Cmd::Cameras => cameras()?,
         Cmd::CheckNet { interface } => check_net(&interface)?,
-        Cmd::Record {
-            usb_port,
-            device,
-            camera_id,
-            csi_video,
-            csi_subdev,
-            width,
-            height,
-            fps,
-            exposure_us,
-            gain,
-            exposure_auto,
-            frames,
-            out,
-            model_offset_ns,
-            fallback_latency_ns,
-        } => record(RecordArgs {
-            usb_port,
-            device,
-            camera_id,
-            csi_video,
-            csi_subdev,
-            width,
-            height,
-            fps,
-            exposure_us,
-            gain,
-            exposure_auto,
-            frames,
-            out,
-            model_offset_ns,
-            fallback_latency_ns,
-        })?,
-        Cmd::Rx {
-            device,
-            seconds,
-            packet_sizes,
-            width,
-            height,
-            fps,
-            exposure_us,
-            gain,
-            uvc_debug,
-            save_dir,
-            save_frames,
-            sources,
-            sync_log,
-        } => {
+        Cmd::Record(args) => {
             catch_signals();
-            if let Some(d) = &save_dir {
-                std::fs::create_dir_all(d)?;
-            }
-            let opts = rx::RxOptions {
-                device: device.as_deref().map(parse_device).transpose()?,
-                seconds,
-                packet_sizes,
-                width,
-                height,
-                fps,
-                exposure_us,
-                gain,
-                uvc_debug,
-                save_dir,
-                save_frames,
-                sources,
-                sync_log,
-            };
+            let report = record::run(&args, &STOP)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Cmd::Rx(opts) => {
+            catch_signals();
             let stop = Arc::new(AtomicBool::new(false));
             let s2 = stop.clone();
             std::thread::spawn(move || {
@@ -316,180 +176,5 @@ fn cameras() -> Result<()> {
     for c in &list {
         println!("{}", serde_json::to_string_pretty(c)?);
     }
-    Ok(())
-}
-
-struct RecordArgs {
-    usb_port: Option<String>,
-    device: Option<PathBuf>,
-    camera_id: Option<String>,
-    csi_video: Option<PathBuf>,
-    csi_subdev: Option<PathBuf>,
-    width: Option<u32>,
-    height: Option<u32>,
-    fps: f64,
-    exposure_us: f64,
-    gain: f64,
-    exposure_auto: bool,
-    frames: usize,
-    out: Option<PathBuf>,
-    model_offset_ns: i64,
-    fallback_latency_ns: u64,
-}
-
-fn record(a: RecordArgs) -> Result<()> {
-    use gige_bridge::camera::{Controls, StartParams, open_camera};
-    use gige_bridge::config::{CameraConfig, CameraSource, CsiSource, UvcAddress, UvcSource};
-    use gige_bridge::frame::{TimestampSource, nearest_rate};
-    use std::io::Write;
-
-    let uvc = |address| {
-        CameraSource::Uvc(UvcSource {
-            address,
-            model_offset_ns: a.model_offset_ns,
-            fallback_latency_ns: a.fallback_latency_ns,
-        })
-    };
-    let source = if let Some(p) = a.usb_port {
-        uvc(UvcAddress::UsbPort(p))
-    } else if let Some(d) = a.device {
-        uvc(UvcAddress::Device(d))
-    } else if let Some(id) = a.camera_id {
-        uvc(UvcAddress::CameraId(id.trim().to_ascii_lowercase()))
-    } else if let Some(video) = a.csi_video {
-        CameraSource::Csi(CsiSource {
-            video,
-            subdev: a.csi_subdev,
-            model_offset_ns: a.model_offset_ns,
-            ..CsiSource::default()
-        })
-    } else {
-        bail!("give --usb-port, --device or --csi-video (Linux), or --camera-id (Windows)");
-    };
-    let cfg = CameraConfig {
-        channel: 0,
-        source,
-        encoder: None,
-        encoder_settings: Default::default(),
-        width: a.width,
-        height: a.height,
-        fps: Some(a.fps),
-        exposure_us: a.exposure_us,
-        gain: a.gain,
-        exposure_auto: a.exposure_auto,
-        pixel_format: gige_bridge::gev::xml::pfnc::MONO8,
-    };
-    let mut cam = open_camera(&cfg)?;
-    let info = cam.info().clone();
-    let first = info.modes.first().context("no modes")?;
-    let (w, h) = (
-        a.width.unwrap_or(first.width),
-        a.height.unwrap_or(first.height),
-    );
-    let fps = nearest_rate(&info.modes, w, h, a.fps)
-        .with_context(|| format!("the camera has no {w}x{h} mode"))?;
-    if let Some(d) = &a.out {
-        std::fs::create_dir_all(d)?;
-    }
-    let mut csv = match &a.out {
-        Some(d) => Some(std::fs::File::create(d.join("timing.csv"))?),
-        None => None,
-    };
-    if let Some(f) = &mut csv {
-        writeln!(
-            f,
-            "sequence,arrival_ns,timestamp_ns,source,pts,scr_stc,scr_sof,jpeg_bytes"
-        )?;
-    }
-    catch_signals();
-    cam.start(&StartParams {
-        width: w,
-        height: h,
-        fps,
-        controls: Controls {
-            exposure_us: a.exposure_us,
-            gain: a.gain,
-            exposure_auto: a.exposure_auto,
-        },
-        encoder: cfg.encoder_settings,
-    })?;
-    log::info!(
-        "recording {} frames of {w}x{h} at {fps} fps from {:?}",
-        a.frames,
-        info.model
-    );
-    let mut sizes = Vec::new();
-    let mut ts = Vec::new();
-    let mut lat = Vec::new();
-    let mut recovered = 0usize;
-    let mut skips = gige_bridge::camera::skips::SkipCounter::default();
-    let mut gaps = 0u64;
-    let t0 = std::time::Instant::now();
-    while sizes.len() < a.frames && !STOP.load(Ordering::Relaxed) {
-        let Some(f) = cam.next_frame(Duration::from_secs(2))? else {
-            log::warn!("no frame for 2 s");
-            continue;
-        };
-        gaps += skips.add(f.sequence);
-        if f.timestamp_source == TimestampSource::Recovered {
-            recovered += 1;
-        }
-        sizes.push(f.data.len() as u64);
-        ts.push(f.timestamp_ns);
-        lat.push((f.arrival_ns as f64 - f.timestamp_ns as f64) / 1e6);
-        if let Some(d) = &a.out {
-            let ext = f.kind.extension();
-            std::fs::write(d.join(format!("frame_{:06}.{ext}", f.sequence)), &f.data)?;
-        }
-        if let Some(c) = &mut csv {
-            let u = f.uvc_debug.unwrap_or_default();
-            writeln!(
-                c,
-                "{},{},{},{:?},{},{},{},{}",
-                f.sequence,
-                f.arrival_ns,
-                f.timestamp_ns,
-                f.timestamp_source,
-                u.pts,
-                u.scr_stc,
-                u.scr_sof,
-                f.data.len()
-            )?;
-        }
-    }
-    let secs = t0.elapsed().as_secs_f64();
-    cam.stop();
-    if sizes.is_empty() {
-        bail!("no frame was recorded");
-    }
-    sizes.sort();
-    let p = |q: f64| sizes[((sizes.len() - 1) as f64 * q) as usize];
-    let d: Vec<f64> = ts
-        .windows(2)
-        .map(|w| w[1].saturating_sub(w[0]) as f64)
-        .collect();
-    let mean = d.iter().sum::<f64>() / d.len().max(1) as f64;
-    let sd = (d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / d.len().max(2) as f64).sqrt();
-    // Only the second half: the clock model needs a moment to settle.
-    let half = &lat[lat.len() / 2..];
-    let report = serde_json::json!({
-        "model": info.model,
-        "port": info.usb_port,
-        "camera_id": info.camera_id,
-        "mode": format!("{w}x{h}@{fps}"),
-        "frames": sizes.len(),
-        "measured_fps": sizes.len() as f64 / secs,
-        "sequence_gaps": gaps,
-        "recovered_timestamps": recovered,
-        "fallback_timestamps": sizes.len() - recovered,
-        "mean_interval_ms": mean / 1e6,
-        "interval_jitter_us": sd / 1e3,
-        "timestamp_to_arrival_ms_mean": half.iter().sum::<f64>() / half.len().max(1) as f64,
-        "jpeg_bytes_p50": p(0.5),
-        "jpeg_bytes_p90": p(0.9),
-        "jpeg_bytes_max": sizes.last(),
-        "mbit_s_at_p90": p(0.9) as f64 * 8.0 * fps / 1e6,
-    });
-    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

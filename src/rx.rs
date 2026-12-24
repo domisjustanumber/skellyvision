@@ -20,25 +20,51 @@ use crate::gev::consts::GVCP_PORT;
 use crate::gev::regs::{chunk, feat};
 
 /// Options of the `rx` command.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, clap::Args)]
 pub struct RxOptions {
-    /// The bridge address. None: broadcast discovery, and use the first answer.
+    /// The bridge address, IP or IP:port. Without it, broadcast discovery picks the first.
+    #[arg(long, value_parser = parse_device)]
     pub device: Option<SocketAddrV4>,
+    #[arg(long, default_value_t = 10)]
     pub seconds: u64,
+    /// Packet sizes to try with the test packet, largest first.
+    #[arg(long, value_delimiter = ',', default_value = "9000,1500")]
     pub packet_sizes: Vec<u32>,
+    #[arg(long)]
     pub width: Option<u32>,
+    #[arg(long)]
     pub height: Option<u32>,
+    #[arg(long)]
     pub fps: Option<f64>,
+    #[arg(long)]
     pub exposure_us: Option<f64>,
+    #[arg(long)]
     pub gain: Option<f64>,
+    /// Also send the raw PTS and SCR of each frame in the debug chunk.
+    #[arg(long)]
     pub uvc_debug: bool,
-    /// Save the first `save_frames` frames of each stream in this folder.
+    /// Save the first frames of each stream in this folder.
+    #[arg(long)]
     pub save_dir: Option<PathBuf>,
+    #[arg(long, default_value_t = 30)]
     pub save_frames: usize,
-    /// Only these sources. Empty: all.
+    /// Only these sources, for example 0,1.
+    #[arg(long, value_delimiter = ',')]
     pub sources: Vec<usize>,
-    /// Write each timestamp latch sample to this CSV file.
+    /// Write each timestamp latch sample to this CSV file: host time before and after, and
+    /// device time, in ns.
+    #[arg(long)]
     pub sync_log: Option<PathBuf>,
+}
+
+fn parse_device(s: &str) -> Result<SocketAddrV4> {
+    if let Ok(a) = s.parse::<SocketAddrV4>() {
+        return Ok(a);
+    }
+    let ip: Ipv4Addr = s
+        .parse()
+        .with_context(|| format!("{s:?} is not an IPv4 address"))?;
+    Ok(SocketAddrV4::new(ip, GVCP_PORT))
 }
 
 /// Statistics of one stream over one interval, or over the whole run.
@@ -115,30 +141,9 @@ impl Acc {
     }
 
     fn stats(&self, stream: usize, seconds: f64) -> StreamStats {
-        let d: Vec<f64> = self
-            .ts
-            .windows(2)
-            .map(|w| w[1].saturating_sub(w[0]) as f64)
-            .collect();
-        let mean = if d.is_empty() {
-            0.0
-        } else {
-            d.iter().sum::<f64>() / d.len() as f64
-        };
-        let var = if d.len() < 2 {
-            0.0
-        } else {
-            d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (d.len() - 1) as f64
-        };
+        let (mean, sd) = interval_stats(&self.ts);
         let mut sizes = self.sizes.clone();
         sizes.sort();
-        let pct = |p: f64| -> u64 {
-            if sizes.is_empty() {
-                0
-            } else {
-                sizes[((sizes.len() - 1) as f64 * p) as usize]
-            }
-        };
         StreamStats {
             stream,
             seconds,
@@ -152,15 +157,32 @@ impl Acc {
             ts_fallback: self.src[1],
             ts_auto_exposure: self.src[2],
             ts_csi_frame_start: self.src[3],
-            interval_jitter_us: var.sqrt() / 1e3,
+            interval_jitter_us: sd / 1e3,
             mean_interval_ms: mean / 1e6,
             exposure_to_arrival_ms: (!self.lat.is_empty())
                 .then(|| self.lat.iter().sum::<f64>() / self.lat.len() as f64),
-            jpeg_bytes_p50: pct(0.5),
-            jpeg_bytes_p90: pct(0.9),
+            jpeg_bytes_p50: percentile(&sizes, 0.5),
+            jpeg_bytes_p90: percentile(&sizes, 0.9),
             jpeg_bytes_max: sizes.last().copied().unwrap_or(0),
         }
     }
+}
+
+/// The mean and the standard deviation of the intervals between timestamps, in nanoseconds.
+pub(crate) fn interval_stats(ts: &[u64]) -> (f64, f64) {
+    let d: Vec<f64> = ts
+        .windows(2)
+        .map(|w| w[1].saturating_sub(w[0]) as f64)
+        .collect();
+    let mean = d.iter().sum::<f64>() / d.len().max(1) as f64;
+    let sum = d.iter().map(|x| (x - mean).powi(2)).sum::<f64>();
+    (mean, (sum / d.len().saturating_sub(1).max(1) as f64).sqrt())
+}
+
+/// The value at the part `q` of sorted values, or 0 when there are none.
+pub(crate) fn percentile(sorted: &[u64], q: f64) -> u64 {
+    let last = sorted.len().saturating_sub(1) as f64;
+    sorted.get((last * q) as usize).copied().unwrap_or(0)
 }
 
 #[derive(Serialize)]
@@ -199,6 +221,9 @@ pub fn run(opts: &RxOptions, stop: Arc<AtomicBool>) -> Result<Vec<StreamStats>> 
                 .addr
         }
     };
+    if let Some(d) = &opts.save_dir {
+        std::fs::create_dir_all(d).with_context(|| format!("make {}", d.display()))?;
+    }
     let mut c = Controller::connect(device)?;
     c.take_control(false)
         .context("take control (is another client in control?)")?;
