@@ -149,9 +149,10 @@ pub fn build_payload(frame: &Frame, snap: &Snapshot) -> BuiltPayload {
     }
 }
 
-/// A sent block, kept for resend.
+/// A block that is sent, or on its way, kept for resend.
+#[derive(Clone)]
 struct Kept {
-    block: Block,
+    block: Arc<Block>,
     dest: SocketAddrV4,
 }
 
@@ -276,8 +277,12 @@ impl Channel {
     /// Serves a resend request from the kept blocks. A packet that is not kept gets a
     /// header-only packet with status PACKET_UNAVAILABLE, to `dest`.
     pub fn resend(&self, dest: Option<SocketAddrV4>, block_id: u64, first: u32, last: u32) {
-        let kept = self.kept.lock().unwrap();
-        match kept.iter().find(|k| k.block_id_matches(block_id)) {
+        // The sender waits for the lock before each block, so do not hold it while packets go out.
+        let kept = {
+            let kept = self.kept.lock().unwrap();
+            kept.iter().find(|k| k.block_id_matches(block_id)).cloned()
+        };
+        match kept {
             Some(k) => {
                 let n = k.block.datagrams.len();
                 let last = (last as usize).min(n - 1);
@@ -296,7 +301,6 @@ impl Channel {
                 );
             }
             None => {
-                drop(kept);
                 self.stats
                     .resend_unavailable
                     .fetch_add(1, Ordering::Relaxed);
@@ -318,7 +322,7 @@ impl Channel {
         }
     }
 
-    fn keep(&self, block: Block, dest: SocketAddrV4) {
+    fn keep(&self, block: Arc<Block>, dest: SocketAddrV4) {
         let mut kept = self.kept.lock().unwrap();
         if kept.len() >= self.keep_frames {
             kept.pop_front();
@@ -381,7 +385,9 @@ impl Channel {
                 chunk_layout_id: built.chunk_layout_id,
                 h264: built.h264,
             };
-            let block = Block::build(&spec, &built.payload);
+            let block = Arc::new(Block::build(&spec, &built.payload));
+            // A receiver can ask for a lost packet before the last packet of the block goes out.
+            self.keep(block.clone(), dest);
             let wire = block.wire_bytes();
             sizes.push(wire);
             let rate = target_rate(
@@ -416,7 +422,6 @@ impl Channel {
             self.stats
                 .add_latency(done.saturating_sub(frame.arrival_ns));
             self.update_bitrate(&mut window_start, &mut window_bytes, wire as u64);
-            self.keep(block, dest);
         }
     }
 
@@ -670,6 +675,45 @@ mod tests {
         let got = drain(&rx, 300);
         assert_eq!(gvsp::parse_header(&got[0]).unwrap().block_id, 2);
         assert_eq!(ch.stats.frames_sent.load(Ordering::Relaxed), 2);
+        ch.stop();
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_packet_is_sent_again_while_its_block_is_still_being_sent() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let SocketAddr::V4(rx_addr) = rx.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mut s = sample_state(1);
+        s.channels[0].dest = *rx_addr.ip();
+        s.channels[0].host_port = rx_addr.port();
+        s.channels[0].packet_size = 1500;
+        // 50 ms from one packet to the next.
+        s.channels[0].packet_delay = 50_000_000;
+        let ch = Channel::open(
+            0,
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::new(FrameQueue::new(2)),
+            Arc::new(SourceStats::default()),
+            4,
+            PacingMode::Userspace,
+            None,
+        )
+        .unwrap();
+        let t = ch.spawn(Arc::new(Mutex::new(s)));
+        ch.set_acquiring(true);
+        ch.queue.push(frame(0, 5000));
+        let mut buf = [0; 2000];
+        let mut next = || {
+            let n = rx.recv(&mut buf).unwrap();
+            let h = gvsp::parse_header(&buf[..n]).unwrap();
+            (h.packet_id, h.status)
+        };
+        assert_eq!((next().0, next().0), (0, 1));
+        ch.resend(Some(rx_addr), 1, 1, 1);
+        assert_eq!(next(), (1, status::SUCCESS));
         ch.stop();
         t.join().unwrap();
     }
