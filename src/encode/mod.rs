@@ -26,6 +26,10 @@ pub const FLAT_CHROMA: u8 = 128;
 
 /// The highest bitrate of the encoder, in bits per second (the VEPU511 rating, verify).
 pub const MAX_ENCODER_BITRATE_BPS: u64 = 200_000_000;
+pub const MIN_ENCODER_BITRATE_BPS: u64 = 1_000_000;
+/// The highest GOP length and QP. The lowest of each is 1.
+pub const MAX_GOP: u32 = 1000;
+pub const MAX_QP: u32 = 51;
 
 /// Rounds `v` up to a multiple of `a`.
 pub fn align_up(v: u32, a: u32) -> u32 {
@@ -124,12 +128,12 @@ impl Default for EncoderSettings {
 impl EncoderSettings {
     /// The settings with each value moved into its allowed range.
     pub fn clamped(mut self) -> Self {
-        self.gop = self.gop.clamp(1, 1000);
-        self.qp_max = self.qp_max.clamp(1, 51);
+        self.gop = self.gop.clamp(1, MAX_GOP);
+        self.qp_max = self.qp_max.clamp(1, MAX_QP);
         self.qp_min = self.qp_min.clamp(1, self.qp_max);
         self.max_bitrate_bps = self
             .max_bitrate_bps
-            .clamp(1_000_000, MAX_ENCODER_BITRATE_BPS);
+            .clamp(MIN_ENCODER_BITRATE_BPS, MAX_ENCODER_BITRATE_BPS);
         self
     }
 }
