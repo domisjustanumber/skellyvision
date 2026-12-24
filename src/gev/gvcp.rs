@@ -29,8 +29,9 @@ pub trait StreamControl: Send + Sync {
     /// Called after a write, without the device lock.
     fn apply(&self, state: &Arc<Mutex<DeviceState>>, effects: Vec<Effect>);
     /// A PACKETRESEND. `from` is the UDP source of the request; the stream with that
-    /// destination gets the request. `channel` is the index field, which Aravis leaves at 0.
-    fn resend(&self, from: SocketAddrV4, channel: u16, block_id: u64, first: u32, last: u32);
+    /// destination gets the request. Its `channel` is the index field, which Aravis leaves at 0.
+    /// Called without the device lock.
+    fn resend(&self, state: &Mutex<DeviceState>, from: SocketAddrV4, request: ResendRequest);
 }
 
 /// A parsed GVCP command.
@@ -366,8 +367,7 @@ impl GvcpServer {
                         }
                     }
                     if let Some(rq) = outcome.resend {
-                        self.streams
-                            .resend(from, rq.channel, rq.block_id, rq.first, rq.last);
+                        self.streams.resend(&self.state, from, rq);
                     }
                     if !outcome.effects.is_empty() {
                         self.streams.apply(&self.state, outcome.effects);
@@ -734,7 +734,7 @@ mod tests {
         struct Nop;
         impl StreamControl for Nop {
             fn apply(&self, _: &Arc<Mutex<DeviceState>>, _: Vec<Effect>) {}
-            fn resend(&self, _: SocketAddrV4, _: u16, _: u64, _: u32, _: u32) {}
+            fn resend(&self, _: &Mutex<DeviceState>, _: SocketAddrV4, _: ResendRequest) {}
         }
         let state = Arc::new(Mutex::new(sample_state(1)));
         let server = GvcpServer::new(

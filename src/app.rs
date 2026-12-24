@@ -15,7 +15,7 @@ use crate::camera::{
 };
 use crate::config::{CameraConfig, CameraSource, Config};
 use crate::frame::{FrameQueue, PayloadKind, SourceStats, VideoMode, mode_is_valid, nearest_rate};
-use crate::gev::gvcp::{self, GvcpServer, StreamControl};
+use crate::gev::gvcp::{self, GvcpServer, ResendRequest, StreamControl};
 use crate::gev::pacing::interface_has_fq;
 use crate::gev::regs::{DeviceState, Effect, Identity, NetworkInfo, SourceRegs};
 use crate::gev::sender::Channel;
@@ -195,7 +195,6 @@ impl StreamControl for Streams {
                             st.channels[i].destination(),
                         )
                     };
-                    self.channels[i].set_destination(dest);
                     self.channels[i].set_acquiring(true);
                     let _ = self.runners[i].send(SourceCmd::Start(params));
                     log::info!("source {i}: acquisition start, stream to {dest:?}");
@@ -209,36 +208,33 @@ impl StreamControl for Streams {
                     let c = controls_of(&state.lock().unwrap().sources[i]);
                     let _ = self.runners[i].send(SourceCmd::Apply(c));
                 }
-                Effect::ModeChanged(_) => {}
                 Effect::FireTestPacket(i) => {
                     let (dest, size, dnf) = {
                         let st = state.lock().unwrap();
                         let c = &st.channels[i];
                         (c.destination(), c.packet_size, c.do_not_fragment)
                     };
-                    self.channels[i].set_destination(dest);
-                    self.channels[i].fire_test_packet(size, dnf);
-                }
-                Effect::ChannelChanged(i) => {
-                    let dest = state.lock().unwrap().channels[i].destination();
-                    self.channels[i].set_destination(dest);
+                    self.channels[i].fire_test_packet(dest, size, dnf);
                 }
                 Effect::ControlReleased => log::info!("control released"),
             }
         }
     }
 
-    fn resend(&self, from: SocketAddrV4, channel: u16, block_id: u64, first: u32, last: u32) {
+    fn resend(&self, state: &Mutex<DeviceState>, from: SocketAddrV4, rq: ResendRequest) {
+        let dests: Vec<_> = {
+            let st = state.lock().unwrap();
+            st.channels.iter().map(|c| c.destination()).collect()
+        };
         // Aravis sends the request from the stream socket with channel 0, so match the source
         // address first (spec section 5, verify).
-        let ch = self
-            .channels
+        let i = dests
             .iter()
-            .find(|c| c.destination() == Some(from))
-            .or_else(|| self.channels.get(channel as usize));
-        match ch {
-            Some(c) => c.resend(block_id, first, last),
-            None => log::warn!("resend for unknown channel {channel} from {from}"),
+            .position(|d| *d == Some(from))
+            .unwrap_or(rq.channel as usize);
+        match self.channels.get(i) {
+            Some(c) => c.resend(dests[i], rq.block_id, rq.first, rq.last),
+            None => log::warn!("resend for unknown channel {i} from {from}"),
         }
     }
 }

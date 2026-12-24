@@ -214,7 +214,7 @@ impl SourceRegs {
                     self.height = first;
                 }
                 self.fix_rate();
-                Ok(vec![Effect::ModeChanged(src)])
+                Ok(vec![])
             }
             feat::HEIGHT => {
                 if !self
@@ -226,7 +226,7 @@ impl SourceRegs {
                 }
                 self.height = v;
                 self.fix_rate();
-                Ok(vec![Effect::ModeChanged(src)])
+                Ok(vec![])
             }
             feat::VIDEO_MODE => {
                 let e = mode_list.get(v as usize).ok_or(status::INVALID_PARAMETER)?;
@@ -237,7 +237,7 @@ impl SourceRegs {
                 self.height = e.height;
                 self.fps = e.fps;
                 self.payload_size = worst_case_jpeg_size(self.width, self.height);
-                Ok(vec![Effect::ModeChanged(src)])
+                Ok(vec![])
             }
             FRAME_RATE_LOW => {
                 if !mode_is_valid(&self.modes, self.width, self.height, float) {
@@ -245,7 +245,7 @@ impl SourceRegs {
                 }
                 self.fps =
                     nearest_rate(&self.modes, self.width, self.height, float).unwrap_or(float);
-                Ok(vec![Effect::ModeChanged(src)])
+                Ok(vec![])
             }
             EXPOSURE_TIME_LOW => {
                 if float < self.exposure_range.0 || float > self.exposure_range.1 {

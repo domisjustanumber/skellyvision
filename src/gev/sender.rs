@@ -167,7 +167,6 @@ pub struct Channel {
     keep_frames: usize,
     pub kernel_pacing: bool,
     pub pacing_enabled: bool,
-    last_dest: Mutex<Option<SocketAddrV4>>,
 }
 
 impl Channel {
@@ -227,20 +226,11 @@ impl Channel {
             keep_frames: keep_frames.max(1),
             kernel_pacing: kernel,
             pacing_enabled: enabled,
-            last_dest: Mutex::new(None),
         }))
     }
 
     pub fn local_port(&self) -> u16 {
         self.socket.local_addr().map(|a| a.port()).unwrap_or(0)
-    }
-
-    pub fn destination(&self) -> Option<SocketAddrV4> {
-        *self.last_dest.lock().unwrap()
-    }
-
-    pub fn set_destination(&self, dest: Option<SocketAddrV4>) {
-        *self.last_dest.lock().unwrap() = dest;
     }
 
     pub fn stop(&self) {
@@ -257,8 +247,13 @@ impl Channel {
     }
 
     /// Sends the test packet of `GevSCPSFireTestPacket` (spec section 5).
-    pub fn fire_test_packet(&self, packet_size: u32, do_not_fragment: bool) {
-        let Some(dest) = self.destination() else {
+    pub fn fire_test_packet(
+        &self,
+        dest: Option<SocketAddrV4>,
+        packet_size: u32,
+        do_not_fragment: bool,
+    ) {
+        let Some(dest) = dest else {
             log::warn!("channel {}: test packet with no destination", self.index);
             return;
         };
@@ -279,8 +274,8 @@ impl Channel {
     }
 
     /// Serves a resend request from the kept blocks. A packet that is not kept gets a
-    /// header-only packet with status PACKET_UNAVAILABLE.
-    pub fn resend(&self, block_id: u64, first: u32, last: u32) {
+    /// header-only packet with status PACKET_UNAVAILABLE, to `dest`.
+    pub fn resend(&self, dest: Option<SocketAddrV4>, block_id: u64, first: u32, last: u32) {
         let kept = self.kept.lock().unwrap();
         match kept.iter().find(|k| k.block_id_matches(block_id)) {
             Some(k) => {
@@ -305,7 +300,7 @@ impl Channel {
                 self.stats
                     .resend_unavailable
                     .fetch_add(1, Ordering::Relaxed);
-                if let Some(dest) = self.destination() {
+                if let Some(dest) = dest {
                     // One answer for each packet, at most 64, so a wild request costs little.
                     let last = last.min(first.saturating_add(63));
                     for id in first..=last {
@@ -361,7 +356,6 @@ impl Channel {
                 let st = state.lock().unwrap();
                 Snapshot::read(&st, self.index)
             };
-            self.set_destination(snap.dest);
             let Some(dest) = snap.dest else {
                 continue;
             };
@@ -657,11 +651,11 @@ mod tests {
         let total: usize = got[1..5].iter().map(|d| d.len() - 20).sum();
         assert_eq!(total, 5000);
 
-        ch.resend(1, 2, 3);
+        ch.resend(Some(rx_addr), 1, 2, 3);
         let again = drain(&rx, 200);
         assert_eq!(again.len(), 2);
         assert_eq!(gvsp::parse_header(&again[0]).unwrap().packet_id, 2);
-        ch.resend(99, 1, 1);
+        ch.resend(Some(rx_addr), 99, 1, 1);
         let none = drain(&rx, 200);
         assert_eq!(none.len(), 1);
         assert_eq!(
@@ -693,11 +687,11 @@ mod tests {
             None,
         )
         .unwrap();
-        ch.set_destination(match rx.local_addr().unwrap() {
+        let dest = match rx.local_addr().unwrap() {
             SocketAddr::V4(a) => Some(a),
             _ => None,
-        });
-        ch.fire_test_packet(9000, true);
+        };
+        ch.fire_test_packet(dest, 9000, true);
         let got = drain(&rx, 200);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].len(), 8972);

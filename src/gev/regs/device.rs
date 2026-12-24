@@ -30,11 +30,7 @@ pub enum Effect {
     StopAcquisition(usize),
     /// Exposure, gain or exposure auto changed.
     ApplyControls(usize),
-    /// Width, height or frame rate changed.
-    ModeChanged(usize),
     FireTestPacket(usize),
-    /// The destination, port, packet size or delay of a stream channel changed.
-    ChannelChanged(usize),
     /// The controller lost control. Each stream stops.
     ControlReleased,
 }
@@ -470,11 +466,11 @@ impl DeviceState {
             reg::CCP => unreachable!("the GVCP server handles CCP"),
             feat::THROUGHPUT_LIMIT => {
                 self.throughput_limit_bps = v.clamp(MIN_THROUGHPUT_BPS, MAX_THROUGHPUT_BPS);
-                Ok((0..self.n_channels()).map(Effect::ChannelChanged).collect())
+                Ok(vec![])
             }
             feat::THROUGHPUT_LIMIT_MODE => {
                 self.throughput_limit_on = v != 0;
-                Ok((0..self.n_channels()).map(Effect::ChannelChanged).collect())
+                Ok(vec![])
             }
             feat::PTP_ENABLE if self.ptp.clock_id.is_some() => {
                 let on = v != 0;
@@ -523,13 +519,13 @@ impl DeviceState {
         match off {
             reg::SC_PORT => {
                 c.host_port = (v & 0xFFFF) as u16;
-                Ok(vec![Effect::ChannelChanged(ch)])
+                Ok(vec![])
             }
             reg::SC_PACKET_SIZE => {
                 let size = (v & SCPS_SIZE_MASK).clamp(MIN_PACKET_SIZE, MAX_PACKET_SIZE);
                 c.packet_size = size;
                 c.do_not_fragment = v & SCPS_DO_NOT_FRAGMENT != 0;
-                let mut e = vec![Effect::ChannelChanged(ch)];
+                let mut e = vec![];
                 if v & SCPS_FIRE_TEST_PACKET != 0 {
                     // The test packet uses the size that was asked for, so a receiver that asks
                     // for more than the bridge allows sees the test fail.
@@ -542,11 +538,11 @@ impl DeviceState {
             }
             reg::SC_PACKET_DELAY => {
                 c.packet_delay = v;
-                Ok(vec![Effect::ChannelChanged(ch)])
+                Ok(vec![])
             }
             reg::SC_DEST_ADDRESS => {
                 c.dest = Ipv4Addr::from(v);
-                Ok(vec![Effect::ChannelChanged(ch)])
+                Ok(vec![])
             }
             reg::SC_CONFIGURATION => Ok(vec![]),
             reg::SC_SOURCE_PORT | reg::SC_CAPABILITY => Err(status::WRITE_PROTECT),
@@ -566,9 +562,8 @@ impl DeviceState {
                 e.push(Effect::StopAcquisition(i));
             }
         }
-        for (i, c) in self.channels.iter_mut().enumerate() {
+        for c in &mut self.channels {
             c.host_port = 0;
-            e.push(Effect::ChannelChanged(i));
         }
         e
     }
@@ -763,8 +758,7 @@ pub(crate) mod tests {
         let base1 = reg::STREAM_CHANNEL_BASE + reg::STREAM_CHANNEL_STRIDE;
         s.write_u32(base1 + reg::SC_DEST_ADDRESS, 0xC000_0202, 0)
             .unwrap();
-        let e = s.write_u32(base1 + reg::SC_PORT, 50_000, 0).unwrap();
-        assert_eq!(e, vec![Effect::ChannelChanged(1)]);
+        s.write_u32(base1 + reg::SC_PORT, 50_000, 0).unwrap();
         assert_eq!(
             s.channels[1].destination(),
             Some("192.0.2.2:50000".parse().unwrap())
@@ -822,7 +816,7 @@ pub(crate) mod tests {
         data.extend_from_slice(&(bits as u32).to_be_bytes());
         let mut e = Vec::new();
         s.write_mem(b + feat::FRAME_RATE, &data, 0, &mut e).unwrap();
-        assert_eq!(e, vec![Effect::ModeChanged(0)]);
+        assert_eq!(e, vec![]);
         assert_eq!(s.sources[0].fps, 60.0);
         assert_eq!(
             s.read_u32(b + feat::PAYLOAD_SIZE),
