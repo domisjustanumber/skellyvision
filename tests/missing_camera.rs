@@ -38,7 +38,6 @@ fn a_missing_camera_keeps_its_channel_and_joins_when_it_appears() {
     fill(&there, 320, 240);
     let cfg = Config::parse(&format!(
         r#"
-interface = "lo"
 gvcp_bind = "127.0.0.1"
 gvcp_port = 0
 pacing = "userspace"
