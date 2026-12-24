@@ -498,6 +498,23 @@ pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {
     }
 }
 
+/// Sets or clears the do-not-fragment bit on a socket (`IP_DONTFRAG`).
+#[cfg(target_os = "macos")]
+pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {
+    use std::os::fd::AsRawFd;
+    let v = on as libc::c_int;
+    // SAFETY: setsockopt with a valid fd and an int option.
+    unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IP,
+            libc::IP_DONTFRAG,
+            &v as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
 /// Sets or clears the do-not-fragment bit on a socket (`IP_DONTFRAGMENT`).
 #[cfg(windows)]
 pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {

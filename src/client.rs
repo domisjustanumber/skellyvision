@@ -446,7 +446,12 @@ impl StreamReceiver {
             socket2::Type::DGRAM,
             Some(socket2::Protocol::UDP),
         )?;
-        let _ = s.set_recv_buffer_size(8 * 1024 * 1024);
+        // Linux makes a size that is too large smaller. macOS refuses it, so try a smaller one.
+        for mib in [8, 4, 2, 1] {
+            if s.set_recv_buffer_size(mib * 1024 * 1024).is_ok() {
+                break;
+            }
+        }
         s.bind(&SocketAddr::V4(SocketAddrV4::new(ip, 0)).into())?;
         let sock: UdpSocket = s.into();
         crate::net::ignore_udp_connreset(&sock);
