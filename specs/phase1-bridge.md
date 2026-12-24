@@ -270,6 +270,7 @@ SkellyCam plans this work. These are the requirements its side must meet to use 
 1. Discover the bridge, take control, and keep the heartbeat.
 2. Read the XML, enumerate sources, and configure each one: mode, exposure, gain, chunks on.
 3. Run the automatic packet size test per stream, then open one stream per source.
+   - Before the packet size test of each stream channel, read the SCSP register (`GevSCSP`). When it is not 0, send one UDP packet from the stream socket to that port of the bridge. A stateful firewall on the receiver then lets the stream in ([ADR-RZB5](../decisions/entries/RZB5-the-receiver-opens-its-firewall-for-the-stream.md)).
 4. Accept GVSP JPEG payloads with extended chunks, including resend requests and extended IDs.
    - Route ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)): SkellyCam receives with viva-genicam (Rust, MIT, with Python wheels), from a fork under Dom's account until the author accepts the fixes.
    - The fork adds JPEG frame assembly with chunks, resend and extended IDs, keeps the leader timestamp, and adds a stream channel option to the Python API.

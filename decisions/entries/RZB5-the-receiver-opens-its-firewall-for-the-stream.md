@@ -1,6 +1,7 @@
 # RZB5 — The receiver sends one packet to the stream port, so its firewall lets the stream in
 
-**Status:** proposed, 2026-12-23. It changes section 10 of the spec, the contract with SkellyCam.
+**Status:** accepted, 2026-12-23 (user; the agent proposed it after the tests on Windows). Absorbed into
+[`specs/phase1-bridge.md#10-receiver-requirements-for-skellycam`](../../specs/phase1-bridge.md#10-receiver-requirements-for-skellycam), 2026-12-23 (at landing, before the first push; no PR yet).
 
 ## Decision
 

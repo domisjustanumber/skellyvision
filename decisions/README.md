@@ -44,7 +44,6 @@ These entries wait for a decision of the user. Section is the section or area of
 
 | # | Decision | Section | Status |
 |---|----------|---------|--------|
-| [RZB5](entries/RZB5-the-receiver-opens-its-firewall-for-the-stream.md) | The receiver sends one packet to the SCSP port before the packet size test, so its firewall lets the stream in | `spec.receiver` | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).
