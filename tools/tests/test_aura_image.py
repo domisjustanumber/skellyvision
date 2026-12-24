@@ -6,13 +6,12 @@ import configparser
 import os
 import re
 import shutil
-import signal
 import struct
 import subprocess
 import time
 import tomllib
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import aura_image as ai
@@ -459,6 +458,29 @@ def _wait_for(done: Callable[[], bool]) -> None:
         time.sleep(0.02)
 
 
+def _kill(shell: list[str], signal: str, pid: str) -> bool:
+    """Send a signal from the shell. In Git Bash, the PID of a script is not a Windows PID."""
+    command = [*shell, "-c", "kill -$0 $1", signal, pid]
+    return subprocess.run(command, capture_output=True, check=False).returncode == 0
+
+
+@pytest.fixture
+def ends_loop(shell: list[str], tmp_path: Path) -> Iterator[None]:
+    """End the loop that a start-up script left in the background, also when the test fails."""
+    yield
+    if not (tmp_path / "pid").exists():
+        return
+    pid = (tmp_path / "pid").read_text().strip()
+    # TERM lets the script end its own child. After its limit, the watchdog script ignores TERM.
+    _kill(shell, "TERM", pid)
+    end = time.monotonic() + 2
+    while _kill(shell, "0", pid):
+        if time.monotonic() > end:
+            _kill(shell, "KILL", pid)
+            break
+        time.sleep(0.05)
+
+
 @pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
 def test_bridge_does_not_start_without_a_config(
     shell: list[str], tmp_path: Path
@@ -469,6 +491,7 @@ def test_bridge_does_not_start_without_a_config(
     assert not (tmp_path / "calls").exists()
 
 
+@pytest.mark.usefixtures("ends_loop")
 @pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
 def test_bridge_starts_again_after_an_error_and_stops(
     shell: list[str], tmp_path: Path
@@ -478,15 +501,15 @@ def test_bridge_starts_again_after_an_error_and_stops(
     calls = tmp_path / "calls"
     _bridge(shell, "start", env)
     _wait_for(lambda: calls.exists() and len(calls.read_text().splitlines()) >= 3)
-    assert calls.read_text().splitlines()[0] == f"run -c {tmp_path}/bridge.toml"
+    assert calls.read_text().splitlines()[0] == f"run -c {tmp_path / 'bridge.toml'}"
     assert "already started" in _bridge(shell, "start", env)
-    pid = int((tmp_path / "pid").read_text())
+    pid = (tmp_path / "pid").read_text().strip()
     _bridge(shell, "stop", env)
     assert not (tmp_path / "pid").exists()
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    assert not _kill(shell, "0", pid)
 
 
+@pytest.mark.usefixtures("ends_loop")
 @pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
 def test_bridge_stop_ends_the_program_with_sigterm(
     shell: list[str], tmp_path: Path
@@ -545,6 +568,7 @@ def _fed(tmp_path: Path) -> bytes:
     return device.read_bytes() if device.exists() else b""
 
 
+@pytest.mark.usefixtures("ends_loop")
 @pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
 def test_watchdog_is_fed_and_a_stop_turns_it_off(shell: list[str], tmp_path: Path) -> None:
     (tmp_path / "started").touch()
@@ -555,27 +579,24 @@ def test_watchdog_is_fed_and_a_stop_turns_it_off(shell: list[str], tmp_path: Pat
     assert set(_fed(tmp_path)[:-1]) == {ord(".")}
 
 
+@pytest.mark.usefixtures("ends_loop")
 @pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
 def test_watchdog_is_not_fed_after_the_limit_of_the_start_up(
     shell: list[str], tmp_path: Path
 ) -> None:
     _watchdog(shell, "start", tmp_path, uptime=119)
-    pid = int((tmp_path / "pid").read_text())
-    try:
-        _wait_for(lambda: len(_fed(tmp_path)) >= 4)
-        # A new file in one step: the script must not read an empty file.
-        (tmp_path / "new").write_text("120.00 10.00\n")
-        (tmp_path / "new").rename(tmp_path / "uptime")
-        time.sleep(0.3)
-        fed = _fed(tmp_path)
-        time.sleep(0.5)
-        assert _fed(tmp_path) == fed
-        # TERM must not turn the watchdog off now.
-        os.kill(pid, signal.SIGTERM)
-        time.sleep(0.2)
-        assert b"V" not in _fed(tmp_path)
-    finally:
-        os.kill(pid, signal.SIGKILL)
+    _wait_for(lambda: len(_fed(tmp_path)) >= 4)
+    # A new file in one step: the script must not read an empty file.
+    (tmp_path / "new").write_text("120.00 10.00\n")
+    (tmp_path / "new").replace(tmp_path / "uptime")
+    time.sleep(0.3)
+    fed = _fed(tmp_path)
+    time.sleep(0.5)
+    assert _fed(tmp_path) == fed
+    # TERM must not turn the watchdog off now.
+    assert _kill(shell, "TERM", (tmp_path / "pid").read_text().strip())
+    time.sleep(0.2)
+    assert b"V" not in _fed(tmp_path)
 
 
 def test_the_start_up_tells_the_watchdog_that_it_is_complete() -> None:
