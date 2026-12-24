@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::client::{self, Controller, LatchSample, ReceivedFrame, StreamReceiver};
+use crate::frame::PayloadKind;
 use crate::gev::consts::GVCP_PORT;
 use crate::gev::regs::{chunk, feat};
 
@@ -31,7 +32,7 @@ pub struct RxOptions {
     pub exposure_us: Option<f64>,
     pub gain: Option<f64>,
     pub uvc_debug: bool,
-    /// Save the first `save_frames` JPEGs of each stream in this folder.
+    /// Save the first `save_frames` frames of each stream in this folder.
     pub save_dir: Option<PathBuf>,
     pub save_frames: usize,
     /// Only these sources. Empty: all.
@@ -55,6 +56,7 @@ pub struct StreamStats {
     pub ts_recovered: u64,
     pub ts_fallback: u64,
     pub ts_auto_exposure: u64,
+    pub ts_csi_frame_start: u64,
     /// Standard deviation of the frame interval from the timestamps, in microseconds.
     pub interval_jitter_us: f64,
     pub mean_interval_ms: f64,
@@ -72,7 +74,8 @@ struct Acc {
     incomplete: u64,
     missing: u64,
     resent: u64,
-    src: [u64; 3],
+    /// Frames by the value of [`TimestampSource`](crate::frame::TimestampSource).
+    src: [u64; 4],
     ts: Vec<u64>,
     lat: Vec<f64>,
     sizes: Vec<u64>,
@@ -96,9 +99,9 @@ impl Acc {
             self.resent += 1;
         }
         if let Some(s) = f.chunk_u64(chunk::ID_TIMESTAMP_SOURCE)
-            && (s as usize) < 3
+            && let Some(count) = self.src.get_mut(s as usize)
         {
-            self.src[s as usize] += 1;
+            *count += 1;
         }
         self.ts.push(f.timestamp);
         let jpeg = f.jpeg();
@@ -148,6 +151,7 @@ impl Acc {
             ts_recovered: self.src[0],
             ts_fallback: self.src[1],
             ts_auto_exposure: self.src[2],
+            ts_csi_frame_start: self.src[3],
             interval_jitter_us: var.sqrt() / 1e3,
             mean_interval_ms: mean / 1e6,
             exposure_to_arrival_ms: (!self.lat.is_empty())
@@ -166,6 +170,15 @@ struct SyncLine {
     best_rtt_us: f64,
     drift_ppm: f64,
     residual_rms_us: f64,
+}
+
+/// Sets the flag when it goes out of scope, also on an error or a panic.
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Runs the receiver. Stops after `seconds`, or when `stop` is set.
@@ -242,6 +255,8 @@ pub fn run(opts: &RxOptions, stop: Arc<AtomicBool>) -> Result<Vec<StreamStats>> 
     let done = Arc::new(AtomicBool::new(false));
     let mut results = Vec::new();
     std::thread::scope(|scope| -> Result<()> {
+        // The scope waits for the heartbeat and the latch thread, and they wait for `done`.
+        let _done = SetOnDrop(done.clone());
         {
             let ctrl = ctrl.clone();
             let done = done.clone();
@@ -318,8 +333,9 @@ pub fn run(opts: &RxOptions, stop: Arc<AtomicBool>) -> Result<Vec<StreamStats>> 
                             && saved < *max
                             && f.complete
                         {
-                            let p = dir.join(format!("s{s}_{:06}.jpg", f.block_id));
-                            if let Err(e) = std::fs::write(&p, trim_padding(f.jpeg())) {
+                            let (ext, data) = saved_file(&f);
+                            let p = dir.join(format!("s{s}_{:06}.{ext}", f.block_id));
+                            if let Err(e) = std::fs::write(&p, data) {
                                 log::warn!("save {}: {e}", p.display());
                             }
                             saved += 1;
@@ -343,10 +359,18 @@ pub fn run(opts: &RxOptions, stop: Arc<AtomicBool>) -> Result<Vec<StreamStats>> 
             let _ = c.write_reg(client::source_reg(st.stream, feat::ACQUISITION_STOP), 1);
         }
         let _ = c.release();
-        done.store(true, Ordering::Relaxed);
         Ok(())
     })?;
     Ok(results)
+}
+
+/// The extension and the bytes of the file of a saved frame.
+fn saved_file(f: &ReceivedFrame) -> (&'static str, &[u8]) {
+    if f.is_h264() {
+        (PayloadKind::H264.extension(), f.data())
+    } else {
+        (PayloadKind::Jpeg.extension(), trim_padding(f.data()))
+    }
 }
 
 /// The JPEG without the zero bytes after its end-of-image marker.
@@ -370,7 +394,121 @@ pub fn summary(stats: &[StreamStats]) -> BTreeMap<String, serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{SocketAddr, UdpSocket};
+
     use super::*;
+    use crate::frame::TimestampSource;
+    use crate::gev::consts::{
+        IP_UDP_OVERHEAD, PAYLOAD_TYPE_EXTENDED_CHUNK, PAYLOAD_TYPE_H264, PAYLOAD_TYPE_JPEG, status,
+    };
+    use crate::gev::gvcp::{ack, handle, parse_command};
+    use crate::gev::gvsp::{Chunk, chunk_payload};
+    use crate::gev::regs::Effect;
+    use crate::gev::regs::tests::sample_state;
+
+    #[test]
+    fn a_refused_start_ends_the_run_and_gives_the_control_back() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let SocketAddr::V4(device) = sock.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let state = Arc::new(Mutex::new(sample_state(1)));
+        let stop = Arc::new(AtomicBool::new(false));
+        // A device that refuses AcquisitionStart.
+        let server = std::thread::spawn({
+            let (state, stop) = (state.clone(), stop.clone());
+            move || {
+                let start = client::source_reg(0, feat::ACQUISITION_START).to_be_bytes();
+                let mut buf = [0u8; 1024];
+                while !stop.load(Ordering::Relaxed) {
+                    let Ok((n, SocketAddr::V4(from))) = sock.recv_from(&mut buf) else {
+                        continue;
+                    };
+                    if n == 16 && buf[8..12] == start {
+                        let c = parse_command(&buf[..n]).unwrap();
+                        let a = ack(status::ACCESS_DENIED, c.command + 1, c.req_id, &[0; 4]);
+                        sock.send_to(&a, from).unwrap();
+                        continue;
+                    }
+                    let mut st = state.lock().unwrap();
+                    let o = handle(&mut st, from, &buf[..n], crate::clock::monotonic_ns());
+                    if o.effects.contains(&Effect::FireTestPacket(0)) {
+                        let c = &st.channels[0];
+                        let packet = vec![0; c.packet_size as usize - IP_UDP_OVERHEAD];
+                        sock.send_to(&packet, c.destination().unwrap()).unwrap();
+                    }
+                    if let Some(r) = o.reply {
+                        sock.send_to(&r, from).unwrap();
+                    }
+                }
+            }
+        });
+        let opts = RxOptions {
+            device: Some(device),
+            seconds: 1,
+            packet_sizes: vec![1500],
+            width: None,
+            height: None,
+            fps: None,
+            exposure_us: None,
+            gain: None,
+            uvc_debug: false,
+            save_dir: None,
+            save_frames: 0,
+            sources: vec![],
+            sync_log: None,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(run(&opts, Arc::default())));
+        let result = rx.recv_timeout(Duration::from_secs(10));
+        stop.store(true, Ordering::Relaxed);
+        server.join().unwrap();
+        let e = result.expect("rx ends after the error").unwrap_err();
+        let refused = e.downcast_ref::<client::GvcpError>().map(|e| e.0);
+        assert_eq!(refused, Some(status::ACCESS_DENIED), "{e:#}");
+        assert!(state.lock().unwrap().controller.is_none());
+    }
+
+    fn frame(payload_type: u16, id: u32, data: &[u8]) -> ReceivedFrame {
+        let source = (TimestampSource::CsiFrameStart as u64).to_be_bytes();
+        ReceivedFrame {
+            block_id: 1,
+            payload_type: payload_type | PAYLOAD_TYPE_EXTENDED_CHUNK,
+            timestamp: 1,
+            payload: chunk_payload(
+                id,
+                data,
+                &[Chunk {
+                    id: chunk::ID_TIMESTAMP_SOURCE,
+                    data: source.to_vec(),
+                }],
+            ),
+            complete: true,
+            packets: 1,
+            resent: 0,
+            first_ns: 0,
+            last_ns: 0,
+        }
+    }
+
+    #[test]
+    fn a_csi_frame_is_counted_and_saved_as_h264() {
+        let au = [0, 0, 0, 1, 0x65, 9, 0, 0];
+        let f = frame(PAYLOAD_TYPE_H264, chunk::ID_H264, &au);
+        let mut acc = Acc::default();
+        acc.add(&f, &mut None, None);
+        let s = acc.stats(0, 1.0);
+        assert_eq!((s.ts_csi_frame_start, s.ts_recovered), (1, 0));
+        // The bytes stay as they are: the zero bytes are not JPEG padding.
+        let (ext, data) = saved_file(&f);
+        assert_eq!((ext, data), ("h264", &au[..]));
+
+        let jpeg = [0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9, 0];
+        let f = frame(PAYLOAD_TYPE_JPEG, chunk::ID_JPEG, &jpeg);
+        assert_eq!(saved_file(&f), ("jpg", &jpeg[..7]));
+    }
 
     #[test]
     fn padding_is_trimmed_after_eoi() {

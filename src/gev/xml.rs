@@ -7,7 +7,9 @@
 use std::fmt::Write as _;
 
 use super::consts::*;
-use super::regs::{DeviceState, chunk, compression_value, feat};
+use super::regs::{
+    DeviceState, MAX_THROUGHPUT_BPS, MIN_THROUGHPUT_BPS, chunk, compression_value, feat,
+};
 use crate::frame::PayloadKind;
 
 /// PFNC pixel format values (verify per camera).
@@ -566,8 +568,8 @@ pub fn generate(state: &DeviceState) -> String {
         "Standard",
         "The bandwidth that all streams share, in bits per second.",
         "DeviceLinkThroughputLimitReg",
-        Some("1000000"),
-        Some("4000000000"),
+        Some(&MIN_THROUGHPUT_BPS.to_string()),
+        Some(&MAX_THROUGHPUT_BPS.to_string()),
         Some("bps"),
         false,
     );

@@ -16,6 +16,10 @@ use crate::frame::{PayloadKind, SourceStats, VideoMode, mode_is_valid, nearest_r
 use crate::ptp::{DeviceClock, PtpReport, PtpState};
 
 /// The device-level feature registers.
+/// The range of DeviceLinkThroughputLimit, in bits per second. The register has 32 bits.
+pub const MIN_THROUGHPUT_BPS: u32 = 1_000_000;
+pub const MAX_THROUGHPUT_BPS: u32 = 4_000_000_000;
+
 pub mod feat {
     /// DeviceFirmwareVersion, a 32-byte string.
     pub const FIRMWARE_VERSION: u32 = 0x0001_0000;
@@ -703,21 +707,22 @@ impl DeviceState {
         })
     }
 
-    /// Writes `data` at `addr`, one 32-bit register at a time.
+    /// Writes `data` at `addr`, one 32-bit register at a time. An error stops the write, and the
+    /// registers before it keep their new values. So `effects` also gets their effects then.
     pub fn write_mem(
         &mut self,
         addr: u32,
         data: &[u8],
         monotonic_ns: u64,
-    ) -> RegResult<Vec<Effect>> {
+        effects: &mut Vec<Effect>,
+    ) -> RegResult<()> {
         if addr % 4 != 0 || data.len() % 4 != 0 {
             return Err(status::BAD_ALIGNMENT);
         }
         // A string register takes the bytes as they are.
-        if let Some(effects) = self.write_string(addr, data)? {
-            return Ok(effects);
+        if self.write_string(addr, data)?.is_some() {
+            return Ok(());
         }
-        let mut effects = Vec::new();
         for (i, w) in data.chunks(4).enumerate() {
             let v = u32::from_be_bytes(w.try_into().unwrap());
             for e in self.write_u32(addr + 4 * i as u32, v, monotonic_ns)? {
@@ -726,7 +731,7 @@ impl DeviceState {
                 }
             }
         }
-        Ok(effects)
+        Ok(())
     }
 
     fn write_string(&mut self, addr: u32, data: &[u8]) -> RegResult<Option<Vec<Effect>>> {
@@ -778,7 +783,7 @@ impl DeviceState {
             }
             reg::CCP => unreachable!("the GVCP server handles CCP"),
             feat::THROUGHPUT_LIMIT => {
-                self.throughput_limit_bps = v.clamp(1_000_000, 10_000_000_000u64 as u32);
+                self.throughput_limit_bps = v.clamp(MIN_THROUGHPUT_BPS, MAX_THROUGHPUT_BPS);
                 Ok((0..self.n_channels()).map(Effect::ChannelChanged).collect())
             }
             feat::THROUGHPUT_LIMIT_MODE => {
@@ -1305,13 +1310,27 @@ pub(crate) mod tests {
         let bits = 60.0f64.to_bits();
         let mut data = (bits >> 32).to_be_bytes()[4..].to_vec();
         data.extend_from_slice(&(bits as u32).to_be_bytes());
-        let e = s.write_mem(b + feat::FRAME_RATE, &data, 0).unwrap();
+        let mut e = Vec::new();
+        s.write_mem(b + feat::FRAME_RATE, &data, 0, &mut e).unwrap();
         assert_eq!(e, vec![Effect::ModeChanged(0)]);
         assert_eq!(s.sources[0].fps, 60.0);
         assert_eq!(
             s.read_u32(b + feat::PAYLOAD_SIZE),
             Ok(1920 * 1080 * 2 + 4096)
         );
+    }
+
+    #[test]
+    fn the_throughput_limit_takes_each_value_of_its_range() {
+        let mut s = sample_state(1);
+        for (write, read) in [
+            (2_500_000_000, 2_500_000_000),
+            (u32::MAX, MAX_THROUGHPUT_BPS),
+            (0, MIN_THROUGHPUT_BPS),
+        ] {
+            s.write_u32(feat::THROUGHPUT_LIMIT, write, 0).unwrap();
+            assert_eq!(s.read_u32(feat::THROUGHPUT_LIMIT), Ok(read));
+        }
     }
 
     #[test]

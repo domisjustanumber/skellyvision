@@ -32,6 +32,16 @@ pub enum PayloadKind {
     H264,
 }
 
+impl PayloadKind {
+    /// The file extension of a saved frame.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::H264 => "h264",
+        }
+    }
+}
+
 /// One frame from a camera, with its timing.
 #[derive(Debug, Clone)]
 pub struct Frame {

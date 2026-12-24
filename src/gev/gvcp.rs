@@ -246,13 +246,10 @@ pub fn handle(
                     // CCP changes only through WRITEREG.
                     Err(status::ACCESS_DENIED)
                 } else {
-                    state.write_mem(addr, data, rx_monotonic_ns)
+                    state.write_mem(addr, data, rx_monotonic_ns, &mut out.effects)
                 };
                 let (st, written) = match r {
-                    Ok(e) => {
-                        out.effects = e;
-                        (status::SUCCESS, data.len() as u16)
-                    }
+                    Ok(()) => (status::SUCCESS, data.len() as u16),
                     Err(e) => (e, 0),
                 };
                 let mut p = vec![0, 0];
@@ -524,6 +521,24 @@ mod tests {
         assert_eq!(&r[2..4], &cmd::DISCOVERY_ACK.to_be_bytes());
         assert_eq!(r.len(), 8 + 0xF8);
         assert_eq!(&r[6..8], &[0, 1]);
+    }
+
+    #[test]
+    fn a_writemem_that_fails_keeps_the_effects_of_the_registers_before() {
+        let mut s = sample_state(1);
+        let a = A.parse().unwrap();
+        handle(&mut s, a, &writereg(reg::CCP, CCP_CONTROL), 0);
+        // AcquisitionStart = 1, AcquisitionStop = 0, then the read-only ImageCompressionMode.
+        let mut p = (feat::SOURCE_BASE + feat::ACQUISITION_START)
+            .to_be_bytes()
+            .to_vec();
+        for v in [1u32, 0, 0] {
+            p.extend_from_slice(&v.to_be_bytes());
+        }
+        let o = handle(&mut s, a, &command(cmd::WRITEMEM, 8, &p), 0);
+        assert_eq!(status_of(&o.reply.unwrap()), status::WRITE_PROTECT);
+        assert!(s.sources[0].acquiring);
+        assert_eq!(o.effects, vec![Effect::StartAcquisition(0)]);
     }
 
     #[test]
