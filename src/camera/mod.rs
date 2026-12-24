@@ -237,7 +237,7 @@ pub fn spawn_runner(parts: RunnerParts) -> SourceRunner {
 
 /// How long a streaming camera can give no frame before the bridge opens it again: 10 frames, and
 /// 2 s or more.
-fn stall_limit(p: &StartParams) -> Duration {
+pub fn stall_limit(p: &StartParams) -> Duration {
     let frame_s = (1.0 / p.fps.max(0.1)).max(p.controls.exposure_us * 1e-6);
     Duration::from_secs_f64((10.0 * frame_s).clamp(2.0, 100.0))
 }

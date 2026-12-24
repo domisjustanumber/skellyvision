@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use super::map::*;
 use super::source::{ModeEntry, SourceRegs, device_mode_list};
+use crate::encode::EncoderSettings;
 use crate::frame::SourceStats;
 use crate::gev::consts::*;
 use crate::ptp::{DeviceClock, PtpReport, PtpState};
@@ -571,6 +572,21 @@ impl DeviceState {
     /// The share of the throughput limit for one stream, in bytes per second, or `None` when
     /// the limit is off.
     pub fn stream_share_bytes_per_s(&self) -> Option<u64> {
+        self.share_bytes_per_s(|s| s.acquiring)
+    }
+
+    /// The settings for the encoder of a source, with its bitrate not above the share of the
+    /// stream (spec phase2-csi.md, section 4). An encoder keeps its settings while it runs, and a
+    /// receiver starts the streams one after the other, so this is the share with all of them.
+    pub fn encoder_settings(&self, source: usize) -> EncoderSettings {
+        let mut e = self.sources[source].encoder;
+        if let Some(share) = self.share_bytes_per_s(|_| true) {
+            e.max_bitrate_bps = e.max_bitrate_bps.min(share * 8);
+        }
+        e
+    }
+
+    fn share_bytes_per_s(&self, streams: impl Fn(&SourceRegs) -> bool) -> Option<u64> {
         if !self.throughput_limit_on {
             return None;
         }
@@ -580,7 +596,7 @@ impl DeviceState {
             .iter()
             .zip(&self.camera_status)
             .filter(|(s, status)| {
-                s.acquiring && status.load(Ordering::Relaxed) != CameraStatus::Absent as u32
+                streams(s) && status.load(Ordering::Relaxed) != CameraStatus::Absent as u32
             })
             .count()
             .max(1);
@@ -717,6 +733,21 @@ pub(crate) mod tests {
             (0..n).map(|_| Arc::new(AtomicU32::new(1))).collect(),
             900_000_000,
         )
+    }
+
+    #[test]
+    fn the_encoder_bitrate_is_not_above_the_share_of_the_stream() {
+        let mut s = sample_state(4);
+        assert_eq!(s.encoder_settings(0).max_bitrate_bps, 200_000_000);
+        s.write_u32(feat::THROUGHPUT_LIMIT, 400_000_000, 0).unwrap();
+        // Also for the first stream that starts.
+        s.sources[0].acquiring = true;
+        assert_eq!(s.encoder_settings(0).max_bitrate_bps, 100_000_000);
+        s.camera_status[3].store(CameraStatus::Absent as u32, Ordering::Relaxed);
+        s.camera_status[2].store(CameraStatus::Absent as u32, Ordering::Relaxed);
+        assert_eq!(s.encoder_settings(0).max_bitrate_bps, 200_000_000);
+        s.sources[1].encoder.max_bitrate_bps = 50_000_000;
+        assert_eq!(s.encoder_settings(1).max_bitrate_bps, 50_000_000);
     }
 
     #[test]

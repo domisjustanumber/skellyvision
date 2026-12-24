@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::camera::skips::SkipCounter;
-use crate::camera::{Camera, Controls, StartParams, open_camera};
+use crate::camera::{Camera, Controls, StartParams, open_camera, stall_limit};
 use crate::config::{CameraConfig, CameraSource, CsiSource, UvcAddress, UvcSource};
 use crate::encode::EncoderSettings;
 use crate::frame::{TimestampSource, nearest_rate};
@@ -124,7 +124,7 @@ fn capture(
             "sequence,arrival_ns,timestamp_ns,source,pts,scr_stc,scr_sof,jpeg_bytes"
         )?;
     }
-    cam.start(&StartParams {
+    let params = StartParams {
         width: w,
         height: h,
         fps,
@@ -134,7 +134,8 @@ fn capture(
             exposure_auto: a.exposure_auto,
         },
         encoder,
-    })?;
+    };
+    cam.start(&params)?;
     log::info!(
         "recording {} frames of {w}x{h} at {fps} fps from {:?}",
         a.frames,
@@ -147,11 +148,15 @@ fn capture(
     let mut skips = SkipCounter::default();
     let mut gaps = 0u64;
     let t0 = Instant::now();
+    let mut last_frame = t0;
     while sizes.len() < a.frames && !stop.load(Ordering::Relaxed) {
-        let Some(f) = cam.next_frame(Duration::from_secs(2))? else {
-            log::warn!("no frame for 2 s");
+        let Some(f) = cam.next_frame(Duration::from_millis(500))? else {
+            if last_frame.elapsed() > stall_limit(&params) {
+                bail!("no frame for {:.1} s", last_frame.elapsed().as_secs_f64());
+            }
             continue;
         };
+        last_frame = Instant::now();
         gaps += skips.add(f.sequence);
         if f.timestamp_source == TimestampSource::Recovered {
             recovered += 1;

@@ -190,7 +190,7 @@ impl StreamControl for Streams {
                                 height: s.height,
                                 fps: s.fps,
                                 controls: controls_of(s),
-                                encoder: s.encoder,
+                                encoder: st.encoder_settings(i),
                             },
                             st.channels[i].destination(),
                         )

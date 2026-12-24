@@ -40,10 +40,6 @@ use crate::frame::{Frame, PayloadKind, UvcDebug};
 const FIRST: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 
-/// A camera that sends no frame for this long while streaming is lost. It also limits the
-/// wait for the first frame.
-const FRAME_LIMIT: Duration = Duration::from_secs(5);
-
 /// The sample time of Media Foundation is used only when it is at most this much earlier than
 /// the arrival time (as in SkellyCam).
 const SAMPLE_TIME_LIMIT_NS: u64 = 200_000_000;
@@ -344,7 +340,6 @@ pub struct MfCamera {
     timer: FrameTimer,
     streaming: bool,
     sequence: u64,
-    last_frame_at: Instant,
     sample_time_ok: bool,
     metadata_reported: bool,
     /// A call did not end in time: the objects are left alone, and the camera is lost.
@@ -431,7 +426,6 @@ impl MfCamera {
             ),
             streaming: false,
             sequence: 0,
-            last_frame_at: Instant::now(),
             sample_time_ok: true,
             metadata_reported: false,
             hung: false,
@@ -603,7 +597,6 @@ impl Camera for MfCamera {
             return Err(self.note(e));
         }
         self.streaming = true;
-        self.last_frame_at = Instant::now();
         log::debug!(
             "camera {:?}: native type {} ({}x{} at {} fps)",
             self.info.camera_id,
@@ -703,7 +696,6 @@ impl Camera for MfCamera {
             let left = end.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
                 Ok(Event::Sample(s)) => {
-                    self.last_frame_at = Instant::now();
                     if s.data.is_empty() {
                         continue;
                     }
@@ -716,14 +708,7 @@ impl Camera for MfCamera {
                     bail!("{why}");
                 }
                 Ok(Event::Flushed) => continue,
-                Err(RecvTimeoutError::Timeout) => {
-                    if self.last_frame_at.elapsed() > FRAME_LIMIT {
-                        let why = format!("no frame for {} s", FRAME_LIMIT.as_secs());
-                        self.lost = Some(why.clone());
-                        bail!("{why}");
-                    }
-                    return Ok(None);
-                }
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
                 Err(RecvTimeoutError::Disconnected) => bail!("the reader callback is gone"),
             }
         }
