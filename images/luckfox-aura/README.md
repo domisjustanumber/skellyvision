@@ -46,8 +46,8 @@ python3 tools/build_aura_image.py --work ../aura-build
 ### Build on Windows
 
 You need Docker Desktop with Linux containers, Git for Windows and 60 GB of free space for Docker. A Linux
-system in WSL is not necessary. The route has a test with the same Docker commands on Linux. It has no test
-on Windows yet.
+system in WSL is not necessary. The first build took 53 minutes on one Windows 11 computer with 28 CPUs
+([ADR-78A4](../../decisions/entries/78A4-the-aura-image-builds-on-windows.md)).
 
 1. Clone the repository.
 2. In the Command Prompt or in PowerShell, run this command in the repository:
