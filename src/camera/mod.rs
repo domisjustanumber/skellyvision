@@ -576,16 +576,17 @@ mod tests {
             status.load(Ordering::Relaxed),
             CameraStatus::Streaming as u32
         );
+        // Quit waits for the thread, so the counts below do not move.
+        r.send(SourceCmd::Stop);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(status.load(Ordering::Relaxed), CameraStatus::Ready as u32);
+        r.quit();
         let captured = stats.frames_captured.load(Ordering::Relaxed);
         assert!(captured >= 10, "captured {captured}");
         // Nobody takes from the queue, so all but 2 are dropped.
         assert_eq!(stats.frames_dropped.load(Ordering::Relaxed), captured - 2);
         let f = queue.pop(Duration::from_millis(10)).unwrap();
         assert_eq!(f.exposure_us, 500.0);
-        r.send(SourceCmd::Stop);
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(status.load(Ordering::Relaxed), CameraStatus::Ready as u32);
-        r.quit();
     }
 
     /// A camera that fails its first start, or gives no frame after its start.
