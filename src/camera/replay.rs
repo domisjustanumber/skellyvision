@@ -8,35 +8,137 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use super::encoded::RawFrame;
 use super::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::{monotonic_ns, sleep_until_ns};
 use crate::frame::{Frame, PayloadKind, TimestampSource, VideoMode};
 
-/// The JPEG files of a folder, in name order. At most `limit` files are read.
-pub fn read_jpeg_folder(dir: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
+/// The files of a folder with one of the extensions, in name order: the path and the bytes. At most
+/// `limit` files are read.
+pub(super) fn read_folder(
+    dir: &Path,
+    extensions: &[&str],
+    limit: usize,
+) -> Result<Vec<(PathBuf, Vec<u8>)>> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .with_context(|| format!("read the folder {}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+            let e = p.extension().and_then(|e| e.to_str()).unwrap_or_default();
+            extensions.iter().any(|x| e.eq_ignore_ascii_case(x))
         })
         .collect();
     paths.sort();
     paths.truncate(limit);
-    let mut out = Vec::with_capacity(paths.len());
-    for p in &paths {
-        let d = std::fs::read(p).with_context(|| format!("read {}", p.display()))?;
+    if paths.is_empty() {
+        bail!("no .{} files in {}", extensions[0], dir.display());
+    }
+    paths
+        .into_iter()
+        .map(|p| {
+            let d = std::fs::read(&p).with_context(|| format!("read {}", p.display()))?;
+            Ok((p, d))
+        })
+        .collect()
+}
+
+/// The JPEG files of a folder, in name order. At most `limit` files are read.
+pub fn read_jpeg_folder(dir: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    for (p, d) in read_folder(dir, &["jpg", "jpeg"], limit)? {
         if d.len() < 4 || d[0] != 0xFF || d[1] != 0xD8 {
             bail!("{} is not a JPEG file", p.display());
         }
         out.push(d);
     }
-    if out.is_empty() {
-        bail!("no .jpg files in {}", dir.display());
-    }
     Ok(out)
+}
+
+/// The facts of a camera that replays the folder `dir`, with one mode.
+pub(super) fn replay_info(
+    model: &str,
+    dir: &Path,
+    (width, height): (u32, u32),
+    rates: &[f64],
+    payload: PayloadKind,
+) -> CameraInfo {
+    let mut fps = match rates {
+        [] => vec![30.0],
+        _ => rates.to_vec(),
+    };
+    fps.sort_by(|a, b| b.total_cmp(a));
+    CameraInfo {
+        model: model.into(),
+        serial: dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        modes: vec![VideoMode { width, height, fps }],
+        exposure_range: (1.0, 1_000_000.0),
+        exposure_steps_us: Vec::new(),
+        gain_range: (0.0, 100.0),
+        usb_port: None,
+        device: Some(dir.to_path_buf()),
+        camera_id: None,
+        payload,
+    }
+}
+
+/// Gives the frames of a replay their times.
+#[derive(Default)]
+pub(super) struct Schedule {
+    /// The time from one frame to the next. `None` while the camera does not stream.
+    interval_ns: Option<u64>,
+    next_ns: u64,
+    sequence: u64,
+    pub controls: Controls,
+}
+
+impl Schedule {
+    pub fn start(&mut self, params: &StartParams) {
+        *self = Self {
+            interval_ns: Some((1e9 / params.fps.max(0.1)) as u64),
+            next_ns: monotonic_ns(),
+            sequence: 0,
+            controls: params.controls.clone(),
+        };
+    }
+
+    pub fn stop(&mut self) {
+        self.interval_ns = None;
+    }
+
+    /// Waits at most `timeout` for the time of the next frame. The scheduled time is the end of
+    /// its exposure.
+    pub fn next(&mut self, timeout: Duration, source: TimestampSource) -> Option<RawFrame> {
+        let Some(interval) = self.interval_ns else {
+            std::thread::sleep(timeout);
+            return None;
+        };
+        let end = monotonic_ns() + timeout.as_nanos() as u64;
+        if self.next_ns > end {
+            sleep_until_ns(end);
+            return None;
+        }
+        sleep_until_ns(self.next_ns);
+        let now = monotonic_ns();
+        let exposure_ns = (self.controls.exposure_us * 1000.0) as u64;
+        let f = RawFrame {
+            sequence: self.sequence,
+            timestamp_ns: self.next_ns.saturating_sub(exposure_ns),
+            timestamp_source: source,
+            exposure_us: self.controls.exposure_us,
+            gain: self.controls.gain,
+            arrival_ns: now,
+        };
+        self.sequence += 1;
+        self.next_ns += interval;
+        // After a long stall, do not send a burst to catch up.
+        if self.next_ns + 4 * interval < now {
+            self.next_ns = now;
+        }
+        Some(f)
+    }
 }
 
 /// The width and height in the first SOF marker of a JPEG.
@@ -77,52 +179,18 @@ pub fn jpeg_dimensions(d: &[u8]) -> Option<(u32, u32)> {
 pub struct ReplayCamera {
     info: CameraInfo,
     files: Vec<Vec<u8>>,
-    params: Option<StartParams>,
-    controls: Controls,
-    next_ns: u64,
-    sequence: u64,
+    schedule: Schedule,
 }
 
 impl ReplayCamera {
     pub fn open(dir: &Path, rates: &[f64]) -> Result<Self> {
         let files = read_jpeg_folder(dir, 5000)?;
-        let (w, h) = jpeg_dimensions(&files[0])
+        let size = jpeg_dimensions(&files[0])
             .with_context(|| format!("no frame size in the first JPEG of {}", dir.display()))?;
-        let mut fps: Vec<f64> = if rates.is_empty() {
-            vec![30.0]
-        } else {
-            rates.to_vec()
-        };
-        fps.sort_by(|a, b| b.total_cmp(a));
         Ok(Self {
-            info: CameraInfo {
-                model: "Replay".into(),
-                serial: dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                modes: vec![VideoMode {
-                    width: w,
-                    height: h,
-                    fps,
-                }],
-                exposure_range: (1.0, 1_000_000.0),
-                exposure_steps_us: Vec::new(),
-                gain_range: (0.0, 100.0),
-                usb_port: None,
-                device: Some(dir.to_path_buf()),
-                camera_id: None,
-                payload: PayloadKind::Jpeg,
-            },
+            info: replay_info("Replay", dir, size, rates, PayloadKind::Jpeg),
             files,
-            params: None,
-            controls: Controls {
-                exposure_us: 1000.0,
-                gain: 0.0,
-                exposure_auto: false,
-            },
-            next_ns: 0,
-            sequence: 0,
+            schedule: Schedule::default(),
         })
     }
 }
@@ -133,56 +201,25 @@ impl Camera for ReplayCamera {
     }
 
     fn start(&mut self, params: &StartParams) -> Result<()> {
-        self.controls = params.controls.clone();
-        self.params = Some(params.clone());
-        self.sequence = 0;
-        self.next_ns = monotonic_ns();
+        self.schedule.start(params);
         Ok(())
     }
 
     fn stop(&mut self) {
-        self.params = None;
+        self.schedule.stop();
     }
 
     fn apply(&mut self, controls: &Controls) -> Result<()> {
-        self.controls = controls.clone();
+        self.schedule.controls = controls.clone();
         Ok(())
     }
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>> {
-        let Some(p) = &self.params else {
-            std::thread::sleep(timeout);
+        let Some(f) = self.schedule.next(timeout, TimestampSource::Recovered) else {
             return Ok(None);
         };
-        let now = monotonic_ns();
-        if self.next_ns > now + timeout.as_nanos() as u64 {
-            sleep_until_ns(now + timeout.as_nanos() as u64);
-            return Ok(None);
-        }
-        sleep_until_ns(self.next_ns);
-        let interval = (1e9 / p.fps.max(0.1)) as u64;
-        let i = (self.sequence as usize) % self.files.len();
-        // Start of exposure: one exposure before the end, which is the scheduled time.
-        let exposure_ns = (self.controls.exposure_us * 1000.0) as u64;
-        let f = Frame {
-            sequence: self.sequence,
-            kind: PayloadKind::Jpeg,
-            data: self.files[i].clone(),
-            timestamp_ns: self.next_ns.saturating_sub(exposure_ns),
-            timestamp_source: TimestampSource::Recovered,
-            exposure_us: self.controls.exposure_us,
-            gain: self.controls.gain,
-            arrival_ns: monotonic_ns(),
-            uvc_debug: None,
-        };
-        self.sequence += 1;
-        self.next_ns += interval;
-        // After a long stall, do not send a burst to catch up.
-        let now = monotonic_ns();
-        if self.next_ns + 4 * interval < now {
-            self.next_ns = now;
-        }
-        Ok(Some(f))
+        let data = self.files[f.sequence as usize % self.files.len()].clone();
+        Ok(Some(f.with_data(PayloadKind::Jpeg, data)))
     }
 }
 

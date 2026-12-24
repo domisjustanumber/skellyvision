@@ -59,7 +59,7 @@ pub mod feat {
     pub const ACQUISITION_STOP: u32 = 0x34;
     /// ImageCompressionMode: 1 = JPEG (a UVC camera), 2 = H264 (an encoding source).
     pub const COMPRESSION_MODE: u32 = 0x38;
-    /// BridgeCameraStatus: see [`super::CameraStatus`].
+    /// BridgeCameraStatus: see [`crate::frame::CameraStatus`].
     pub const CAMERA_STATUS: u32 = 0x3C;
     pub const FRAMES_CAPTURED: u32 = 0x40;
     pub const FRAMES_SENT: u32 = 0x48;

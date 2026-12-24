@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use gige_bridge::app::Bridge;
 use gige_bridge::client::{self, Controller, StreamReceiver};
 use gige_bridge::config::Config;
-use gige_bridge::gev::regs::{CameraStatus, feat};
+use gige_bridge::frame::CameraStatus;
+use gige_bridge::gev::regs::feat;
 
 use common::StopOnDrop;
 

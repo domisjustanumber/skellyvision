@@ -3,16 +3,16 @@
 //! for a CSI camera: each picture is the luma plane of an NV12 picture with flat chroma, and
 //! its timestamp source is "CSI frame start".
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use super::encoded::{RawCamera, RawFrame, arrival_now};
+use super::encoded::{RawCamera, RawFrame};
+use super::replay::{Schedule, read_folder, replay_info};
 use super::{CameraInfo, Controls, StartParams};
-use crate::clock::{monotonic_ns, sleep_until_ns};
 use crate::encode::{Nv12Layout, PictureData};
-use crate::frame::{PayloadKind, TimestampSource, VideoMode};
+use crate::frame::{PayloadKind, TimestampSource};
 
 /// One 8-bit greyscale image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,20 +79,8 @@ pub fn write_pgm(img: &GreyImage) -> Vec<u8> {
 /// The PGM files of a folder, in name order. At most `limit` files are read. All must have the
 /// size of the first.
 pub fn read_pgm_folder(dir: &Path, limit: usize) -> Result<Vec<GreyImage>> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| format!("read the folder {}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("pgm"))
-        })
-        .collect();
-    paths.sort();
-    paths.truncate(limit);
-    let mut out: Vec<GreyImage> = Vec::with_capacity(paths.len());
-    for p in &paths {
-        let d = std::fs::read(p).with_context(|| format!("read {}", p.display()))?;
+    let mut out: Vec<GreyImage> = Vec::new();
+    for (p, d) in read_folder(dir, &["pgm"], limit)? {
         let img = parse_pgm(&d).with_context(|| format!("read {}", p.display()))?;
         if let Some(first) = out.first() {
             if (img.width, img.height) != (first.width, first.height) {
@@ -100,9 +88,6 @@ pub fn read_pgm_folder(dir: &Path, limit: usize) -> Result<Vec<GreyImage>> {
             }
         }
         out.push(img);
-    }
-    if out.is_empty() {
-        bail!("no .pgm files in {}", dir.display());
     }
     Ok(out)
 }
@@ -113,54 +98,20 @@ pub struct Y8Replay {
     images: Vec<GreyImage>,
     layout: Nv12Layout,
     nv12: Vec<u8>,
-    fps: Option<f64>,
-    controls: Controls,
-    next_ns: u64,
-    sequence: u64,
+    schedule: Schedule,
 }
 
 impl Y8Replay {
     pub fn open(dir: &Path, rates: &[f64]) -> Result<Self> {
         let images = read_pgm_folder(dir, 2000)?;
         let (w, h) = (images[0].width, images[0].height);
-        let mut fps: Vec<f64> = if rates.is_empty() {
-            vec![30.0]
-        } else {
-            rates.to_vec()
-        };
-        fps.sort_by(|a, b| b.total_cmp(a));
         let layout = Nv12Layout::new(w, h, 0);
         Ok(Self {
-            info: CameraInfo {
-                model: "Y8 replay".into(),
-                serial: dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                modes: vec![VideoMode {
-                    width: w,
-                    height: h,
-                    fps,
-                }],
-                exposure_range: (1.0, 1_000_000.0),
-                exposure_steps_us: Vec::new(),
-                gain_range: (0.0, 100.0),
-                usb_port: None,
-                device: Some(dir.to_path_buf()),
-                camera_id: None,
-                payload: PayloadKind::H264,
-            },
+            info: replay_info("Y8 replay", dir, (w, h), rates, PayloadKind::H264),
             images,
             layout,
             nv12: layout.blank(),
-            fps: None,
-            controls: Controls {
-                exposure_us: 1000.0,
-                gain: 0.0,
-                exposure_auto: false,
-            },
-            next_ns: 0,
-            sequence: 0,
+            schedule: Schedule::default(),
         })
     }
 }
@@ -180,19 +131,16 @@ impl RawCamera for Y8Replay {
                 params.height
             );
         }
-        self.controls = params.controls.clone();
-        self.fps = Some(params.fps);
-        self.sequence = 0;
-        self.next_ns = monotonic_ns();
+        self.schedule.start(params);
         Ok(self.layout)
     }
 
     fn stop(&mut self) {
-        self.fps = None;
+        self.schedule.stop();
     }
 
     fn apply(&mut self, controls: &Controls) -> Result<()> {
-        self.controls = controls.clone();
+        self.schedule.controls = controls.clone();
         Ok(())
     }
 
@@ -201,37 +149,14 @@ impl RawCamera for Y8Replay {
         timeout: Duration,
         f: &mut dyn FnMut(RawFrame, PictureData<'_>) -> Result<()>,
     ) -> Result<bool> {
-        let Some(fps) = self.fps else {
-            std::thread::sleep(timeout);
+        // As for a CSI camera: the scheduled time is the frame start, after the exposure.
+        let Some(meta) = self.schedule.next(timeout, TimestampSource::CsiFrameStart) else {
             return Ok(false);
         };
-        let now = monotonic_ns();
-        if self.next_ns > now + timeout.as_nanos() as u64 {
-            sleep_until_ns(now + timeout.as_nanos() as u64);
-            return Ok(false);
-        }
-        sleep_until_ns(self.next_ns);
-        let interval = (1e9 / fps.max(0.1)) as u64;
-        let img = &self.images[(self.sequence as usize) % self.images.len()];
+        let img = &self.images[meta.sequence as usize % self.images.len()];
         self.layout
             .put_luma(&mut self.nv12, &img.pixels, img.width as usize)?;
-        // As for a CSI camera: the scheduled time is the frame start, after the exposure.
-        let exposure_ns = (self.controls.exposure_us * 1000.0) as u64;
-        let meta = RawFrame {
-            sequence: self.sequence,
-            timestamp_ns: self.next_ns.saturating_sub(exposure_ns),
-            timestamp_source: TimestampSource::CsiFrameStart,
-            exposure_us: self.controls.exposure_us,
-            gain: self.controls.gain,
-            arrival_ns: arrival_now(),
-        };
         f(meta, PictureData::Cpu(&self.nv12))?;
-        self.sequence += 1;
-        self.next_ns += interval;
-        let now = monotonic_ns();
-        if self.next_ns + 4 * interval < now {
-            self.next_ns = now;
-        }
         Ok(true)
     }
 }

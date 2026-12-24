@@ -39,8 +39,9 @@ use anyhow::{Result, bail};
 
 use crate::config::{CameraConfig, CameraSource, UvcSource};
 use crate::encode::{EncoderKind, EncoderSettings, new_encoder};
-use crate::frame::{Frame, FrameQueue, PayloadKind, SourceStats, TimestampSource, VideoMode};
-use crate::gev::regs::CameraStatus;
+use crate::frame::{
+    CameraStatus, Frame, FrameQueue, PayloadKind, SourceStats, TimestampSource, VideoMode,
+};
 use skips::{SkipCounter, SkipLog};
 
 /// What the bridge knows about a camera when it opens it.
@@ -141,7 +142,7 @@ fn encoder_kind(cfg: &CameraConfig) -> Result<EncoderKind> {
 }
 
 /// Exposure and gain as GenICam sets them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Controls {
     pub exposure_us: f64,
     pub gain: f64,

@@ -21,6 +21,18 @@ pub enum TimestampSource {
     CsiFrameStart = 3,
 }
 
+/// The state of the camera of a source, as `BridgeCameraStatus` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum CameraStatus {
+    Absent = 0,
+    Ready = 1,
+    Streaming = 2,
+    /// A different camera model is on the port. It stays an error until restart.
+    WrongModel = 3,
+    Error = 4,
+}
+
 /// What the bytes of a [`Frame`] are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
 pub enum PayloadKind {

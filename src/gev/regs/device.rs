@@ -8,21 +8,9 @@ use std::time::Instant;
 use super::map::*;
 use super::source::{ModeEntry, SourceRegs, device_mode_list};
 use crate::encode::EncoderSettings;
-use crate::frame::SourceStats;
+use crate::frame::{CameraStatus, SourceStats};
 use crate::gev::consts::*;
 use crate::ptp::{DeviceClock, PtpReport, PtpState};
-
-/// The state of the camera of a source, as `BridgeCameraStatus` reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub enum CameraStatus {
-    Absent = 0,
-    Ready = 1,
-    Streaming = 2,
-    /// A different camera model is on the port. It stays an error until restart.
-    WrongModel = 3,
-    Error = 4,
-}
 
 /// What the device tells the rest of the bridge after a write.
 #[derive(Debug, Clone, PartialEq, Eq)]
