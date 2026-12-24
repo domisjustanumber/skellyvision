@@ -9,14 +9,16 @@
 //! released viva-genicam does not assemble JPEG frames. Packet resend for JPEG blocks is tested in
 //! the fork with its simulated device.
 
+mod common;
+
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gige_bridge::app::Bridge;
 use gige_bridge::config::Config;
 use viva_genicam::{StreamOptions, blocking, gige};
+
+use common::StopOnDrop;
 
 /// A JPEG-shaped file: SOI, SOF0 with the size, filler, EOI. The bridge never decodes.
 fn fake_jpeg(w: u16, h: u16, len: usize) -> Vec<u8> {
@@ -82,13 +84,6 @@ fps = 30
     .unwrap();
     let bridge = Bridge::start(&cfg).unwrap();
     let gvcp = bridge.gvcp_addr();
-    // Stop the bridge also when an assert fails, so a failure does not hang the test.
-    struct StopOnDrop(Arc<AtomicBool>);
-    impl Drop for StopOnDrop {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
 
     std::thread::scope(|s| {
         let _stop = StopOnDrop(bridge.stop_handle());
