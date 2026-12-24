@@ -239,7 +239,7 @@ pub fn spawn_runner(parts: RunnerParts) -> SourceRunner {
     let name = format!("source-{}", parts.index);
     let handle = std::thread::Builder::new()
         .name(name)
-        .spawn(move || run(parts, rx))
+        .spawn(move || Runner::new(parts).run(rx))
         .expect("spawn the source thread");
     SourceRunner {
         tx,
@@ -254,39 +254,111 @@ fn stall_limit(p: &StartParams) -> Duration {
     Duration::from_secs_f64((10.0 * frame_s).clamp(2.0, 100.0))
 }
 
-fn set_status(s: &AtomicU32, v: CameraStatus) {
-    s.store(v as u32, Ordering::Relaxed);
+/// The state of a source. `BridgeCameraStatus` comes only from it.
+enum State {
+    /// No camera. The runner looks for it each second.
+    Absent,
+    /// The camera did not start. The runner opens it again.
+    Failed,
+    /// A camera of this other model is there.
+    WrongModel(String),
+    Idle(Box<dyn Camera>),
+    Streaming {
+        camera: Box<dyn Camera>,
+        last_frame: Instant,
+        skips: SkipCounter,
+    },
 }
 
-fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
-    let RunnerParts {
-        index,
-        mut camera,
-        opener,
-        expected_model,
-        appeared,
-        queue,
-        stats,
-        status,
-    } = p;
-    let mut wanted: Option<StartParams> = None;
-    let mut streaming = false;
-    let mut last_try = Instant::now();
-    let mut last_frame = Instant::now();
-    let mut start_error = String::new();
-    let mut skips = SkipCounter::default();
-    let mut skip_log = SkipLog::default();
-    set_status(
-        &status,
-        if camera.is_some() {
-            CameraStatus::Ready
-        } else {
-            CameraStatus::Absent
-        },
-    );
-    loop {
-        // Commands. Wait for one only when there is nothing to read from a camera.
-        let cmd = if streaming && camera.is_some() {
+impl State {
+    fn status(&self) -> CameraStatus {
+        match self {
+            State::Absent => CameraStatus::Absent,
+            State::Failed => CameraStatus::Error,
+            State::WrongModel(_) => CameraStatus::WrongModel,
+            State::Idle(_) => CameraStatus::Ready,
+            State::Streaming { .. } => CameraStatus::Streaming,
+        }
+    }
+
+    fn camera(&mut self) -> Option<&mut Box<dyn Camera>> {
+        match self {
+            State::Idle(camera) | State::Streaming { camera, .. } => Some(camera),
+            _ => None,
+        }
+    }
+}
+
+struct Runner {
+    index: usize,
+    opener: Opener,
+    expected_model: Option<String>,
+    appeared: Arc<AtomicBool>,
+    queue: Arc<FrameQueue>,
+    stats: Arc<SourceStats>,
+    status: Arc<AtomicU32>,
+    state: State,
+    /// What the receiver wants: `None` while the source does not acquire.
+    wanted: Option<StartParams>,
+    /// When the runner last looked for the camera, or asked it whether it is there.
+    last_look: Instant,
+    start_error: String,
+    skip_log: SkipLog,
+}
+
+impl Runner {
+    fn new(p: RunnerParts) -> Self {
+        let mut r = Self {
+            index: p.index,
+            opener: p.opener,
+            expected_model: p.expected_model,
+            appeared: p.appeared,
+            queue: p.queue,
+            stats: p.stats,
+            status: p.status,
+            state: State::Absent,
+            wanted: None,
+            last_look: Instant::now(),
+            start_error: String::new(),
+            skip_log: SkipLog::default(),
+        };
+        r.enter(p.camera.map_or(State::Absent, State::Idle));
+        r
+    }
+
+    fn enter(&mut self, state: State) {
+        self.status.store(state.status() as u32, Ordering::Relaxed);
+        self.state = state;
+    }
+
+    /// Takes the state out, to move its camera to the next state. The status does not change.
+    fn take(&mut self) -> State {
+        std::mem::replace(&mut self.state, State::Absent)
+    }
+
+    /// The camera is gone, or it does not work. The runner looks for it again after a second.
+    fn lose(&mut self, state: State) {
+        self.last_look = Instant::now();
+        self.enter(state);
+    }
+
+    fn run(mut self, rx: Receiver<SourceCmd>) {
+        while self.take_command(&rx) {
+            if self.last_look.elapsed() >= Duration::from_secs(1) {
+                self.look();
+            }
+            self.start();
+            self.read();
+        }
+        if let Some(c) = self.state.camera() {
+            c.stop();
+        }
+    }
+
+    /// Does one command. It waits for one only when there is nothing to read from a camera.
+    /// Returns false when the runner must stop.
+    fn take_command(&mut self, rx: &Receiver<SourceCmd>) -> bool {
+        let cmd = if matches!(self.state, State::Streaming { .. }) {
             rx.try_recv().ok()
         } else {
             match rx.recv_timeout(Duration::from_millis(200)) {
@@ -296,127 +368,142 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
             }
         };
         match cmd {
-            Some(SourceCmd::Quit) => {
-                if let Some(c) = camera.as_mut() {
-                    c.stop();
-                }
-                return;
-            }
+            Some(SourceCmd::Quit) => return false,
             Some(SourceCmd::Start(params)) => {
-                wanted = Some(params);
-                streaming = false;
+                self.wanted = Some(params);
+                self.idle();
             }
             Some(SourceCmd::Stop) => {
-                wanted = None;
-                if streaming {
-                    if let Some(c) = camera.as_mut() {
-                        c.stop();
-                    }
+                self.wanted = None;
+                if let State::Streaming { camera, .. } = &mut self.state {
+                    camera.stop();
                 }
-                streaming = false;
-                if camera.is_some() {
-                    set_status(&status, CameraStatus::Ready);
-                }
+                self.idle();
             }
             Some(SourceCmd::Apply(ctrl)) => {
-                if let Some(w) = wanted.as_mut() {
+                if let Some(w) = self.wanted.as_mut() {
                     w.controls = ctrl.clone();
                 }
-                if let Some(c) = camera.as_mut() {
-                    if let Err(e) = c.apply(&ctrl) {
-                        log::warn!("source {index}: set exposure and gain failed: {e:#}");
-                    }
+                if let Some(Err(e)) = self.state.camera().map(|c| c.apply(&ctrl)) {
+                    log::warn!("source {}: set exposure and gain failed: {e:#}", self.index);
                 }
             }
             None => {}
         }
+        true
+    }
 
-        // Hot-plug: reopen a missing camera once a second.
-        if camera.is_none()
-            && !appeared.load(Ordering::Relaxed)
-            && last_try.elapsed() >= Duration::from_secs(1)
-        {
-            last_try = Instant::now();
-            match opener() {
-                Ok(c) if expected_model.is_none() => {
-                    log::info!(
-                        "source {index}: camera {} appeared. The bridge starts again to use it when no receiver has control",
-                        c.info().model
-                    );
-                    appeared.store(true, Ordering::Relaxed);
-                }
-                Ok(c) if expected_model.as_ref() == Some(&c.info().model) => {
-                    log::info!("source {index}: camera {} is back", c.info().model);
-                    set_status(&status, CameraStatus::Ready);
-                    camera = Some(c);
-                }
-                Ok(c) => {
-                    log::error!(
-                        "source {index}: found camera {:?}, expected {:?}. Restart the bridge to use it.",
-                        c.info().model,
-                        expected_model.as_deref().unwrap_or_default()
-                    );
-                    set_status(&status, CameraStatus::WrongModel);
-                }
-                Err(_) => set_status(&status, CameraStatus::Absent),
-            }
+    /// A streaming camera becomes idle.
+    fn idle(&mut self) {
+        match self.take() {
+            State::Streaming { camera, .. } => self.enter(State::Idle(camera)),
+            other => self.state = other,
         }
+    }
 
-        // A camera that does not stream gives no error when it is unplugged, so ask.
-        if !streaming && wanted.is_none() && last_try.elapsed() >= Duration::from_secs(1) {
-            if let Some(c) = &camera {
-                last_try = Instant::now();
-                if !c.is_present() {
-                    log::error!("source {index}: camera {} is gone", c.info().model);
-                    camera = None;
-                    set_status(&status, CameraStatus::Absent);
-                }
-            }
-        }
-
-        let Some(cam) = camera.as_mut() else {
-            continue;
-        };
-        if let (Some(params), false) = (&wanted, streaming) {
-            match cam.start(params) {
-                Ok(()) => {
-                    streaming = true;
-                    last_frame = Instant::now();
-                    skips = SkipCounter::default();
-                    start_error.clear();
-                    set_status(&status, CameraStatus::Streaming);
-                    log::info!(
-                        "source {index}: streaming {}x{} at {} fps",
-                        params.width,
-                        params.height,
-                        params.fps
-                    );
-                }
-                Err(e) => {
-                    // The USB bus can be busy for a short time. Open the camera again and retry.
-                    let e = format!("{e:#}");
-                    if e != start_error {
-                        log::error!("source {index}: start failed, trying again each second: {e}");
-                        start_error = e;
+    /// Looks for a camera that is not there, and asks an idle camera whether it is still there.
+    fn look(&mut self) {
+        let index = self.index;
+        match &self.state {
+            State::Streaming { .. } => {}
+            // A camera that does not stream gives no error when it is unplugged, so ask.
+            State::Idle(c) => {
+                if self.wanted.is_none() {
+                    self.last_look = Instant::now();
+                    if !c.is_present() {
+                        log::error!("source {index}: camera {} is gone", c.info().model);
+                        self.lose(State::Absent);
                     }
-                    set_status(&status, CameraStatus::Error);
-                    camera = None;
-                    last_try = Instant::now();
-                    continue;
+                }
+            }
+            _ if self.appeared.load(Ordering::Relaxed) => {}
+            _ => {
+                let found = (self.opener)();
+                self.last_look = Instant::now();
+                let Ok(camera) = found else {
+                    self.enter(State::Absent);
+                    return;
+                };
+                let model = camera.info().model.clone();
+                match &self.expected_model {
+                    None => {
+                        log::info!(
+                            "source {index}: camera {model} appeared. The bridge starts again to use it when no receiver has control"
+                        );
+                        self.appeared.store(true, Ordering::Relaxed);
+                    }
+                    Some(m) if *m == model => {
+                        log::info!("source {index}: camera {model} is back");
+                        self.enter(State::Idle(camera));
+                    }
+                    Some(m) => {
+                        if !matches!(&self.state, State::WrongModel(w) if *w == model) {
+                            log::error!(
+                                "source {index}: found camera {model:?}, expected {m:?}. Restart the bridge to use it."
+                            );
+                        }
+                        self.enter(State::WrongModel(model));
+                    }
                 }
             }
         }
-        if !streaming {
-            continue;
+    }
+
+    /// Starts an idle camera when the receiver wants its stream.
+    fn start(&mut self) {
+        let index = self.index;
+        let (State::Idle(camera), Some(params)) = (&mut self.state, &self.wanted) else {
+            return;
+        };
+        match camera.start(params) {
+            Ok(()) => {
+                log::info!(
+                    "source {index}: streaming {}x{} at {} fps",
+                    params.width,
+                    params.height,
+                    params.fps
+                );
+                self.start_error.clear();
+                if let State::Idle(camera) = self.take() {
+                    self.enter(State::Streaming {
+                        camera,
+                        last_frame: Instant::now(),
+                        skips: SkipCounter::default(),
+                    });
+                }
+            }
+            Err(e) => {
+                // The USB bus can be busy for a short time. Open the camera again and retry.
+                let e = format!("{e:#}");
+                if e != self.start_error {
+                    log::error!("source {index}: start failed, trying again each second: {e}");
+                    self.start_error = e;
+                }
+                self.lose(State::Failed);
+            }
         }
-        match cam.next_frame(Duration::from_millis(50)) {
+    }
+
+    /// Moves the next frame of a streaming camera to the send queue.
+    fn read(&mut self) {
+        let index = self.index;
+        let State::Streaming {
+            camera,
+            last_frame,
+            skips,
+        } = &mut self.state
+        else {
+            return;
+        };
+        match camera.next_frame(Duration::from_millis(50)) {
             Ok(Some(mut f)) => {
-                last_frame = Instant::now();
+                *last_frame = Instant::now();
+                let stats = &self.stats;
                 stats.frames_captured.fetch_add(1, Ordering::Relaxed);
                 let skipped = skips.add(f.sequence);
                 stats.frames_skipped.fetch_add(skipped, Ordering::Relaxed);
-                if let Some((n, of)) = skip_log.add(skipped, last_frame) {
-                    let i = cam.info();
+                if let Some((n, of)) = self.skip_log.add(skipped, *last_frame) {
+                    let i = camera.info();
                     log::warn!(
                         "source {index}: {:?} on port {} skipped {n} of the last {of} frames. \
                          A bad USB cable, hub or adapter can cause this, or a busy computer",
@@ -427,30 +514,28 @@ fn run(p: RunnerParts, rx: Receiver<SourceCmd>) {
                 if f.timestamp_source == TimestampSource::Fallback {
                     stats.timestamp_fallbacks.fetch_add(1, Ordering::Relaxed);
                 }
-                if wanted.as_ref().is_some_and(|w| w.controls.exposure_auto) {
+                if self
+                    .wanted
+                    .as_ref()
+                    .is_some_and(|w| w.controls.exposure_auto)
+                {
                     f.timestamp_source = TimestampSource::AutoExposure;
                 }
-                if queue.push(f).is_some() {
+                if self.queue.push(f).is_some() {
                     stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
             Ok(None) => {
-                let limit = wanted.as_ref().map(stall_limit).unwrap_or_default();
+                let limit = self.wanted.as_ref().map(stall_limit).unwrap_or_default();
                 if last_frame.elapsed() > limit {
                     log::error!("source {index}: no frame for {limit:?}: opening the camera again");
-                    cam.stop();
-                    camera = None;
-                    streaming = false;
-                    set_status(&status, CameraStatus::Absent);
-                    last_try = Instant::now();
+                    camera.stop();
+                    self.lose(State::Absent);
                 }
             }
             Err(e) => {
                 log::error!("source {index}: camera lost: {e:#}");
-                camera = None;
-                streaming = false;
-                set_status(&status, CameraStatus::Absent);
-                last_try = Instant::now();
+                self.lose(State::Absent);
             }
         }
     }
@@ -676,6 +761,65 @@ mod tests {
         plugged.store(true, Ordering::Relaxed);
         wait_for(CameraStatus::Streaming);
         r.quit();
+    }
+
+    /// Counts the log lines that name the camera model of the test below.
+    struct CountingLog;
+    static WRONG_MODEL_LINES: AtomicU32 = AtomicU32::new(0);
+
+    impl log::Log for CountingLog {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, r: &log::Record) {
+            if r.args()
+                .to_string()
+                .contains("found camera \"other model\"")
+            {
+                WRONG_MODEL_LINES.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn runner_logs_a_wrong_model_one_time() {
+        log::set_logger(&CountingLog).expect("no other test sets a logger");
+        log::set_max_level(log::LevelFilter::Error);
+        let info = CameraInfo {
+            model: "other model".into(),
+            ..CameraInfo::default()
+        };
+        let opens = Arc::new(AtomicU32::new(0));
+        let status = Arc::new(AtomicU32::new(0));
+        let count = opens.clone();
+        let mut r = spawn_runner(RunnerParts {
+            index: 0,
+            camera: None,
+            opener: Box::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(PluggedCamera {
+                    info: info.clone(),
+                    plugged: Arc::default(),
+                }))
+            }),
+            expected_model: Some("test".into()),
+            appeared: Arc::default(),
+            queue: Arc::new(FrameQueue::new(2)),
+            stats: Arc::default(),
+            status: status.clone(),
+        });
+        let end = Instant::now() + Duration::from_secs(6);
+        while opens.load(Ordering::Relaxed) < 3 {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        r.quit();
+        assert_eq!(
+            status.load(Ordering::Relaxed),
+            CameraStatus::WrongModel as u32
+        );
+        assert_eq!(WRONG_MODEL_LINES.load(Ordering::Relaxed), 1);
     }
 
     /// A camera that gives frames with these sequence numbers, and is then gone.
