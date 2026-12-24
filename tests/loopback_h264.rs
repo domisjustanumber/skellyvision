@@ -9,10 +9,12 @@
 
 #![cfg(feature = "test-x264")]
 
+mod common;
+
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +24,8 @@ use gige_bridge::config::Config;
 use gige_bridge::encode::h264::{is_self_contained_idr, sps_info};
 use gige_bridge::encode::x264;
 use gige_bridge::gev::regs::{chunk, feat};
+
+use common::StopOnDrop;
 
 const W: u32 = 160;
 const H: u32 = 96;
@@ -123,9 +127,9 @@ fps = 30
     .unwrap();
     let bridge = Bridge::start(&cfg).unwrap();
     let gvcp = bridge.gvcp_addr();
-    let stop = bridge.stop_handle();
 
     std::thread::scope(|s| {
+        let _stop = StopOnDrop(bridge.stop_handle());
         s.spawn(|| bridge.run());
         let mut c = Controller::connect(gvcp).unwrap();
         c.take_control(false).unwrap();
@@ -163,6 +167,7 @@ fps = 30
         client::enable_chunks(&mut c, false).unwrap();
         let ctrl = Arc::new(Mutex::new(c));
         let hb_stop = Arc::new(AtomicBool::new(false));
+        let _hb_stop = StopOnDrop(hb_stop.clone());
         {
             let ctrl = ctrl.clone();
             let hb_stop = hb_stop.clone();
@@ -225,9 +230,6 @@ fps = 30
                 .fold(f64::MAX, f64::min);
             assert!(best < 3.0, "mean luma error {best}");
         }
-
-        hb_stop.store(true, Ordering::Relaxed);
-        stop.store(true, Ordering::Relaxed);
     });
     bridge.shutdown();
 }

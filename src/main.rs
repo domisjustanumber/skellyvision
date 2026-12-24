@@ -440,10 +440,7 @@ fn record(a: RecordArgs) -> Result<()> {
         ts.push(f.timestamp_ns);
         lat.push((f.arrival_ns as f64 - f.timestamp_ns as f64) / 1e6);
         if let Some(d) = &a.out {
-            let ext = match f.kind {
-                gige_bridge::frame::PayloadKind::Jpeg => "jpg",
-                gige_bridge::frame::PayloadKind::H264 => "h264",
-            };
+            let ext = f.kind.extension();
             std::fs::write(d.join(format!("frame_{:06}.{ext}", f.sequence)), &f.data)?;
         }
         if let Some(c) = &mut csv {
@@ -464,9 +461,15 @@ fn record(a: RecordArgs) -> Result<()> {
     }
     let secs = t0.elapsed().as_secs_f64();
     cam.stop();
+    if sizes.is_empty() {
+        bail!("no frame was recorded");
+    }
     sizes.sort();
     let p = |q: f64| sizes[((sizes.len() - 1) as f64 * q) as usize];
-    let d: Vec<f64> = ts.windows(2).map(|w| (w[1] - w[0]) as f64).collect();
+    let d: Vec<f64> = ts
+        .windows(2)
+        .map(|w| w[1].saturating_sub(w[0]) as f64)
+        .collect();
     let mean = d.iter().sum::<f64>() / d.len().max(1) as f64;
     let sd = (d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / d.len().max(2) as f64).sqrt();
     // Only the second half: the clock model needs a moment to settle.

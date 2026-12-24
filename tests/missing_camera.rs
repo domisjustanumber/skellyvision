@@ -1,15 +1,18 @@
 //! A bridge with a camera that is not there: the channel stays, the other camera streams, and the
 //! bridge uses the camera after it appears.
 
+mod common;
+
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gige_bridge::app::Bridge;
 use gige_bridge::client::{self, Controller, StreamReceiver};
 use gige_bridge::config::Config;
 use gige_bridge::gev::regs::{CameraStatus, feat};
+
+use common::StopOnDrop;
 
 /// A JPEG header with this size, and some data.
 fn fake_jpeg(w: u16, h: u16) -> Vec<u8> {
@@ -54,8 +57,9 @@ replay = "{}"
 
     let bridge = Bridge::start(&cfg).unwrap();
     assert_eq!(bridge.cameras_found, 1);
-    let (gvcp, stop) = (bridge.gvcp_addr(), bridge.stop_handle());
+    let gvcp = bridge.gvcp_addr();
     std::thread::scope(|s| {
+        let _stop = StopOnDrop(bridge.stop_handle());
         s.spawn(|| bridge.run());
         let mut c = Controller::connect(gvcp).unwrap();
         c.take_control(false).unwrap();
@@ -91,7 +95,6 @@ replay = "{}"
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(bridge.wants_restart());
-        stop.store(true, Ordering::Relaxed);
     });
     bridge.shutdown();
 

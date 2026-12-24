@@ -1,0 +1,39 @@
+# Runs the Rust tests on a PR and on a push to main. It builds no release program: binaries.yml does
+# that, on main and on a tag only (decision K9QQ).
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.100.1" # The same as in binaries.yml.
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust tests
+    runs-on: ubuntu-24.04
+    # A test that hangs stops here.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      # Without libx264, the H.264 loopback test does nothing and passes. So check that it is there.
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -encoders | grep libx264
+      # The v4l2 bindings need libclang, which the runner image has. The feature rockchip adds the
+      # tests of the CSI capture and of the MPP encoder. They need no Rockchip board.
+      - name: Test
+        run: cargo test --locked --features rockchip,test-x264
