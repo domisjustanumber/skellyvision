@@ -15,11 +15,11 @@ use crate::encode::EncoderSettings;
 use crate::frame::{PayloadKind, SourceStats, VideoMode, mode_is_valid, nearest_rate};
 use crate::ptp::{DeviceClock, PtpReport, PtpState};
 
-/// The device-level feature registers.
 /// The range of DeviceLinkThroughputLimit, in bits per second. The register has 32 bits.
 pub const MIN_THROUGHPUT_BPS: u32 = 1_000_000;
 pub const MAX_THROUGHPUT_BPS: u32 = 4_000_000_000;
 
+/// The device-level feature registers.
 pub mod feat {
     /// DeviceFirmwareVersion, a 32-byte string.
     pub const FIRMWARE_VERSION: u32 = 0x0001_0000;
