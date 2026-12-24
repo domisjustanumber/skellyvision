@@ -32,10 +32,10 @@ use super::metadata::{UvcHeader, find_uvc_header};
 use super::modes::{
     NativeType, choose, exposure_steps_us, fourcc_of, log2_s_to_us, us_to_log2_s, video_modes,
 };
-use crate::camera::uvc_clock::{ClockConfig, ClockSample, UvcClock, next_timestamp};
+use crate::camera::uvc_clock::{ClockConfig, ClockSample, FrameTimer};
 use crate::camera::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::monotonic_ns;
-use crate::frame::{Frame, PayloadKind, TimestampSource, UvcDebug};
+use crate::frame::{Frame, PayloadKind, UvcDebug};
 
 const FIRST: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
@@ -341,15 +341,11 @@ pub struct MfCamera {
     exposure: Range,
     gain: Option<Range>,
     applied: Controls,
-    clock: UvcClock,
-    model_offset_ns: i64,
-    fallback_latency_ns: u64,
+    timer: FrameTimer,
     streaming: bool,
     sequence: u64,
-    last_ts: u64,
     last_frame_at: Instant,
     sample_time_ok: bool,
-    clock_reported: bool,
     metadata_reported: bool,
     /// A call did not end in time: the objects are left alone, and the camera is lost.
     hung: bool,
@@ -424,18 +420,19 @@ impl MfCamera {
                 gain: 0.0,
                 exposure_auto: false,
             },
-            clock: UvcClock::new(ClockConfig {
-                use_sof: false,
-                ..Default::default()
-            }),
-            model_offset_ns,
-            fallback_latency_ns,
+            timer: FrameTimer::new(
+                format!("camera {id}"),
+                ClockConfig {
+                    use_sof: false,
+                    ..Default::default()
+                },
+                model_offset_ns,
+                fallback_latency_ns,
+            ),
             streaming: false,
             sequence: 0,
-            last_ts: 0,
             last_frame_at: Instant::now(),
             sample_time_ok: true,
-            clock_reported: false,
             metadata_reported: false,
             hung: false,
             lost: None,
@@ -502,43 +499,22 @@ impl MfCamera {
                 );
             }
         }
-        let mut recovered = None;
-        if let Some(h) = s.uvc {
-            if let Some((stc, sof)) = h.scr {
-                self.clock.add(ClockSample {
-                    host_ns,
-                    host_sof: 0,
-                    stc,
-                    dev_sof: sof,
-                });
-            }
-            recovered = h.pts.and_then(|pts| self.clock.convert(pts));
+        if let Some((stc, dev_sof)) = s.uvc.and_then(|h| h.scr) {
+            self.timer.add(ClockSample {
+                host_ns,
+                host_sof: 0,
+                stc,
+                dev_sof,
+            });
         }
-        let time = recovered
-            .map(|(host, _)| (host as i64 + self.model_offset_ns).max(0) as u64)
-            .filter(|t| *t <= arrival && arrival - t < 2_000_000_000);
-        let fallback = host_ns.saturating_sub(self.fallback_latency_ns);
-        let (ts, ok) = next_timestamp(self.last_ts, fallback, time);
-        let source = if ok {
-            TimestampSource::Recovered
-        } else {
-            TimestampSource::Fallback
-        };
-        if let (true, false, Some((_, method))) = (ok, self.clock_reported, recovered) {
-            self.clock_reported = true;
-            log::info!(
-                "camera {}: UVC clock recovered ({method:?}), fitted rate {:?} Hz",
-                self.info.camera_id.as_deref().unwrap_or("?"),
-                self.clock.clock_hz()
-            );
-        }
-        self.last_ts = ts;
+        let pts = s.uvc.and_then(|h| h.pts);
+        let (timestamp_ns, timestamp_source) = self.timer.timestamp(pts, host_ns, arrival);
         Frame {
             sequence,
             kind: PayloadKind::Jpeg,
             data: s.data,
-            timestamp_ns: ts,
-            timestamp_source: source,
+            timestamp_ns,
+            timestamp_source,
             exposure_us: self.applied.exposure_us,
             gain: self.applied.gain,
             arrival_ns: arrival,
@@ -611,7 +587,7 @@ impl Camera for MfCamera {
         while self.rx.try_recv().is_ok() {}
         self.sequence = 0;
         self.sample_time_ok = true;
-        self.clock.reset();
+        self.timer.reset();
         self.metadata_reported = false;
         self.shared.discontinuities.store(0, Ordering::Relaxed);
         let reader = self.reader()?;

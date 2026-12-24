@@ -2,7 +2,7 @@
 //!
 //! The bridge copies each MJPEG buffer as it is (no decode). It reads the metadata node of the
 //! same camera to get the PTS and SCR of each frame, and turns the PTS into start of exposure
-//! with [`UvcClock`]. The buffer queues are written here on the raw ioctls, not with the `v4l`
+//! with [`FrameTimer`]. The buffer queues are written here on the raw ioctls, not with the `v4l`
 //! crate's stream type, because that type queues a buffer twice after a poll timeout.
 
 use std::collections::VecDeque;
@@ -25,11 +25,11 @@ use v4l::video::capture::Parameters;
 
 use super::usb::{self, SYS_USB, SYS_V4L};
 use super::uvc_meta;
-use crate::camera::uvc_clock::{ClockConfig, ClockSample, UvcClock, next_timestamp};
+use crate::camera::uvc_clock::{ClockConfig, ClockSample, FrameTimer};
 use crate::camera::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::monotonic_ns;
 use crate::config::{CameraConfig, CameraSource};
-use crate::frame::{Frame, PayloadKind, TimestampSource, UvcDebug, VideoMode};
+use crate::frame::{Frame, PayloadKind, UvcDebug, VideoMode};
 
 /// V4L2 control ids (linux/v4l2-controls.h).
 pub mod cid {
@@ -462,14 +462,10 @@ pub struct V4l2Camera {
     auto_priority: Option<Ctrl>,
     backlight: Option<Ctrl>,
     gain: Option<Ctrl>,
-    clock: UvcClock,
+    timer: FrameTimer,
     controls: Controls,
-    model_offset_ns: i64,
-    fallback_latency_ns: u64,
     pending_meta: VecDeque<(u32, FrameMeta)>,
     seq0: Option<u32>,
-    last_ts: u64,
-    clock_reported: bool,
     starting: Starting,
 }
 
@@ -554,17 +550,20 @@ impl V4l2Camera {
             backlight: query_control(&dev, cid::BACKLIGHT_COMPENSATION),
             starting: Starting::Done,
             gain,
-            clock: UvcClock::new(ClockConfig {
-                nominal_hz: clock_hz.map(f64::from),
-                ..Default::default()
-            }),
+            timer: FrameTimer::new(
+                nodes.capture.display().to_string(),
+                ClockConfig {
+                    nominal_hz: clock_hz.map(f64::from),
+                    ..Default::default()
+                },
+                model_offset_ns,
+                fallback_latency_ns,
+            ),
             controls: Controls {
                 exposure_us: 1000.0,
                 gain: 0.0,
                 exposure_auto: false,
             },
-            model_offset_ns,
-            fallback_latency_ns,
             nodes,
             dev,
             meta_dev,
@@ -572,8 +571,6 @@ impl V4l2Camera {
             meta: None,
             pending_meta: VecDeque::new(),
             seq0: None,
-            last_ts: 0,
-            clock_reported: false,
         })
     }
 
@@ -659,7 +656,7 @@ impl V4l2Camera {
             let (pts, scr) = uvc_meta::frame_times(&blocks);
             for b in &blocks {
                 if let Some((stc, dev_sof)) = b.scr {
-                    self.clock.add(ClockSample {
+                    self.timer.add(ClockSample {
                         host_ns: b.host_ns,
                         host_sof: b.host_sof & 0x7FF,
                         stc,
@@ -743,10 +740,9 @@ impl Camera for V4l2Camera {
         self.set_modes(p.controls.exposure_auto)?;
         self.controls = p.controls.clone();
         self.starting = Starting::FirstFrame;
-        self.clock.reset();
+        self.timer.reset();
         self.pending_meta.clear();
         self.seq0 = None;
-        self.last_ts = 0;
         // The metadata queue starts first, so the first frame has its blocks.
         if let Some(md) = &self.meta_dev {
             match MmapQueue::new(md, BUF_TYPE_META_CAPTURE, 16).and_then(|mut q| {
@@ -833,33 +829,14 @@ impl Camera for V4l2Camera {
             }
             let seq0 = *self.seq0.get_or_insert(d.sequence);
 
-            let recovered = fm.pts.and_then(|pts| self.clock.convert(pts));
-            let time = recovered
-                .map(|(host, _)| (host as i64 + self.model_offset_ns).max(0) as u64)
-                .filter(|t| *t <= arrival_ns && arrival_ns - t < 2_000_000_000);
-            let fallback = d.timestamp_ns.saturating_sub(self.fallback_latency_ns);
-            let (ts, ok) = next_timestamp(self.last_ts, fallback, time);
-            let source = if ok {
-                TimestampSource::Recovered
-            } else {
-                TimestampSource::Fallback
-            };
-            if let (true, false, Some((_, method))) = (ok, self.clock_reported, recovered) {
-                self.clock_reported = true;
-                log::info!(
-                    "{}: UVC clock recovered ({:?}), fitted rate {:?} Hz",
-                    self.nodes.capture.display(),
-                    method,
-                    self.clock.clock_hz()
-                );
-            }
-            self.last_ts = ts;
+            let (timestamp_ns, timestamp_source) =
+                self.timer.timestamp(fm.pts, d.timestamp_ns, arrival_ns);
             return Ok(Some(Frame {
                 sequence: d.sequence.wrapping_sub(seq0) as u64,
                 kind: PayloadKind::Jpeg,
                 data: jpeg,
-                timestamp_ns: ts,
-                timestamp_source: source,
+                timestamp_ns,
+                timestamp_source,
                 exposure_us: self.controls.exposure_us,
                 gain: self.controls.gain,
                 arrival_ns,
