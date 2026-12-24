@@ -1,0 +1,15 @@
+#!/bin/sh
+# Connects the USB gadget (adb) to the USB-C port again. udev runs it when the port changes to
+# device mode, with the name of the USB device controller.
+#
+# In host mode, for example with a camera on the port, the kernel removes the controller and the
+# gadget loses it. The LuckFox script S50usbdevice connects the gadget only one time, at the start.
+#
+# GADGET_UDC changes the path, for tests.
+
+UDC="${GADGET_UDC:-/sys/kernel/config/usb_gadget/rockchip/UDC}"
+
+# With no gadget yet, S50usbdevice connects it later.
+[ -n "$1" ] && [ -e "$UDC" ] || exit 0
+[ -z "$(cat "$UDC")" ] || exit 0
+echo "$1" >"$UDC"

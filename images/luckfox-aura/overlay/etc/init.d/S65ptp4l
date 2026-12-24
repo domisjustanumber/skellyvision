@@ -1,0 +1,4 @@
+#!/bin/sh
+# Replaces the script of Buildroot, which starts ptp4l at each start. PTP is off until the user turns
+# it on (decision ZQB8).
+exit 0

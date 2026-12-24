@@ -133,6 +133,8 @@ pub const SCPS_SIZE_MASK: u32 = 0xFFFF;
 
 /// GVSP payload type JPEG (GEV 2.0).
 pub const PAYLOAD_TYPE_JPEG: u16 = 0x0006;
+/// GVSP payload type H.264 (GEV 2.0). Verify against the standard.
+pub const PAYLOAD_TYPE_H264: u16 = 0x0008;
 /// Bit 14 of the payload type: extended chunk mode.
 pub const PAYLOAD_TYPE_EXTENDED_CHUNK: u16 = 0x4000;
 

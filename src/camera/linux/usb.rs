@@ -17,6 +17,18 @@ pub struct UsbDevice {
     /// The link speed in Mbit/s: 480 for USB 2.0 high speed, 5000 for USB 3.0.
     pub speed_mbps: u32,
     pub clock_hz: Option<u32>,
+    pub usb3: Usb3,
+}
+
+/// Whether a device can use USB 3 speeds. The answer does not depend on the speed of its link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Usb3 {
+    #[default]
+    No,
+    /// The device has the USB version that a USB 3 device reports on a USB 2.0 link, but some
+    /// USB 2.0 devices report it too.
+    Maybe,
+    Yes,
 }
 
 fn read_trim(p: &Path) -> String {
@@ -47,17 +59,72 @@ pub fn read_device(root: &Path, port: &str) -> Option<UsbDevice> {
         .parse::<f64>()
         .map(|s| s as u32)
         .unwrap_or(0);
-    let clock_hz = std::fs::read(dir.join("descriptors"))
-        .ok()
-        .and_then(|d| clock_frequency(&d));
+    let descriptors = std::fs::read(dir.join("descriptors")).unwrap_or_default();
+    let bos = std::fs::read(dir.join("bos_descriptors")).ok();
     Some(UsbDevice {
         port: port.to_string(),
         manufacturer: read_trim(&dir.join("manufacturer")),
         product: read_trim(&dir.join("product")),
         serial: read_trim(&dir.join("serial")),
         speed_mbps: speed,
-        clock_hz,
+        clock_hz: clock_frequency(&descriptors),
+        usb3: usb3_support(&descriptors, bos.as_deref()),
     })
+}
+
+/// Tells if a device can use USB 3 speeds, from the sysfs files `descriptors` and
+/// `bos_descriptors`. The kernel fills the two files when the device connects, so to read them
+/// sends nothing to the camera, and needs no root. Linux has `bos_descriptors` from version 6.9.
+///
+/// The sure sign is a SuperSpeed capability (type 0x03) in the BOS descriptor. With no BOS, a
+/// bcdUSB of 2.10 is only a hint. Source: USB 3.2, section 9.6 (verify), and linux/usb/ch9.h.
+pub fn usb3_support(descriptors: &[u8], bos: Option<&[u8]>) -> Usb3 {
+    let Some(bcd) = descriptors.get(2..4) else {
+        return Usb3::No;
+    };
+    let bcd = u16::from_le_bytes([bcd[0], bcd[1]]);
+    match bos.and_then(has_superspeed_capability) {
+        _ if bcd >= 0x0300 => Usb3::Yes,
+        Some(true) => Usb3::Yes,
+        Some(false) => Usb3::No,
+        None if bcd >= 0x0210 => Usb3::Maybe,
+        None => Usb3::No,
+    }
+}
+
+/// Whether a BOS descriptor (type 0x0F) has a device capability (type 0x10) of the SuperSpeed
+/// type (0x03). `None` when the descriptor is not complete.
+fn has_superspeed_capability(bos: &[u8]) -> Option<bool> {
+    if bos.len() < 5 || bos[1] != 0x0F {
+        return None;
+    }
+    let total = u16::from_le_bytes([bos[2], bos[3]]) as usize;
+    let mut rest = bos.get(bos[0] as usize..total)?;
+    while !rest.is_empty() {
+        let cap = rest.get(..rest[0] as usize).filter(|c| c.len() >= 3)?;
+        if cap[1] == 0x10 && cap[2] == 0x03 {
+            return Some(true);
+        }
+        rest = &rest[cap.len()..];
+    }
+    Some(false)
+}
+
+/// The warning for a USB 3 camera on a link of USB 2.0 speed or less.
+pub fn slow_link_warning(u: &UsbDevice, model: &str) -> Option<String> {
+    if u.speed_mbps == 0 || u.speed_mbps > 480 {
+        return None;
+    }
+    let (what, cause) = match u.usb3 {
+        Usb3::No => return None,
+        Usb3::Maybe => ("can be a USB 3 camera", "If it is, the likely cause is"),
+        Usb3::Yes => ("is a USB 3 camera", "The likely cause is"),
+    };
+    Some(format!(
+        "{model:?} on port {} {what}, but its link is only {} Mbit/s. {cause} the cable, a hub, \
+         an adapter or a USB 2.0 port",
+        u.port, u.speed_mbps
+    ))
 }
 
 /// Finds `dwClockFrequency` in the raw descriptors of a device (the sysfs `descriptors` file:
@@ -223,5 +290,104 @@ mod tests {
         assert_eq!(d.product, "AR0234 Camera");
         assert_eq!(d.speed_mbps, 5000);
         assert_eq!(d.clock_hz, Some(1_000_000));
+    }
+
+    /// A device descriptor with this bcdUSB.
+    fn device(bcd_usb: u16) -> Vec<u8> {
+        let mut d = vec![18, 0x01];
+        d.extend(bcd_usb.to_le_bytes());
+        d.extend([0u8; 14]);
+        d
+    }
+
+    /// A BOS descriptor with these device capabilities.
+    fn bos(caps: &[&[u8]]) -> Vec<u8> {
+        let len = 5 + caps.iter().map(|c| c.len()).sum::<usize>();
+        let mut d = vec![5, 0x0F, len as u8, 0, caps.len() as u8];
+        d.extend(caps.concat());
+        d
+    }
+
+    const USB2_EXTENSION: &[u8] = &[7, 0x10, 0x02, 0x02, 0, 0, 0];
+    const SUPERSPEED: &[u8] = &[10, 0x10, 0x03, 0, 0x0E, 0, 1, 10, 0xFF, 0x07];
+    /// The platform capability of a USB 2.0 laptop webcam with bcdUSB 2.01.
+    const PLATFORM: &[u8] = &[
+        28, 0x10, 0x05, 0, 0xDF, 0x60, 0xDD, 0xD8, 0x89, 0x45, 0xC7, 0x4C, 0x9C, 0xD2, 0x65, 0x9D,
+        0x9E, 0x64, 0x8A, 0x9F, 0, 0, 0, 0x0A, 0xBC, 0x01, 0x5F, 0,
+    ];
+
+    #[test]
+    fn the_superspeed_capability_shows_a_usb_3_device() {
+        let b = bos(&[USB2_EXTENSION, SUPERSPEED]);
+        assert_eq!(usb3_support(&device(0x0210), Some(&b)), Usb3::Yes);
+        assert_eq!(usb3_support(&device(0x0320), None), Usb3::Yes);
+    }
+
+    #[test]
+    fn a_bos_with_no_superspeed_capability_shows_a_usb_2_device() {
+        for (bcd, caps) in [(0x0210, USB2_EXTENSION), (0x0201, PLATFORM)] {
+            assert_eq!(usb3_support(&device(bcd), Some(&bos(&[caps]))), Usb3::No);
+        }
+    }
+
+    #[test]
+    fn with_no_usable_bos_only_usb_2_10_is_a_possible_usb_3_device() {
+        assert_eq!(usb3_support(&device(0x0210), None), Usb3::Maybe);
+        assert_eq!(usb3_support(&device(0x0201), None), Usb3::No);
+        assert_eq!(usb3_support(&device(0x0200), None), Usb3::No);
+        assert_eq!(usb3_support(&[], None), Usb3::No);
+        // An empty BOS, a BOS that is cut in a capability, and a capability of length 0.
+        let cut = &bos(&[USB2_EXTENSION, SUPERSPEED])[..14];
+        for b in [&[][..], cut, &[5, 0x0F, 8, 0, 1, 0, 0x10, 0x03][..]] {
+            assert_eq!(usb3_support(&device(0x0210), Some(b)), Usb3::Maybe);
+        }
+    }
+
+    #[test]
+    fn only_a_usb_3_camera_on_a_slow_link_gives_a_warning() {
+        let warn = |usb3, speed_mbps| {
+            let u = UsbDevice {
+                port: "1-2.3".into(),
+                speed_mbps,
+                usb3,
+                ..Default::default()
+            };
+            slow_link_warning(&u, "AR0234 Camera")
+        };
+        let sure = warn(Usb3::Yes, 480).unwrap();
+        let maybe = warn(Usb3::Maybe, 480).unwrap();
+        for text in [&sure, &maybe] {
+            for part in [
+                "AR0234 Camera",
+                "1-2.3",
+                "480 Mbit/s",
+                "cable",
+                "hub",
+                "adapter",
+            ] {
+                assert!(text.contains(part), "{part:?} is not in {text:?}");
+            }
+        }
+        assert!(sure.contains("is a USB 3 camera"), "{sure}");
+        assert!(maybe.contains("can be a USB 3 camera"), "{maybe}");
+        assert!(warn(Usb3::Yes, 12).is_some());
+        assert_eq!(warn(Usb3::Yes, 5000), None);
+        assert_eq!(warn(Usb3::Maybe, 5000), None);
+        assert_eq!(warn(Usb3::No, 480), None);
+        // The speed is not known.
+        assert_eq!(warn(Usb3::Yes, 0), None);
+    }
+
+    #[test]
+    fn read_device_uses_the_bos_file_when_the_kernel_has_it() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("1-2");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("descriptors"), device(0x0210)).unwrap();
+        assert_eq!(read_device(t.path(), "1-2").unwrap().usb3, Usb3::Maybe);
+        std::fs::write(dir.join("bos_descriptors"), bos(&[SUPERSPEED])).unwrap();
+        assert_eq!(read_device(t.path(), "1-2").unwrap().usb3, Usb3::Yes);
+        std::fs::write(dir.join("bos_descriptors"), bos(&[USB2_EXTENSION])).unwrap();
+        assert_eq!(read_device(t.path(), "1-2").unwrap().usb3, Usb3::No);
     }
 }

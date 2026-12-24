@@ -1,0 +1,222 @@
+# SkellyVision eMMC image for the LuckFox Aura
+
+The CI job `aura` of [`binaries.yml`](../../.github/workflows/binaries.yml) builds this image from
+the LuckFox Aura SDK (Buildroot). Decision:
+[ADR-S83C](../../decisions/entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md).
+
+The job makes two files:
+
+- `gige-bridge-<label>-luckfox-aura-emmc.zip` holds `update.img`, the full eMMC image, for the
+  first install.
+- `gige-bridge-<label>-luckfox-aura-emmc.raucb` is the signed RAUC bundle that updates a device
+  that already has the image.
+
+## Build the image on your computer
+
+The CI job runs only on `main`, on a version tag and by hand
+([ADR-K9QQ](../../decisions/entries/K9QQ-ci-builds-and-tag-releases-of-the-programs.md)). For all other
+builds, use a Linux x86_64 computer with these:
+
+- Docker, with your user in the group `docker`;
+- 60 GB of free space;
+- git, OpenSSL and Python 3.11 or newer.
+
+Docker containers hold all other build tools, also Rust. For a Windows computer, see
+[Build on Windows](#build-on-windows).
+
+Run this command in the repository. The work folder must be outside the repository:
+
+```sh
+python3 tools/build_aura_image.py --work ../aura-build
+```
+
+- The files are in `../aura-build/out/<label>`: `update.img` for the first install, `bundle.raucb` for an
+  update, and `SHA256SUMS`.
+- The first build downloads the SDK and makes all parts. It takes hours on some computers.
+- A later build makes only the parts whose files changed. When only the program or the overlay changed, it
+  takes approximately one minute.
+- `--full` makes all parts again. It does not delete files of an earlier build. After you remove a package
+  from `buildroot.config` or a file from the overlay, use a new work folder.
+- The logs are in `../aura-build/logs`.
+- The first build makes a development signing key in `../aura-build/keys`. Keep this folder. A device takes
+  a bundle only when the key of its image signed it. `--keys` uses the `key.pem` and `cert.pem` of another
+  folder.
+- A label that ends with `.dirty` shows that the repository had changes that were not committed.
+
+### Build on Windows
+
+You need Docker Desktop with Linux containers, Git for Windows and 60 GB of free space for Docker. A Linux
+system in WSL is not necessary. The first build took 53 minutes on one Windows 11 computer with 28 CPUs
+([ADR-78A4](../../decisions/entries/78A4-the-aura-image-builds-on-windows.md)).
+
+1. Clone the repository.
+2. In the Command Prompt or in PowerShell, run this command in the repository:
+
+   ```bat
+   tools\build-aura-image.cmd
+   ```
+
+- The files are in the folder `aura-out` next to the repository.
+- The build uses the files of the last commit. It does not use changes that are not committed.
+- The signing key is in `aura-out\keys`. To use the key of another computer, put its `key.pem` and `cert.pem`
+  there before the build. Keep this folder private.
+- The Docker volume `aura-build` keeps the SDK and the parts for the next build. To start from nothing, run
+  `docker volume rm aura-build`.
+- `tools\build-aura-image.cmd --full` makes all parts again.
+- The container of this command can control Docker on the computer, because it starts the other containers.
+- For the first install, use RKDevTool with `update.img`.
+
+## What the image has
+
+- The Buildroot system of LuckFox, with these changes:
+  - The root file system is read-only squashfs.
+  - RAUC updates the system.
+  - The program `gige-bridge` is in `/usr/bin`. The image starts it when it has a config file
+    ([section Start the bridge](#start-the-bridge)).
+  - The demo camera program `rkipc` of LuckFox does not start, because it takes the CSI cameras.
+- The kernel has an OV9281 camera on each of the two CSI connectors.
+- The kernel has traffic control and the fq qdisc, for packet pacing
+  ([section Packet pacing](#packet-pacing)).
+- Two slots, A and B. Each slot has a kernel partition (`boot_a`, `boot_b`) and a root partition
+  (`system_a`, `system_b`). An update writes the slot that is not in use.
+- A data partition, `userdata`, mounted on `/userdata`. It holds the RAUC state and the SSH host
+  keys. An update does not change it.
+
+The eMMC partitions, in sequence:
+
+| Partition | Size | Contents |
+|---|---|---|
+| `env`, `idblock`, `uboot` | from LuckFox | U-Boot and its settings. An update does not change them. |
+| `misc` | 1 MiB | The A/B state of U-Boot |
+| `boot_a`, `boot_b` | 64 MiB each | Kernel and device tree |
+| `system_a`, `system_b` | 1536 MiB each | Root file system |
+| `userdata` | the rest | Data (ext4) |
+
+## Start the bridge
+
+The start-up script `S60gige-bridge` starts the bridge when `/userdata/bridge.toml` is there. For two
+OV9281 cameras on `CSI0` and `CSI1`:
+
+```sh
+cp /usr/share/gige-bridge/two-csi-cameras.toml /userdata/bridge.toml
+/etc/init.d/S60gige-bridge restart
+```
+
+- For USB cameras, write a config with the ports that `gige-bridge cameras` shows.
+- To stop the bridge at each start, delete or rename the file.
+- The script starts the bridge again 5 s after it stops with an error.
+- The log of the bridge is in `/var/log/messages`.
+- The CSI cameras have fixed names: `/dev/csi0-video` and `/dev/csi0-sensor`, `/dev/csi1-video` and
+  `/dev/csi1-sensor`.
+
+## Packet pacing
+
+The bridge spreads the packets of each frame over the frame interval. The kernel does this when the
+Ethernet interface has the fq qdisc. Without fq, the bridge does it in userspace.
+
+- `kernel.config` sets `CONFIG_NET_SCHED` and `CONFIG_NET_SCH_FQ`. The LuckFox kernel does not have
+  them.
+- The start-up script `S45fq-pacing` sets fq on each interface with a name that starts with `eth` or
+  `en`. When it cannot, it writes a message and the start-up continues.
+- The script sets `flow_limit 10000`. The default of fq is 100 packets for each stream. fq drops the
+  packets above that number, and the bridge gets no error.
+- The script and the bridge use the program `/sbin/tc` of iproute2.
+- The bridge reads the qdisc one time, at its start. A script that starts the bridge must have a
+  number above 45.
+
+After the build, CI compares the kernel, Buildroot and U-Boot settings of this folder with the final
+`.config` of each. A lost kernel or Buildroot setting stops the job. A lost U-Boot setting gives a
+warning.
+
+CI also compares the root file system of the image with the folder `overlay`. A file that the SDK
+replaced, or a file that root does not own, stops the job.
+
+## Clock sync
+
+- The start-up script `S46ethernet-latency` sets the receive delay of the Ethernet driver to 33 µs with
+  `ethtool`. The LuckFox value is 327 µs, and it makes the timestamp latch of the receiver less accurate
+  ([ADR-XH7J](../../decisions/entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md)).
+- The image has the PTP programs of linuxptp. They do not start by themselves.
+
+## Power loss
+
+The device can lose power at any time:
+
+- The root file system is read-only, so a power loss cannot damage it.
+- An update writes only the slot that is not in use. If the power goes off during the write, the
+  device boots the old slot again.
+- U-Boot changes to the new slot only after RAUC writes all of it and checks its signature.
+- U-Boot counts the boot attempts of a new slot. The start-up script `S98rauc-mark-good` marks the
+  slot as good. If the slot does not get to that script in 7 boot attempts, U-Boot boots the other
+  slot.
+- The hardware watchdog resets a board that hangs. `S03watchdog` feeds it. When the start-up does not get
+  to `S98rauc-mark-good` in 120 s, the feeding stops, and U-Boot counts a failed start.
+- At each start, the start-up checks the data partition with `e2fsck`. If it cannot mount the
+  partition, it formats the partition.
+
+## First install
+
+1. Unzip the `.zip` file.
+2. Put the Aura in Maskrom or Loader mode. The LuckFox Aura documents tell how.
+3. Write `update.img` with RKDevTool (Windows) or `upgrade_tool` (Linux), as for a LuckFox image.
+
+The image starts in slot A.
+
+## Update
+
+Copy the bundle to the device, then install it:
+
+```sh
+rauc install /userdata/gige-bridge-<label>-luckfox-aura-emmc.raucb
+reboot
+```
+
+`rauc status` shows the slots and the slot that is in use. A service that gets new bundles from the
+GitHub releases is open work.
+
+## Signing key
+
+RAUC installs only a bundle that a key of `/etc/rauc/keyring.pem` signed.
+
+- When the repository has the secrets `AURA_RAUC_KEY` (the private key, PEM) and `AURA_RAUC_CERT`
+  (the certificate, PEM), the job signs with them, and puts the certificate in the image.
+- When it does not have them, the job makes a development key for each run. A device with the image
+  of one run accepts only the bundle of the same run. The job does not keep this key.
+
+To make the release key, on your own computer:
+
+```sh
+openssl req -x509 -newkey rsa:4096 -nodes -days 3650 \
+  -subj "/O=SkellyVision/CN=SkellyVision release" \
+  -keyout rauc-key.pem -out rauc-cert.pem
+```
+
+Put the contents of `rauc-key.pem` in the secret `AURA_RAUC_KEY`, and the contents of
+`rauc-cert.pem` in the secret `AURA_RAUC_CERT`. Keep `rauc-key.pem` in a safe place, and do not put
+it in the repository. A device accepts only bundles that the key of its image signed, so install the
+first image with the release key before the devices go out.
+
+## SDK source
+
+The job downloads `Luckfox_Aura_SDK_202611.tar.gz` from Google Drive and checks its SHA-256. The
+repository variable `AURA_SDK_DRIVE_ID` can set the Drive file. The job keeps the SDK in the
+Actions cache, so it downloads the SDK only when the cache does not have it.
+
+## Check on the hardware
+
+The CI build does not test the image on an Aura. Check these items on the first device:
+
+- The device boots from slot A, and `rauc status` shows A as booted and good.
+- `rauc install` of a bundle, then a reboot, boots slot B.
+- A slot that does not start falls back to the other slot after 7 boots.
+- The LuckFox start-up scripts do not write to the read-only root file system.
+- `/dev/watchdog` is there. After `kill -9` of the process in `/run/watchdog.pid`, the board starts again
+  in less than a minute. After `halt`, it stays stopped.
+- `tc qdisc show dev eth0` shows `qdisc fq` and `flow_limit 10000p`. `gige-bridge check-net -i eth0`
+  shows `qdisc: fq (kernel pacing available)`.
+- While the bridge streams large frames, `tc -s qdisc show dev eth0` shows no `flows_plimit` drops.
+- With `/userdata/bridge.toml`, both CSI cameras stream after a start with no manual step. The board also
+  starts with one CSI camera or none.
+- The Wi-Fi, camera and media modules of LuckFox load with the changed kernel.
+- SSH works, and its host keys stay the same after an update.
+- The root password is the LuckFox default. Set a new one before the devices go out.

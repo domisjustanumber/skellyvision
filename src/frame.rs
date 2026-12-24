@@ -16,15 +16,41 @@ pub enum TimestampSource {
     Fallback = 1,
     /// Auto exposure: the exposure in the chunk is the last commanded value.
     AutoExposure = 2,
+    /// CSI camera: the frame-start time of the capture interface, minus the exposure and the
+    /// per-model delay (spec `phase2-csi.md`, section 5).
+    CsiFrameStart = 3,
 }
 
-/// One JPEG frame from a camera, with its timing.
+/// What the bytes of a [`Frame`] are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub enum PayloadKind {
+    /// A JPEG frame, exactly as a UVC camera sent it.
+    #[default]
+    Jpeg,
+    /// One H.264 access unit in Annex B form: SPS, PPS and one IDR picture (spec
+    /// `phase2-csi.md`, section 4).
+    H264,
+}
+
+impl PayloadKind {
+    /// The file extension of a saved frame.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::H264 => "h264",
+        }
+    }
+}
+
+/// One frame from a camera, with its timing.
 #[derive(Debug, Clone)]
 pub struct Frame {
     /// The capture sequence number of the camera. It starts at 0 for each acquisition.
     pub sequence: u64,
-    /// The JPEG bytes, exactly as the camera sent them.
-    pub jpeg: Vec<u8>,
+    /// What [`Frame::data`] is.
+    pub kind: PayloadKind,
+    /// The JPEG bytes exactly as the camera sent them, or the H.264 access unit of the encoder.
+    pub data: Vec<u8>,
     /// Start of exposure, in CLOCK_MONOTONIC nanoseconds.
     pub timestamp_ns: u64,
     pub timestamp_source: TimestampSource,
@@ -151,6 +177,8 @@ impl FrameQueue {
 #[derive(Debug, Default)]
 pub struct SourceStats {
     pub frames_captured: AtomicU64,
+    /// Frames lost between the camera and the bridge. Only the log has this count.
+    pub frames_skipped: AtomicU64,
     pub frames_sent: AtomicU64,
     pub frames_dropped: AtomicU64,
     pub timestamp_fallbacks: AtomicU64,
@@ -177,6 +205,7 @@ impl SourceStats {
         let sum = self.latency_sum_ns.load(Ordering::Relaxed);
         StatsSnapshot {
             frames_captured: self.frames_captured.load(Ordering::Relaxed),
+            frames_skipped: self.frames_skipped.load(Ordering::Relaxed),
             frames_sent: sent,
             frames_dropped: self.frames_dropped.load(Ordering::Relaxed),
             timestamp_fallbacks: self.timestamp_fallbacks.load(Ordering::Relaxed),
@@ -199,6 +228,7 @@ impl SourceStats {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StatsSnapshot {
     pub frames_captured: u64,
+    pub frames_skipped: u64,
     pub frames_sent: u64,
     pub frames_dropped: u64,
     pub timestamp_fallbacks: u64,
@@ -218,7 +248,8 @@ mod tests {
     fn frame(seq: u64) -> Frame {
         Frame {
             sequence: seq,
-            jpeg: vec![],
+            kind: PayloadKind::Jpeg,
+            data: vec![],
             timestamp_ns: 0,
             timestamp_source: TimestampSource::Recovered,
             exposure_us: 0.0,

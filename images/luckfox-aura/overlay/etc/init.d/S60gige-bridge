@@ -1,0 +1,94 @@
+#!/bin/sh
+# Starts gige-bridge when /userdata/bridge.toml is there. With no file, it does nothing.
+# /usr/share/gige-bridge has an example.
+#
+# The bridge stops with an error when the network has no address yet or when a CSI camera is not
+# there. So this script starts it again after 5 s. The log of the bridge goes to syslog.
+#
+# This script always exits with 0: the start-up must get to S98rauc-mark-good.
+# It must run after S45fq-pacing, because the bridge reads the qdisc one time, at its start.
+#
+# BRIDGE_CONFIG, BRIDGE_PROGRAM and BRIDGE_PIDFILE change the paths, and BRIDGE_WAIT the seconds
+# between two starts, for tests.
+
+CONFIG="${BRIDGE_CONFIG:-/userdata/bridge.toml}"
+PROGRAM="${BRIDGE_PROGRAM:-/usr/bin/gige-bridge}"
+PIDFILE="${BRIDGE_PIDFILE:-/var/run/gige-bridge.pid}"
+WAIT="${BRIDGE_WAIT:-5}"
+# The MPP library of LuckFox can be in /oem/usr/lib.
+export LD_LIBRARY_PATH="/oem/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+# Runs in the background. On TERM it stops the bridge and ends. The bridge gets TERM too: a shell
+# starts a background program with INT ignored.
+supervise() {
+	child=
+	trap '[ -n "$child" ] && kill -TERM "$child" 2>/dev/null; wait; exit 0' TERM
+	while :; do
+		"$PROGRAM" run -c "$CONFIG" &
+		child=$!
+		wait "$child"
+		echo "gige-bridge stopped with code $?. It starts again in $WAIT s."
+		child=
+		sleep "$WAIT" &
+		wait $!
+	done
+}
+
+running() {
+	[ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+start() {
+	if [ ! -f "$CONFIG" ]; then
+		echo "gige-bridge: no $CONFIG, not started"
+		return
+	fi
+	if running; then
+		echo "gige-bridge: already started"
+		return
+	fi
+	if [ -n "$BRIDGE_LOG" ]; then
+		(
+			exec >>"$BRIDGE_LOG" 2>&1 </dev/null
+			supervise
+		) &
+	else
+		fifo="$PIDFILE.log"
+		rm -f "$fifo"
+		mkfifo "$fifo" || return
+		(exec logger -t gige-bridge <"$fifo" >/dev/null 2>&1) &
+		(
+			exec >"$fifo" 2>&1 </dev/null
+			supervise
+		) &
+	fi
+	echo $! >"$PIDFILE"
+	echo "gige-bridge: started with $CONFIG"
+}
+
+stop() {
+	running || return
+	pid="$(cat "$PIDFILE")"
+	kill -TERM "$pid" 2>/dev/null
+	n=0
+	while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 10 ]; do
+		sleep 1
+		n=$((n + 1))
+	done
+	rm -f "$PIDFILE"
+	echo "gige-bridge: stopped"
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac
+exit 0

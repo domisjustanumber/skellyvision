@@ -20,12 +20,11 @@ In scope for Phase 1:
 Out of scope for Phase 1:
 
 - GigE Vision certification or formal compliance testing.
-- IEEE 1588 / PTP features (PtpEnable and friends).
 - Multicast streaming.
 - IP configuration over GVCP (persistent IP, DHCP, LLA control). The OS sets the IP; the bootstrap registers report it.
 - Any decoding, transcoding or re-encoding of frames.
-- CSI cameras and H.264 (Phase 3).
-- Hardware triggers, strobe and action commands (Phase 2).
+- CSI cameras and H.264 (Phase 2, [`phase2-csi.md`](phase2-csi.md); [ADR-6C6V](../decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md)).
+- Hardware triggers, strobe and action commands (Phase 3).
 
 ## 2. Cameras and hardware targets
 
@@ -97,7 +96,7 @@ Nice to have:
 - FORCEIP (0x0004).
 - Event channel (EVENT / EVENTDATA), used for lost-camera and frame-drop events.
 
-Later (Phase 2), with room kept now:
+Later (Phase 3, [ADR-6C6V](../decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md)), with room kept now:
 
 - ACTION (0x0100) and scheduled actions. Keep the action device key (0x090C) and the group key and mask registers (0x9800 + 0x10·i) free in the register map.
 
@@ -127,8 +126,8 @@ Register addresses are from the Wireshark GVCP dissector and Aravis. Verify them
 The kernel's default V4L2 timestamp is host time when the first USB packet of a frame arrives. That is after exposure, readout, JPEG encoding and USB transfer, even though uvcvideo flags it as start of exposure. Instead:
 
 1. Open each camera's UVC metadata node (V4L2\_META\_FMT\_UVC). Each block gives host monotonic time, the host USB frame number, and the raw payload header: PTS (device clock at start of raw frame capture) and SCR (device clock plus device USB frame number).
-2. Fit device clock to host monotonic time over a rolling window, using SCR to USB frame number to host time pairs. This is the method uvcvideo uses with its hw\_timestamps option, done in userspace so we can handle per-device quirks. The device clock rate comes from the camera's dwClockFrequency.
-3. Convert each frame's PTS to host monotonic time. That gives the start-of-exposure estimate.
+2. Fit device clock to host monotonic time over a rolling window, using SCR to USB frame number to host time pairs. This is the method uvcvideo uses with its hw\_timestamps option, done in userspace so we can handle per-device quirks. The bridge measures the device clock rate. It uses the camera's dwClockFrequency only to accept a fit with a large spread, because a camera can declare a wrong rate ([ADR-ND1X](../decisions/entries/ND1X-linux-camera-control-and-frame-times.md)).
+3. Convert each frame's PTS to host monotonic time. That gives the start-of-exposure estimate. The PTS comes from the last block of the frame, because the first packets can have the PTS of the previous frame ([ADR-ND1X](../decisions/entries/ND1X-linux-camera-control-and-frame-times.md)). When a recovered time is earlier than the last fallback time, the timestamps hold for up to 200 ms, until the recovered time passes them.
 4. Fallback: if PTS or SCR are missing, zero, or fail sanity checks (non-monotonic, implausible rate), use first-packet host time minus a per-model latency.
 5. Apply a fixed per-camera-model offset measured once with the LED test tool. This corrects for cameras whose PTS marks something other than true start of exposure.
 6. Mark every frame with how its timestamp was made (section 7).
@@ -142,17 +141,21 @@ On Windows ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modu
 Exposure control:
 
 - Manual exposure is the default (ExposureAuto Off), so exposure time is known per frame.
-- ExposureTime in microseconds maps to V4L2 exposure\_time\_absolute, which has 100 µs steps.
+- ExposureTime in microseconds maps to V4L2 exposure\_time\_absolute, which has 100 µs steps. ChunkExposureTime and ChunkGain report the values that the bridge sent to the camera.
+- On Linux ([ADR-ND1X](../decisions/entries/ND1X-linux-camera-control-and-frame-times.md)):
+  - The bridge sets auto or manual exposure before the stream starts. It sets the exposure and the gain after the first frame, because some cameras ignore an exposure that is set earlier. It then discards that frame and the next 4 frames.
+  - The bridge sets exposure\_dynamic\_framerate to 0. It sets backlight\_compensation to 0 in manual exposure, and to the default of the camera in auto exposure.
+  - The capture queue has 8 buffers.
 - On Windows, exposure is a power of 2 in seconds. ExposureTime moves to the nearest step of the camera, and the feature and ChunkExposureTime report the value in use.
 - Auto exposure stays available, but its frames report the last commanded value and flag it.
 
 ### LED test tool (in Phase 1)
 
-A small tool that flashes an LED at known times while cameras film it, then compares each frame's recovered start of exposure with the true flash time. It reports the per-model offset and the jitter. On the laptop the LED is driven by a USB microcontroller that reports its flash times; on the Aura it can be a GPIO. Exact hardware is decided at implementation.
+A small tool that flashes an LED at known times while cameras film it, then compares each frame's recovered start of exposure with the true flash time. It reports the per-model offset and the jitter. The rig is one LED on a PWM of the Aura, with no microcontroller ([`phase2-csi.md`](phase2-csi.md#9-tests-and-the-timing-rig), [ADR-27A5](../decisions/entries/27A5-one-led-timing-rig.md)). USB cameras are measured on the Aura, and their offsets are used again on Windows and the laptop.
 
 ### Syncing the host to the bridge clock
 
-The receiver (SkellyCam) uses the standard GigE Vision timestamp latch. No PTP master or extra daemons are needed.
+The receiver (SkellyCam) uses the standard GigE Vision timestamp latch. The PC needs no PTP and no extra daemon.
 
 1. The host records local time t0 and writes the latch bit (timestamp control 0x0944, latch bit 0x2; feature TimestampLatch / GevTimestampControlLatch). The ack arrives at t1.
 2. The host reads the latched value (0x0948 / 0x094C; TimestampLatchValue / GevTimestampValue).
@@ -161,7 +164,19 @@ The receiver (SkellyCam) uses the standard GigE Vision timestamp latch. No PTP m
 
 Expected accuracy is tens of microseconds with software timestamps (estimate), well inside the UVC timing error.
 
-IEEE 1588 is out of Phase 1. The Aura's GMAC supports hardware timestamping, so PTP stays a later option.
+### PTP
+
+PTP (IEEE 1588) is an option next to the latch ([ADR-ZQB8](../decisions/entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md), [ADR-H7JV](../decisions/entries/H7JV-the-bridge-runs-ptp4l-and-smooths-its-clock.md)). It gives two or more bridges one time.
+
+- PTP is off by default. The feature PtpEnable or the config key `ptp` turns it on. The bridge refuses a change of PtpEnable while a source acquires, and it refuses TimestampReset while PTP is on.
+- Only a device with a PTP hardware clock on its interface has the PTP features.
+- The bridge runs `ptp4l` of linuxptp with the default profile while PTP is on. When `ptp4l` stops by itself, the bridge starts it again after 5 s. The PTP election chooses the master, and a bridge can be the master.
+- The device clock is a line over CLOCK\_MONOTONIC. The bridge moves it to the PTP clock each second:
+  - With no active stream, it steps to the PTP time.
+  - With an active stream, a difference of 1 ms or less goes away gradually, with a rate of 100 ppm or less. A larger difference waits until no stream is active.
+- When the master is lost, the streams continue with no jump, and PtpStatus and PtpGrandmasterClockID show the change.
+- PtpServoStatus is Locked when the port is the master or follows one, and the device clock is not more than 5 µs from the PTP clock.
+- The goal between two bridges is 1 µs. It is not measured yet.
 
 ## 7. GenICam features (XML)
 
@@ -178,10 +193,11 @@ Must have:
   - AcquisitionMode (Continuous only), AcquisitionStart, AcquisitionStop.
 - Transport: GevStreamChannelSelector, GevSCPSPacketSize (with the fire-test-packet and do-not-fragment bits), GevSCPD, GevSCPHostPort, GevSCDA, GevHeartbeatTimeout.
 - Time: GevTimestampTickFrequency, TimestampLatch, TimestampLatchValue, TimestampReset. Also publish the older Gev names where they differ, for wider receiver compatibility.
+- PTP, only on a device with a PTP clock (section 6): PtpEnable, PtpDataSetLatch, PtpStatus, PtpServoStatus, PtpOffsetFromMaster, PtpClockID and PtpGrandmasterClockID. A receiver writes PtpDataSetLatch before it reads the values.
 - Throughput: DeviceLinkThroughputLimit and DeviceLinkThroughputLimitMode.
 - Chunks:
   - ChunkModeActive, ChunkSelector, ChunkEnable, ChunkTimestamp, ChunkExposureTime, ChunkGain.
-  - A custom ChunkBridgeTimestampSource: 0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure (last commanded value).
+  - A custom ChunkBridgeTimestampSource: 0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure (last commanded value), 3 = CSI frame start ([ADR-4CFV](../decisions/entries/4CFV-csi-timestamps-from-frame-start.md)).
 - Bridge statistics (custom, read-only, per source): measured bitrate, frames captured, frames sent, frames dropped at the bridge, and timestamp fallbacks.
 
 Nice to have:
@@ -193,14 +209,17 @@ Nice to have:
 ## 8. Network and pacing
 
 - Each stream channel paces its packets so one frame spreads across about 70% of the frame interval, not one burst.
-  - Primary mechanism: SO\_MAX\_PACING\_RATE on each stream's socket, enforced by the fq qdisc on the egress interface.
+  - Primary mechanism: a token bucket gives each packet a send time. The bridge gives the packet to the kernel with that time (SO\_TXTIME, CLOCK\_MONOTONIC), and the fq qdisc on the egress interface sends it at that time ([ADR-CSJ1](../decisions/entries/CSJ1-a-send-time-for-each-packet-with-fq.md)).
+  - The bridge does not set SO\_MAX\_PACING\_RATE. For a UDP socket, Linux only lowers that rate and never raises it again.
+  - After each frame, the bridge waits for the send time of the last packet, so late frames stay in the queue of the bridge and not in the kernel.
+  - Without fq, or when SO\_TXTIME fails, the bridge gives a warning and paces in userspace with the same token bucket.
   - The bridge checks for fq at start-up and warns if it is missing. Setting fq needs root, which belongs in the deployment notes.
   - Pacing rate = a high percentile of recent frame sizes ÷ (0.7 × frame interval), capped by the stream's share of the throughput limit.
-- On Windows, pacing is in userspace only, because Windows has no equal of SO\_MAX\_PACING\_RATE with fq ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The user adds a firewall rule for UDP 3956.
-- GevSCPD is honoured as an extra inter-packet gap on top of the pacing rate.
-- DeviceLinkThroughputLimit defaults to 900 Mbit/s and is split across active streams. Each stream's measured bitrate is readable, so headroom is visible.
+- On Windows, pacing is in userspace only, because Windows has no equal of SO\_TXTIME with fq ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The user adds a firewall rule for UDP 3956.
+- GevSCPD is honoured as an extra inter-packet gap on top of the pacing rate. The gap is part of the send time.
+- DeviceLinkThroughputLimit defaults to 900 Mbit/s and is split across active streams. A channel with an absent camera takes no share. Each stream's measured bitrate is readable, so headroom is visible.
 - Jumbo frames: default packets are 1500 bytes; up to 9000 are allowed once the receiver's test packet passes. The gain is mostly CPU: at 400 Mbit/s, 1500-byte packets are about 34,000 per second against about 5,600 at 9000. Every hop must support the size, and a mismatch silently drops large packets, which is why the test packet is a must-have.
-- ETF / SO\_TXTIME hardware offload is not available on Rockchip's stmmac glue, so it is not used.
+- The bridge uses SO\_TXTIME with fq only, in software. ETF and hardware offload are not available on Rockchip's stmmac glue, so they are not used.
 
 ## 9. Frame handling, config and hot-plug
 
@@ -210,6 +229,12 @@ Drops:
 - Each stream has a 2-frame send queue. When full, the oldest frame is dropped and counted.
 - Block IDs follow capture order, so every drop is a visible gap.
 
+Capture warnings ([ADR-2P2H](../decisions/entries/2P2H-warnings-for-a-slow-usb-link-and-skipped-frames.md)):
+
+- The bridge counts the frames that are lost between the camera and the bridge, from the gaps in the capture sequence. A frame that the driver marks as damaged is not sent, and is in this count. The frames before the first frame of a stream are not in it.
+- The bridge logs a warning for these frames, at most once in 10 s for each camera. The statistics log has the count as `frames_skipped`. No GenICam feature has it.
+- On Linux, the bridge logs a warning when it opens a USB 3 camera on a link of 480 Mbit/s or less. When the kernel does not show for certain that the camera is a USB 3 camera, the text says that it can be one.
+
 Camera mapping and config:
 
 - Cameras map to stream channels by USB port path, with serial number used only where it is unique (cheap cameras often share serials).
@@ -218,13 +243,23 @@ Camera mapping and config:
   - the camera-to-channel mapping;
   - the network interface;
   - default video mode, exposure and gain per channel;
-  - the device name strings.
+  - the device name strings;
+  - `ptp`, which turns PTP on at the start (section 6).
 - Everything else is set live over GenICam.
+
+Missing at the start ([ADR-8S6F](../decisions/entries/8S6F-a-missing-camera-keeps-its-channel.md)):
+
+- The bridge starts when a camera of the config does not open, also when no camera opens. It logs a warning with the reason. An error in the config file stops the bridge.
+- The channel of the missing camera stays, with the BridgeCameraStatus Absent (0) and one mode, from the config. Each other camera keeps its channel number and works.
+- The bridge looks for the missing camera each second. When the camera appears, the bridge starts again to use it, because the XML is built at start-up. It does this only when no application has control.
+- The bridge does not look for a missing CSI camera, because the kernel finds a CSI sensor only when the board starts.
 
 Hot-plug:
 
 - If a camera disappears mid-stream, its channel stops and, with the event channel, sends a lost-camera event. Other channels keep running.
+- While a camera does not stream, the bridge asks each second if it is still there. When it is gone, or when the bridge cannot open it, its BridgeCameraStatus is Absent ([ADR-RNW5](../decisions/entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)). Today only the Linux module for USB cameras can tell.
 - When a camera reappears on the same port, it reopens on the same channel with its last settings.
+- When a stream does not start, or gives no frame for 2 s and for 10 frame times, the bridge opens the camera again. It tries once each second ([ADR-ND1X](../decisions/entries/ND1X-linux-camera-control-and-frame-times.md)).
 - On Windows, a camera that does not answer a Media Foundation call in 5 s is lost in the same way. The bridge leaves its objects alone and opens the camera again.
 - A different camera model on that port is reported as an error until restart, because the XML's mode list is built at start-up.
 
@@ -235,15 +270,20 @@ SkellyCam plans this work. These are the requirements its side must meet to use 
 1. Discover the bridge, take control, and keep the heartbeat.
 2. Read the XML, enumerate sources, and configure each one: mode, exposure, gain, chunks on.
 3. Run the automatic packet size test per stream, then open one stream per source.
+   - Before the packet size test of each stream channel, read the SCSP register (`GevSCSP`). When it is not 0, send one UDP packet from the stream socket to that port of the bridge. A stateful firewall on the receiver then lets the stream in ([ADR-RZB5](../decisions/entries/RZB5-the-receiver-opens-its-firewall-for-the-stream.md)).
 4. Accept GVSP JPEG payloads with extended chunks, including resend requests and extended IDs.
    - Route ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)): SkellyCam receives with viva-genicam (Rust, MIT, with Python wheels), from a fork under Dom's account until the author accepts the fixes.
    - The fork adds JPEG frame assembly with chunks, resend and extended IDs, keeps the leader timestamp, and adds a stream channel option to the Python API.
    - The bridge tests use the same viva-genicam code. The bridge does not use Aravis.
 5. Parse ChunkTimestamp, ChunkExposureTime, ChunkGain and ChunkBridgeTimestampSource for every frame.
-6. Run the timestamp latch sync in section 6, and convert each frame's mid-exposure time into the host clock.
+6. Run the timestamp latch sync in section 6 for the full recording, and convert each frame's mid-exposure time into the host clock.
+   - When the bridge has PTP ([ADR-ZQB8](../decisions/entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md)): read `PtpStatus`. The receiver can ignore PTP and still work.
+   - Record the sync method, its estimated error, and the time of each loss of the PTP lock.
+   - Do not turn PTP on or off while a stream is active.
 7. Detect block ID gaps and report dropped frames per camera.
 8. Decode JPEG with SkellyCam's existing decode path. The bridge never decodes.
 9. Show per-camera stats: fps, bitrate, drops and the timestamp source mix.
+10. For a CSI source (Phase 2, [ADR-7CBK](../decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md)): accept the GVSP H.264 payload type with extended chunks, take the timestamp of each frame from ChunkTimestamp (the H.264 leader has none), and decode each access unit as standard 4:2:0 H.264. A `Mono8` source has flat chroma, so the receiver uses the luma plane.
 
 This receiver code should be generic enough to grow into support for other GigE Vision cameras later.
 
@@ -277,12 +317,11 @@ Acceptance tests:
 
 ## 13. Hooks for later phases
 
-- Phase 2 (triggers):
+- Phase 2 (CSI and H.264): the spec is [`phase2-csi.md`](phase2-csi.md) ([ADR-6C6V](../decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md)).
+  - The H.264 payload type (0x0008) needs the same receiver fix, so the viva-genicam fork in section 10 covers H.264 too ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)).
+- Phase 3 (triggers):
   - Action commands, scheduled actions and GPIO trigger output. Registers are reserved now.
   - The Aura's GMAC has IEEE 1588 timestamping, so PTP-scheduled triggers are possible later.
-- Phase 3 (CSI and H.264):
-  - The H.264 payload type (0x0008) needs the same receiver fix, so the viva-genicam fork in section 10 covers H.264 too ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)).
-  - The RV1126B's H.264 encoder is rated 4K30, the same pixel rate as 1080p120, so one 1080p120 stream may work (untested).
 
 ## Sources
 

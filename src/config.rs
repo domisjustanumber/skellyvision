@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::encode::{EncoderKind, EncoderSettings};
 use crate::gev::consts::GVCP_PORT;
 use crate::gev::pacing::PacingMode;
 
@@ -34,6 +35,9 @@ pub struct Config {
     pub queue_frames: usize,
     #[serde(default = "default_pacing")]
     pub pacing: PacingMode,
+    /// Turns PTP on at the start (spec section 6). The feature PtpEnable changes it later.
+    #[serde(default)]
+    pub ptp: bool,
     /// Seconds between two statistics lines in the log. 0 turns them off.
     #[serde(default = "default_stats_interval")]
     pub stats_interval_s: u64,
@@ -82,6 +86,15 @@ pub enum CameraSource {
     CameraId(String),
     /// A folder of JPEG files that stand in for a camera.
     Replay(PathBuf),
+    /// A folder of 8-bit PGM files that stand in for a CSI camera. The bridge encodes them to
+    /// H.264 (spec `phase2-csi.md`, section 9).
+    Y8Replay(PathBuf),
+    /// A CSI camera: the VICAP video node, and the sensor subdevice node when the bridge sets
+    /// the sensor controls there (spec `phase2-csi.md`, section 3).
+    Csi {
+        video: PathBuf,
+        subdev: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,6 +107,29 @@ pub struct CameraConfig {
     /// Windows: the camera ID that `gige-bridge cameras` prints.
     pub camera_id: Option<String>,
     pub replay: Option<PathBuf>,
+    /// A folder of 8-bit PGM files, encoded to H.264 like a CSI camera.
+    pub y8_replay: Option<PathBuf>,
+    /// The VICAP video node of a CSI camera, for example "/dev/video0".
+    pub csi_video: Option<PathBuf>,
+    /// The sensor subdevice node of a CSI camera, for example "/dev/v4l-subdev2". Without it,
+    /// the bridge looks for the sensor subdevice in sysfs.
+    pub csi_subdev: Option<PathBuf>,
+    /// The clock of the VICAP buffer timestamps: "boottime" (the default, verify) or
+    /// "monotonic".
+    #[serde(default)]
+    pub csi_clock: CsiClock,
+    /// The DMA heap for the capture buffers of a CSI camera. The default tries
+    /// "/dev/dma_heap/system-dma32", then "/dev/dma_heap/system", then "/dev/dma_heap/cma".
+    pub dma_heap: Option<PathBuf>,
+    /// The H.264 encoder of an encoding source: "mpp" or "x264". The default is the encoder of
+    /// the build.
+    pub encoder: Option<EncoderKind>,
+    /// Frames from one IDR frame to the next (default 1: all-intra).
+    pub gop: Option<u32>,
+    pub qp_min: Option<u32>,
+    pub qp_max: Option<u32>,
+    /// The highest bitrate of the encoder, in Mbit/s (default 200).
+    pub max_bitrate_mbps: Option<u32>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub fps: Option<f64>,
@@ -110,22 +146,70 @@ pub struct CameraConfig {
     /// The fallback latency from start of exposure to the first USB packet, in ns.
     #[serde(default = "default_fallback_latency")]
     pub fallback_latency_ns: u64,
-    /// The PFNC name of the decoded colour format: "YCbCr422_8" or "Mono8".
-    #[serde(default = "default_pixel_format")]
-    pub pixel_format: String,
+    /// The PFNC name of the decoded colour format: "YCbCr422_8" or "Mono8". The default is
+    /// "YCbCr422_8" for a UVC camera and "Mono8" for a CSI camera or a Y8 replay.
+    pub pixel_format: Option<String>,
     /// Replay only: the frame rates that the replay source offers.
     pub replay_rates: Option<Vec<f64>>,
 }
 
+/// The clock of the timestamps of the VICAP buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CsiClock {
+    /// CLOCK_BOOTTIME, which the Rockchip VICAP driver uses (verify on the Aura).
+    #[default]
+    Boottime,
+    /// CLOCK_MONOTONIC.
+    Monotonic,
+}
+
 impl CameraConfig {
+    /// Whether the bridge encodes the frames of this source to H.264.
+    pub fn encodes(&self) -> bool {
+        self.y8_replay.is_some() || self.csi_video.is_some()
+    }
+
+    /// The PFNC name of the pixel format, with the default of the kind of source.
+    pub fn pixel_format_name(&self) -> String {
+        match &self.pixel_format {
+            Some(p) => p.clone(),
+            None if self.encodes() => "Mono8".into(),
+            None => "YCbCr422_8".into(),
+        }
+    }
+
+    /// The encoder settings of the config, with the defaults for the rest.
+    pub fn encoder_settings(&self) -> EncoderSettings {
+        let d = EncoderSettings::default();
+        EncoderSettings {
+            gop: self.gop.unwrap_or(d.gop),
+            qp_min: self.qp_min.unwrap_or(d.qp_min),
+            qp_max: self.qp_max.unwrap_or(d.qp_max),
+            max_bitrate_bps: self
+                .max_bitrate_mbps
+                .map(|m| m as u64 * 1_000_000)
+                .unwrap_or(d.max_bitrate_bps),
+        }
+        .clamped()
+    }
+
     pub fn source(&self) -> Result<CameraSource> {
         let n = self.usb_port.is_some() as u8
             + self.device.is_some() as u8
             + self.camera_id.is_some() as u8
-            + self.replay.is_some() as u8;
+            + self.replay.is_some() as u8
+            + self.y8_replay.is_some() as u8
+            + self.csi_video.is_some() as u8;
         if n != 1 {
             bail!(
-                "camera on channel {}: set exactly one of usb_port, device, camera_id and replay",
+                "camera on channel {}: set exactly one of usb_port, device, camera_id, replay, y8_replay and csi_video",
+                self.channel
+            );
+        }
+        if self.csi_subdev.is_some() && self.csi_video.is_none() {
+            bail!(
+                "camera on channel {}: csi_subdev needs csi_video",
                 self.channel
             );
         }
@@ -135,6 +219,13 @@ impl CameraConfig {
             CameraSource::Device(d.clone())
         } else if let Some(id) = &self.camera_id {
             CameraSource::CameraId(id.trim().to_ascii_lowercase())
+        } else if let Some(d) = &self.y8_replay {
+            CameraSource::Y8Replay(d.clone())
+        } else if let Some(v) = &self.csi_video {
+            CameraSource::Csi {
+                video: v.clone(),
+                subdev: self.csi_subdev.clone(),
+            }
         } else {
             CameraSource::Replay(self.replay.clone().unwrap())
         })
@@ -174,9 +265,6 @@ fn default_exposure() -> f64 {
 fn default_fallback_latency() -> u64 {
     0
 }
-fn default_pixel_format() -> String {
-    "YCbCr422_8".into()
-}
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
@@ -186,9 +274,9 @@ impl Config {
         // A relative replay folder is relative to the config file.
         let dir = path.parent().unwrap_or(Path::new("."));
         for cam in &mut c.cameras {
-            if let Some(r) = &cam.replay {
+            for r in [&mut cam.replay, &mut cam.y8_replay].into_iter().flatten() {
                 if r.is_relative() {
-                    cam.replay = Some(dir.join(r));
+                    *r = dir.join(&*r);
                 }
             }
         }
@@ -216,11 +304,11 @@ impl Config {
         }
         for c in &self.cameras {
             c.source()?;
-            if crate::gev::xml::pfnc::from_name(&c.pixel_format).is_none() {
+            if crate::gev::xml::pfnc::from_name(&c.pixel_format_name()).is_none() {
                 bail!(
                     "camera on channel {}: unknown pixel_format {:?}",
                     c.channel,
-                    c.pixel_format
+                    c.pixel_format_name()
                 );
             }
         }
@@ -264,10 +352,47 @@ replay_rates = [60.0]
     #[test]
     fn the_example_config_parses() {
         let c = Config::parse(include_str!("../examples/bridge.toml")).unwrap();
+        assert!(!c.ptp, "PTP is off by default");
         assert_eq!(c.cameras.len(), 2);
         assert_eq!(
             c.cameras[0].source().unwrap(),
             CameraSource::UsbPort("1-1.1".into())
+        );
+    }
+
+    #[test]
+    fn encoding_sources_parse_with_their_defaults() {
+        let c = Config::parse(
+            r#"
+[[camera]]
+channel = 0
+csi_video = "/dev/video0"
+csi_subdev = "/dev/v4l-subdev2"
+qp_max = 30
+max_bitrate_mbps = 120
+[[camera]]
+channel = 1
+y8_replay = "pgm"
+encoder = "x264"
+csi_clock = "monotonic"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            c.cameras[0].source().unwrap(),
+            CameraSource::Csi {
+                video: "/dev/video0".into(),
+                subdev: Some("/dev/v4l-subdev2".into())
+            }
+        );
+        assert_eq!(c.cameras[0].pixel_format_name(), "Mono8");
+        let s = c.cameras[0].encoder_settings();
+        assert_eq!((s.gop, s.qp_max, s.max_bitrate_bps), (1, 30, 120_000_000));
+        assert_eq!(c.cameras[0].csi_clock, CsiClock::Boottime);
+        assert_eq!(c.cameras[1].encoder, Some(EncoderKind::X264));
+        assert_eq!(c.cameras[1].csi_clock, CsiClock::Monotonic);
+        assert!(
+            Config::parse("[[camera]]\nchannel = 0\ncsi_subdev = \"/dev/v4l-subdev2\"\n").is_err()
         );
     }
 

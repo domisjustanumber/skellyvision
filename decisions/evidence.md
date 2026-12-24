@@ -10,3 +10,14 @@ accepted entry uses, or that a later measurement replaces, is in [historical.md]
 
 | # | Decision | Status |
 |---|----------|--------|
+| [2TAE](entries/2TAE-ehci-host-frame-number-wraps-at-512.md) | The host USB frame number wraps at 512 on the LuckFox Aura; the clock recovery compares only the low 8 bits | evidence |
+| [R2Y4](entries/R2Y4-first-10-minute-runs-on-the-luckfox-aura.md) | On the LuckFox Aura, 2x 720p120 and 1x 1080p120 ran for 10 minutes with no lost frame, and a camera came back after each of 3 unplugs; the frames were small | evidence |
+| [41QJ](entries/41QJ-usb-3-0-cables-that-lose-frames.md) | A USB 3.0 cable can link at 5000 Mbit/s and still lose frames; only the sequence gaps and the `uvcvideo` trace show it | evidence |
+| [BDC0](entries/BDC0-ov9281-over-csi-on-the-luckfox-aura.md) | An OV9281 on `CSI0` of the LuckFox Aura streams 8-bit H.264 at 1280x800 and 120 fps with no loss; the changes that the driver needs | evidence |
+| [B3K8](entries/B3K8-two-ov9281-over-csi-at-once.md) | Two OV9281 cameras on `CSI0` and `CSI1` stream together at 1280x800 and 120 fps with no loss; the driver of this repository runs | evidence |
+| [C10Z](entries/C10Z-one-hour-of-two-csi-cameras-on-the-aura.md) | Two OV9281 cameras over CSI stream at 1280x800 and 120 fps for one hour with no lost frame; the bridge uses 54 % of one core and the SoC stays below 53 °C | evidence |
+| [VB8K](entries/VB8K-one-hour-of-the-aura-image-with-send-times.md) | The Aura image streams two OV9281 cameras for one hour with fq send times and no lost frame; the bridge uses 85 % of one core at 194 Mbit/s | evidence |
+| [NT0Q](entries/NT0Q-usb-3-0-and-two-csi-cameras-at-once.md) | A USB 3.0 AR0234 at 1080p120 and two CSI OV9281 cameras stream at once for 60 s with no lost frame | evidence |
+| [QN83](entries/QN83-how-steady-the-timestamp-latch-is.md) | The latch maps the clock with steps of 2 µs rms with two streams; its constant error is not known, at most 140 µs | evidence |
+| [Z3TW](entries/Z3TW-the-timestamp-latch-on-windows.md) | On Windows the timestamp latch has steps of 1 to 6 µs rms and a lowest round trip of 94 to 104 µs; its constant error is not known, at most approximately 50 µs | evidence |
+| [78A4](entries/78A4-the-aura-image-builds-on-windows.md) | `tools\build-aura-image.cmd` makes the signed Aura image from nothing on Windows 11 with Docker Desktop in 53 minutes; no board started it yet | evidence |

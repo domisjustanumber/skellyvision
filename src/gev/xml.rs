@@ -7,7 +7,10 @@
 use std::fmt::Write as _;
 
 use super::consts::*;
-use super::regs::{DeviceState, chunk, feat};
+use super::regs::{
+    DeviceState, MAX_THROUGHPUT_BPS, MIN_THROUGHPUT_BPS, chunk, compression_value, feat,
+};
+use crate::frame::PayloadKind;
 
 /// PFNC pixel format values (verify per camera).
 pub mod pfnc {
@@ -115,6 +118,20 @@ impl Doc {
         access: Access,
         cache: bool,
     ) {
+        self.int_reg_with_sign(name, addr, index, len, access, cache, "Unsigned");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn int_reg_with_sign(
+        &mut self,
+        name: &str,
+        addr: u32,
+        index: Index,
+        len: u32,
+        access: Access,
+        cache: bool,
+        sign: &str,
+    ) {
         self.line(&format!("<IntReg Name=\"{name}\">"));
         self.line("  <Visibility>Invisible</Visibility>");
         self.line(&format!("  <Address>0x{addr:X}</Address>"));
@@ -125,7 +142,7 @@ impl Doc {
         if !cache {
             self.line("  <Cachable>NoCache</Cachable>");
         }
-        self.line("  <Sign>Unsigned</Sign>");
+        self.line(&format!("  <Sign>{sign}</Sign>"));
         self.line("  <Endianess>BigEndian</Endianess>");
         self.line("</IntReg>");
     }
@@ -351,20 +368,27 @@ pub fn generate(state: &DeviceState) -> String {
     let mut d = Doc { s: String::new() };
     let sb = feat::SOURCE_BASE;
 
+    // An encoding source (spec `phase2-csi.md`, section 6) adds the H264 compression mode and
+    // the encoder features.
+    let has_h264 = state.sources.iter().any(|s| s.payload == PayloadKind::H264);
+
     // Root and categories.
-    d.category(
-        "Root",
-        "The features of the bridge.",
-        &[
-            "DeviceControl",
-            "SourceControl",
-            "ImageFormatControl",
-            "AcquisitionControl",
-            "TransportLayerControl",
-            "ChunkDataControl",
-            "BridgeStatistics",
-        ],
-    );
+    let mut root = vec![
+        "DeviceControl",
+        "SourceControl",
+        "ImageFormatControl",
+        "AcquisitionControl",
+        "TransportLayerControl",
+        "ChunkDataControl",
+        "BridgeStatistics",
+    ];
+    if has_h264 {
+        root.push("BridgeEncoderControl");
+    }
+    if state.ptp.clock_id.is_some() {
+        root.push("PtpControl");
+    }
+    d.category("Root", "The features of the bridge.", &root);
     d.category(
         "DeviceControl",
         "Device identity, time and throughput.",
@@ -544,8 +568,8 @@ pub fn generate(state: &DeviceState) -> String {
         "Standard",
         "The bandwidth that all streams share, in bits per second.",
         "DeviceLinkThroughputLimitReg",
-        Some("1000000"),
-        Some("4000000000"),
+        Some(&MIN_THROUGHPUT_BPS.to_string()),
+        Some(&MAX_THROUGHPUT_BPS.to_string()),
         Some("bps"),
         false,
     );
@@ -589,6 +613,10 @@ pub fn generate(state: &DeviceState) -> String {
         None,
         true,
     );
+
+    if state.ptp.clock_id.is_some() {
+        ptp_features(&mut d);
+    }
 
     // Source selection.
     let src_entries: Vec<(String, u64)> =
@@ -754,14 +782,68 @@ pub fn generate(state: &DeviceState) -> String {
         Access::Ro,
         true,
     );
+    let mut modes: Vec<(&str, u64)> = vec![("JPEG", compression_value(PayloadKind::Jpeg) as u64)];
+    if has_h264 {
+        modes.push(("H264", compression_value(PayloadKind::H264) as u64));
+    }
     d.enumeration(
         "ImageCompressionMode",
         "Standard",
-        "The compression of the payload. Always JPEG.",
-        &[("JPEG", 1)],
+        "The compression of the payload: JPEG from a UVC camera, H264 from a CSI camera or a Y8 replay.",
+        &modes,
         "ImageCompressionModeReg",
         true,
     );
+    if has_h264 {
+        d.category(
+            "BridgeEncoderControl",
+            "The H.264 encoder of the selected source. Change it only while the source does not acquire.",
+            &[
+                "BridgeEncoderGopLength",
+                "BridgeEncoderQpMin",
+                "BridgeEncoderQpMax",
+                "BridgeEncoderMaxBitrate",
+            ],
+        );
+        for (name, addr, tip, min, max, unit) in [
+            (
+                "BridgeEncoderGopLength",
+                feat::ENCODER_GOP,
+                "Frames from one IDR frame to the next. 1 makes each frame an IDR frame.",
+                "1",
+                "1000",
+                None,
+            ),
+            (
+                "BridgeEncoderQpMin",
+                feat::ENCODER_QP_MIN,
+                "The lowest QP of the rate control.",
+                "1",
+                "51",
+                None,
+            ),
+            (
+                "BridgeEncoderQpMax",
+                feat::ENCODER_QP_MAX,
+                "The highest QP of the rate control.",
+                "1",
+                "51",
+                None,
+            ),
+            (
+                "BridgeEncoderMaxBitrate",
+                feat::ENCODER_MAX_BITRATE,
+                "The highest bitrate of the encoder.",
+                "1000000",
+                "200000000",
+                Some("bps"),
+            ),
+        ] {
+            let reg = format!("{name}Reg");
+            d.int_reg(&reg, sb + addr, Index::Source, 4, Access::Rw, false);
+            d.integer(name, "Custom", tip, &reg, Some(min), Some(max), unit, false);
+        }
+    }
     let mode_names: Vec<(String, u64)> = state
         .mode_list
         .iter()
@@ -1209,7 +1291,7 @@ pub fn generate(state: &DeviceState) -> String {
     d.chunk_port("ChunkBridgeTimestampSourcePort", chunk::ID_TIMESTAMP_SOURCE);
     d.chunk_int(
         "ChunkBridgeTimestampSource",
-        "0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure.",
+        "0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure, 3 = CSI frame start.",
         "ChunkBridgeTimestampSourcePort",
         0,
         4,
@@ -1318,6 +1400,128 @@ fn version_part(v: &str, i: usize) -> u32 {
         .nth(i)
         .and_then(|p| p.parse().ok())
         .unwrap_or(0)
+}
+
+/// The PTP features, with the names of the SFNC. All values are those of the last
+/// PtpDataSetLatch.
+fn ptp_features(d: &mut Doc) {
+    d.category(
+        "PtpControl",
+        "The Precision Time Protocol, IEEE 1588.",
+        &[
+            "PtpEnable",
+            "PtpDataSetLatch",
+            "PtpStatus",
+            "PtpServoStatus",
+            "PtpOffsetFromMaster",
+            "PtpClockID",
+            "PtpGrandmasterClockID",
+        ],
+    );
+    let mut reg = |name: &str, addr, len, access, sign| {
+        d.int_reg_with_sign(name, addr, Index::None, len, access, false, sign);
+    };
+    reg("PtpEnableReg", feat::PTP_ENABLE, 4, Access::Rw, "Unsigned");
+    reg(
+        "PtpDataSetLatchReg",
+        feat::PTP_DATA_SET_LATCH,
+        4,
+        Access::Wo,
+        "Unsigned",
+    );
+    reg("PtpStatusReg", feat::PTP_STATUS, 4, Access::Ro, "Unsigned");
+    reg(
+        "PtpServoStatusReg",
+        feat::PTP_SERVO_STATUS,
+        4,
+        Access::Ro,
+        "Unsigned",
+    );
+    reg(
+        "PtpOffsetFromMasterReg",
+        feat::PTP_OFFSET,
+        8,
+        Access::Ro,
+        "Signed",
+    );
+    reg(
+        "PtpClockIDReg",
+        feat::PTP_CLOCK_ID,
+        8,
+        Access::Ro,
+        "Unsigned",
+    );
+    reg(
+        "PtpGrandmasterClockIDReg",
+        feat::PTP_GRANDMASTER_ID,
+        8,
+        Access::Ro,
+        "Unsigned",
+    );
+    d.boolean(
+        "PtpEnable",
+        "Standard",
+        "Turns PTP on. It cannot change while a source acquires.",
+        "PtpEnableReg",
+    );
+    d.command(
+        "PtpDataSetLatch",
+        "Standard",
+        "Latches the PTP values.",
+        "PtpDataSetLatchReg",
+        1,
+    );
+    d.enumeration(
+        "PtpStatus",
+        "Standard",
+        "The latched state of the PTP port.",
+        &[
+            ("Initializing", 1),
+            ("Faulty", 2),
+            ("Disabled", 3),
+            ("Listening", 4),
+            ("PreMaster", 5),
+            ("Master", 6),
+            ("Passive", 7),
+            ("Uncalibrated", 8),
+            ("Slave", 9),
+        ],
+        "PtpStatusReg",
+        true,
+    );
+    d.enumeration(
+        "PtpServoStatus",
+        "Standard",
+        "Locked: the device time follows the PTP time.",
+        &[("Unknown", 0), ("Locked", 1)],
+        "PtpServoStatusReg",
+        true,
+    );
+    let ints = [
+        (
+            "PtpOffsetFromMaster",
+            "The latched offset from the PTP master.",
+            Some("ns"),
+        ),
+        ("PtpClockID", "The PTP clock identity of this device.", None),
+        (
+            "PtpGrandmasterClockID",
+            "The latched clock identity of the PTP grandmaster.",
+            None,
+        ),
+    ];
+    for (name, tip, unit) in ints {
+        d.integer(
+            name,
+            "Standard",
+            tip,
+            &format!("{name}Reg"),
+            None,
+            None,
+            unit,
+            true,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1503,5 +1707,18 @@ mod tests {
             }
         }
         assert!(checked > 40);
+    }
+
+    #[test]
+    fn only_a_device_with_a_ptp_clock_has_the_ptp_features() {
+        let mut st = sample_state(1);
+        assert!(!nodes(&generate(&st)).0.keys().any(|n| n.starts_with("Ptp")));
+        st.ptp.clock_id = Some(1);
+        let xml = generate(&st);
+        let (names, refs) = nodes(&xml);
+        assert_eq!(names["PtpEnable"], "Boolean");
+        assert_eq!(names["PtpStatus"], "Enumeration");
+        assert!(refs.iter().all(|r| names.contains_key(r)), "{refs:?}");
+        assert_eq!(xml.matches("<Sign>Signed</Sign>").count(), 1);
     }
 }

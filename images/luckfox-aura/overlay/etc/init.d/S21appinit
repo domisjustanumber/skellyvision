@@ -1,0 +1,36 @@
+#!/bin/sh
+# Replaces the LuckFox script of the same name. The LuckFox script loads the kernel modules of the
+# board and starts the demo camera program rkipc with its web server. rkipc takes the CSI cameras,
+# so this script loads the modules only.
+#
+# The module script copies the Wi-Fi firmware to /lib/firmware. The root file system is read-only,
+# so /lib/firmware is a link to a folder in /run. With no firmware, the Wi-Fi driver stops the
+# kernel about 10 s after the start.
+#
+# APP_ROOTS changes the folders to look in, and FIRMWARE_DIR the firmware folder, for tests.
+
+APP_ROOTS="${APP_ROOTS:-/oem/usr/ko /ko /usr/ko}"
+FIRMWARE_DIR="${FIRMWARE_DIR:-/run/firmware}"
+
+load_modules() {
+	for dir in $APP_ROOTS; do
+		[ -f "$dir/insmod_ko.sh" ] || continue
+		echo "modules: $dir/insmod_ko.sh"
+		(cd "$dir" && sh ./insmod_ko.sh) || echo "modules: the script failed" >&2
+		return
+	done
+	echo "modules: no insmod_ko.sh" >&2
+}
+
+case "$1" in
+start)
+	mkdir -p "$FIRMWARE_DIR"
+	load_modules
+	;;
+stop | restart | reload) ;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
+exit 0

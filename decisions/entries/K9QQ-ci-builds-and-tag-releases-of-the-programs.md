@@ -1,11 +1,12 @@
 # K9QQ — CI builds the programs for each target, and a version tag makes a GitHub release
 
-**Status:** proposed, 2026-12-12 (user asked for GitHub Actions that build the versioned programs).
+**Status:** accepted, 2026-12-22 (user, with builds on `main` and not on each push). It is not absorbed: no normative
+document covers the CI builds.
 
 ## Decision
 
-1. The workflow `.github/workflows/binaries.yml` builds `gige-bridge` on each push, on each PR and
-   on a tag `v<version>`. Targets: Windows x86\_64, Linux x86\_64 (the laptop) and Linux aarch64
+1. The workflow `.github/workflows/binaries.yml` builds `gige-bridge` on a push to `main`, on a
+   tag `v<version>` and on a manual run. It does not run for another branch or for a PR. Targets: Windows x86\_64, Linux x86\_64 (the laptop) and Linux aarch64
    (the LuckFox Aura and the RK3588 board).
 2. **The version.** The program has the version of `Cargo.toml`. The SemVer forms are the forms of rule 1
    of project ADR-8VYF (`8VYF-semver-versions-change-notes-and-pinned-releases`, kit branch
@@ -29,6 +30,8 @@
 ## Reason
 
 - The user, in words: "set up github actions on the repo to build the (versioned) binaries".
+- The builds are slow. The user, in words, 2026-12-22: "they should only be run on main. Otherwise we
+  should do local builds".
 - The test plan already uses one program for Windows, one for the laptop and one for the Aura, with
   a glibc floor. CI makes these programs the same way for each version.
 - The person who pushes the tag decides the release. The tag check stops a release whose programs
@@ -40,6 +43,8 @@
   also checks the tag. The two checks agree.
 - A program from a build that is not a tag reports the version of `Cargo.toml` with no commit. Only
   its file name shows the commit.
+- A PR does not show that the program builds on Windows. Check it with a local build or a manual run
+  before the merge.
 - The archives do not hold the licence texts of the crates in the program.
 
 ## Evidence

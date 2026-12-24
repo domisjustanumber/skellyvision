@@ -1,0 +1,12 @@
+# Fixed names for the two CSI connectors of the LuckFox Aura. The numbers of /dev/videoN and
+# /dev/v4l-subdevN can change between two starts.
+# The udev of the SDK does not read /etc/udev/rules.d, so this file is in /lib/udev/rules.d.
+#   /dev/csi0-video, /dev/csi1-video    the capture node of VICAP
+#   /dev/csi0-sensor, /dev/csi1-sensor  the sensor
+# CSI0 is on I2C bus 4 and rkcif-mipi-lvds. CSI1 is on I2C bus 3 and rkcif-mipi-lvds2.
+SUBSYSTEM!="video4linux", GOTO="csi_end"
+KERNEL=="video*", ATTR{name}=="stream_cif_mipi_id0", DEVPATH=="*/rkcif-mipi-lvds/*", SYMLINK+="csi0-video"
+KERNEL=="video*", ATTR{name}=="stream_cif_mipi_id0", DEVPATH=="*/rkcif-mipi-lvds2/*", SYMLINK+="csi1-video"
+KERNEL=="v4l-subdev*", DEVPATH=="*/i2c-4/*", SYMLINK+="csi0-sensor"
+KERNEL=="v4l-subdev*", DEVPATH=="*/i2c-3/*", SYMLINK+="csi1-sensor"
+LABEL="csi_end"

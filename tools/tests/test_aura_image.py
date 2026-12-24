@@ -1,0 +1,682 @@
+"""The LuckFox Aura image: the SDK preparation tool and the RAUC backend for U-Boot A/B."""
+
+from __future__ import annotations
+
+import configparser
+import os
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import time
+import tomllib
+import zlib
+from collections.abc import Callable
+from pathlib import Path
+
+import aura_image as ai
+import pytest
+
+REPO_ROOT = Path(ai.__file__).resolve().parents[1]
+IMAGE_DIR = REPO_ROOT / "images" / "luckfox-aura"
+KERNEL_PARTS = REPO_ROOT / "kernel"
+BACKEND = IMAGE_DIR / "overlay" / "usr" / "lib" / "rauc" / "rockchip-ab"
+
+LUCKFOX_TABLE = "32K(env),512K@32K(idblock),256K(uboot),32K(meta),32M(boot),512M(oem),256M(userdata),6G(rootfs)"
+BASE_CONFIG = f"""#!/bin/bash
+export RK_BOOT_MEDIUM=emmc
+export LF_TARGET_ROOTFS=buildroot
+export RK_UBOOT_DEFCONFIG=rv1126b_defconfig
+export RK_KERNEL_DTS=rv1126b-luckfox-aura.dts
+export RK_UBOOT_DEFCONFIG_FRAGMENT=rv1126b-ipc.config
+export RK_BUILDROOT_DEFCONFIG=luckfox_64bit_defconfig
+export RK_PARTITION_CMD_IN_ENV="{LUCKFOX_TABLE}"
+export RK_PARTITION_FS_TYPE_CFG=rootfs@IGNORE@ext4,userdata@/userdata@ext4,oem@/oem@ext4
+export RK_POST_OVERLAY="overlay-luckfox-buildroot-64bit"
+"""
+
+
+def test_parse_exports_strips_quotes_and_later_line_wins() -> None:
+    text = "export A=\"1\"\nexport B=two\n# export C=3\nexport A='4'\nB=5\n"
+    assert ai.parse_exports(text) == {"A": "4", "B": "two"}
+
+
+def test_ab_table_keeps_the_loader_partitions_and_adds_the_slots() -> None:
+    table = ai.ab_partition_table(LUCKFOX_TABLE)
+    assert table == (
+        "32K(env),512K@32K(idblock),256K(uboot),32K(meta),"
+        "1M(misc),64M(boot_a),64M(boot_b),1536M(system_a),1536M(system_b),-(userdata)"
+    )
+
+
+def test_ab_table_keeps_a_device_prefix() -> None:
+    table = ai.ab_partition_table(
+        "blkdevparts=mmcblk0:32K(env),512K@32K(idblock),4M(uboot),-(rootfs)"
+    )
+    assert table.startswith(
+        "blkdevparts=mmcblk0:32K(env),512K@32K(idblock),4M(uboot),1M(misc),"
+    )
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "512K@32K(idblock),4M(uboot),-(rootfs)",  # no env
+        "32K(env),512K@32K(idblock),32M(boot),4M(uboot),-(rootfs)",  # unknown order
+        "32K(env),512K@32K(idblock),4M(uboot),32M(boot),8M(extra),-(rootfs)",  # unknown partition
+    ],
+)
+def test_ab_table_stops_on_a_table_it_does_not_know(table: str) -> None:
+    with pytest.raises(ai.PrepareError):
+        ai.ab_partition_table(table)
+
+
+def test_board_config_adds_fragments_and_board_lines_after_the_base() -> None:
+    text = ai.render_board_config(BASE_CONFIG, (IMAGE_DIR / "board.mk").read_text())
+    values = ai.parse_exports(text)
+    assert values["RK_PARTITION_CMD_IN_ENV"] == ai.ab_partition_table(LUCKFOX_TABLE)
+    assert (
+        values["RK_PARTITION_FS_TYPE_CFG"]
+        == "system_a@IGNORE@squashfs,userdata@/userdata@ext4"
+    )
+    assert (
+        values["RK_UBOOT_DEFCONFIG_FRAGMENT"]
+        == "rv1126b-ipc.config skellyvision-ab.config"
+    )
+    assert values["RK_KERNEL_DEFCONFIG_FRAGMENT"] == "skellyvision.config"
+    assert values["RK_BUILD_APP_TO_OEM_PARTITION"] == "n"
+    # The SDK skips the overlay when this value has more than one name.
+    assert values["RK_POST_OVERLAY"] == "overlay-skellyvision"
+    assert text.startswith(BASE_CONFIG)
+
+
+def test_board_config_fs_types_name_only_partitions_of_the_table() -> None:
+    values = ai.parse_exports(
+        ai.render_board_config(BASE_CONFIG, (IMAGE_DIR / "board.mk").read_text())
+    )
+    names = {
+        ai._partition_name(item)
+        for item in values["RK_PARTITION_CMD_IN_ENV"].split(",")
+    }
+    for entry in values["RK_PARTITION_FS_TYPE_CFG"].split(","):
+        assert entry.split("@")[0] in names
+
+
+def test_append_block_replaces_an_earlier_block() -> None:
+    once = ai.append_block("BR2_aarch64=y\n", "BR2_PACKAGE_RAUC=y\n")
+    twice = ai.append_block(once, "BR2_PACKAGE_RAUC=y\nBR2_CCACHE=y\n")
+    assert twice.count(ai.BEGIN_MARK) == 1
+    assert twice.startswith("BR2_aarch64=y\n")
+    assert twice.endswith("BR2_PACKAGE_RAUC=y\nBR2_CCACHE=y\n" + ai.END_MARK + "\n")
+
+
+def _fake_sdk(root: Path) -> Path:
+    sdk = root / "Luckfox_Aura_SDK"
+    cfg = sdk / "project" / "cfg" / "BoardConfig_IPC"
+    cfg.mkdir(parents=True)
+    (sdk / "project" / "build.sh").write_text("#!/bin/bash\n")
+    (cfg / "BoardConfig-EMMC-Buildroot-RV1126B-IPC.mk").write_text(BASE_CONFIG)
+    (cfg / "BoardConfig-SD_CARD-Buildroot-RV1126B-IPC.mk").write_text(
+        BASE_CONFIG.replace("RK_BOOT_MEDIUM=emmc", "RK_BOOT_MEDIUM=sd_card")
+    )
+    (cfg / "BoardConfig-EMMC-Debian-RV1126B-IPC.mk").write_text(
+        BASE_CONFIG.replace("LF_TARGET_ROOTFS=buildroot", "LF_TARGET_ROOTFS=debian")
+    )
+    uboot = sdk / "sysdrv" / "source" / "uboot" / "u-boot"
+    (uboot / "configs").mkdir(parents=True)
+    (uboot / "configs" / "rv1126b_defconfig").write_text("")
+    kernel = sdk / "sysdrv" / "source" / "kernel"
+    (kernel / "arch" / "arm64" / "configs").mkdir(parents=True)
+    (kernel / "arch" / "arm64" / "Kconfig").write_text("")
+    (kernel / "drivers" / "media" / "i2c").mkdir(parents=True)
+    (kernel / ai.KERNEL_DRIVER).write_text("/* the driver of the SDK */\n")
+    (kernel / ai.KERNEL_DTS_DIR).mkdir(parents=True)
+    (kernel / ai.KERNEL_DTS_DIR / "rv1126b-luckfox-aura.dts").write_text("/dts-v1/;\n")
+    luckfox = cfg / "overlay" / "overlay-luckfox-buildroot-64bit" / "etc"
+    (luckfox / "init.d").mkdir(parents=True)
+    (luckfox / "shadow").write_text("the file of LuckFox\n")
+    (luckfox / "init.d" / "S21appinit").write_text("the script of LuckFox\n")
+    squashfs = sdk / ai.SQUASHFS_SCRIPT
+    squashfs.parent.mkdir(parents=True)
+    squashfs.write_text("mksquashfs $src $dst -noappend -comp xz\n")
+    br = sdk / "sysdrv" / "tools" / "board" / "buildroot"
+    br.mkdir(parents=True)
+    (br / "luckfox_64bit_defconfig").write_text("BR2_aarch64=y\n")
+    return sdk
+
+
+def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
+    sdk = _fake_sdk(tmp_path / "sdk")
+    bridge = tmp_path / "gige-bridge"
+    bridge.write_bytes(b"\x7fELF")
+    keyring = tmp_path / "cert.pem"
+    keyring.write_text("-----BEGIN CERTIFICATE-----\n")
+    overlay = tmp_path / "overlay"
+
+    board = ai.prepare(
+        tmp_path / "sdk",
+        IMAGE_DIR,
+        bridge,
+        keyring,
+        "0.1.0+gabc1234",
+        overlay,
+        kernel_parts=KERNEL_PARTS,
+    )
+
+    assert board == sdk / "project" / "cfg" / "BoardConfig_IPC" / ai.BOARD_CONFIG_NAME
+    assert "system_a" in ai.parse_exports(board.read_text())["RK_PARTITION_CMD_IN_ENV"]
+    assert (sdk / "sysdrv/source/uboot/u-boot/configs" / ai.UBOOT_FRAGMENT).is_file()
+    kernel = sdk / "sysdrv" / "source" / "kernel"
+    fragment = (kernel / "arch/arm64/configs" / ai.KERNEL_FRAGMENT).read_text()
+    assert "CONFIG_NET_SCH_FQ=y\n" in fragment
+    assert "CONFIG_VIDEO_OV9282=y\n" in fragment
+    assert (kernel / ai.KERNEL_DRIVER).read_text() == (
+        KERNEL_PARTS / ai.KERNEL_DRIVER
+    ).read_text()
+    dts = kernel / ai.KERNEL_DTS_DIR / "rv1126b-luckfox-aura.dts"
+    wanted = [f'#include "{name}"' for name in ai.BOARD_DTSI]
+    assert [x for x in dts.read_text().splitlines() if "#include" in x] == wanted
+    for name in ai.BOARD_DTSI:
+        assert (dts.parent / name).is_file()
+    defconfig = (
+        sdk / "sysdrv/tools/board/buildroot/luckfox_64bit_defconfig"
+    ).read_text()
+    assert "BR2_PACKAGE_RAUC=y" in defconfig
+    assert f'BR2_ROOTFS_OVERLAY="{overlay.resolve()}"' in defconfig
+    assert os.access(overlay / "usr/bin/gige-bridge", os.X_OK)
+    assert (overlay / "etc/rauc/keyring.pem").read_text().startswith("-----BEGIN")
+    assert (overlay / "etc/rauc/system.conf").is_file()
+    assert (overlay / "etc/skellyvision-release").read_text() == "0.1.0+gabc1234\n"
+
+    # A second run gives the same result: the new BoardConfig is not a base, and the defconfig
+    # keeps one block.
+    ai.prepare(
+        tmp_path / "sdk",
+        IMAGE_DIR,
+        bridge,
+        keyring,
+        "0.1.0+gabc1234",
+        overlay,
+        kernel_parts=KERNEL_PARTS,
+    )
+    defconfig = (
+        sdk / "sysdrv/tools/board/buildroot/luckfox_64bit_defconfig"
+    ).read_text()
+    assert defconfig.count(ai.BEGIN_MARK) == 1
+    assert [x for x in dts.read_text().splitlines() if "#include" in x] == wanted
+
+
+def test_the_overlay_goes_in_last_and_root_owns_the_files(tmp_path: Path) -> None:
+    sdk = _fake_sdk(tmp_path / "sdk")
+    for name in ("gige-bridge", "cert.pem"):
+        (tmp_path / name).write_text(name)
+    for _ in range(2):  # a second run changes nothing more
+        board = ai.prepare(
+            sdk,
+            IMAGE_DIR,
+            tmp_path / "gige-bridge",
+            tmp_path / "cert.pem",
+            "0.1.0",
+            tmp_path / "overlay",
+            kernel_parts=KERNEL_PARTS,
+        )
+        script = "etc/init.d/S21appinit"
+        last = board.parent / "overlay" / ai.POST_OVERLAY / script
+        assert last.read_text() == (IMAGE_DIR / "overlay" / script).read_text()
+        assert os.access(last, os.X_OK)
+        shadow = board.parent / "overlay" / ai.POST_OVERLAY / "etc" / "shadow"
+        assert shadow.read_text() == "the file of LuckFox\n"
+        assert (sdk / ai.SQUASHFS_SCRIPT).read_text() == (
+            "mksquashfs $src $dst -noappend -all-root -comp xz\n"
+        )
+
+
+def test_a_missing_luckfox_overlay_stops_the_tool(tmp_path: Path) -> None:
+    with pytest.raises(ai.PrepareError, match="overlay-gone"):
+        ai.stage_post_overlay(tmp_path, "overlay-gone", IMAGE_DIR / "overlay")
+
+
+def test_an_unknown_squashfs_script_stops_the_tool(tmp_path: Path) -> None:
+    script = tmp_path / "mkfs_squashfs.sh"
+    with pytest.raises(ai.PrepareError):
+        ai.make_root_the_owner(script)
+    script.write_text("mksquashfs $src $dst\n")
+    with pytest.raises(ai.PrepareError):
+        ai.make_root_the_owner(script)
+
+
+def test_camera_parts_stop_without_the_board_dts(tmp_path: Path) -> None:
+    kernel = _fake_sdk(tmp_path) / "sysdrv" / "source" / "kernel"
+    for name in ("", "other-board.dts"):
+        with pytest.raises(ai.PrepareError, match="board DTS"):
+            ai.add_camera_parts(kernel, KERNEL_PARTS, name)
+
+
+def test_prepare_stops_when_the_base_is_not_clear(tmp_path: Path) -> None:
+    sdk = _fake_sdk(tmp_path / "sdk")
+    cfg = sdk / "project" / "cfg" / "BoardConfig_IPC"
+    shutil.copy(
+        cfg / "BoardConfig-EMMC-Buildroot-RV1126B-IPC.mk",
+        cfg / "BoardConfig-EMMC-Buildroot-Other.mk",
+    )
+    with pytest.raises(ai.PrepareError, match="--base-config"):
+        ai.find_base_config(sdk)
+    assert (
+        ai.find_base_config(sdk, "BoardConfig-EMMC-Buildroot-Other.mk").name
+        == "BoardConfig-EMMC-Buildroot-Other.mk"
+    )
+
+
+# The RAUC backend. The test writes an AvbABData block into a file that stands in for the misc
+# partition, as U-Boot (common/android_ab.c, lib/avb) writes it.
+
+SHELLS = [s for s in (["sh"], ["bash"], ["busybox", "sh"]) if shutil.which(s[0])]
+
+
+def _block(
+    a: tuple[int, int, int], b: tuple[int, int, int], magic: bytes = b"\0AB0"
+) -> bytes:
+    head = magic + bytes([1, 0, 0, 0]) + bytes(a) + b"\0" + bytes(b) + b"\0" + bytes(12)
+    return head + struct.pack(">I", zlib.crc32(head))
+
+
+class Misc:
+    def __init__(self, path: Path, shell: list[str]) -> None:
+        self.path = path
+        self.shell = shell
+
+    def write(self, block: bytes) -> None:
+        self.path.write_bytes(bytes(2048) + block + bytes(4096))
+
+    def slots(self) -> tuple[list[int], list[int]]:
+        data = self.path.read_bytes()
+        assert len(data) == 2048 + 32 + 4096
+        block = data[2048:2080]
+        assert block[:4] == b"\0AB0"
+        assert struct.unpack(">I", block[28:32])[0] == zlib.crc32(block[:28])
+        return list(block[8:11]), list(block[12:15])
+
+    def run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "RAUC_AB_MISC": str(self.path)}
+        return subprocess.run(
+            [*self.shell, str(BACKEND), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+
+
+@pytest.fixture(params=SHELLS, ids=[" ".join(s) for s in SHELLS])
+def misc(request: pytest.FixtureRequest, tmp_path: Path) -> Misc:
+    return Misc(tmp_path / "misc", request.param)
+
+
+def test_backend_empty_misc_reads_as_the_uboot_default(misc: Misc) -> None:
+    misc.write(bytes(32))
+    result = misc.run("get-primary")
+    assert result.returncode == 0
+    assert result.stdout.strip() == "A"
+
+
+def test_backend_install_then_good_boot(misc: Misc) -> None:
+    misc.write(_block((15, 0, 1), (14, 0, 1)))
+    assert misc.run("set-primary", "B").returncode == 0
+    assert misc.slots() == ([14, 0, 1], [15, 7, 0])
+    assert misc.run("get-primary").stdout.strip() == "B"
+    assert misc.run("get-state", "B").stdout.strip() == "bad"
+    # U-Boot boots B and counts down. Then the start-up marks B good.
+    assert misc.run("set-state", "B", "good").returncode == 0
+    assert misc.slots() == ([14, 0, 1], [15, 0, 1])
+    assert misc.run("get-state", "B").stdout.strip() == "good"
+
+
+def test_backend_falls_back_when_the_new_slot_has_no_tries(misc: Misc) -> None:
+    # U-Boot used all tries of B with no good boot. B is not bootable, so A is primary.
+    misc.write(_block((14, 0, 1), (15, 0, 0)))
+    assert misc.run("get-primary").stdout.strip() == "A"
+
+
+def test_backend_bad_slot(misc: Misc) -> None:
+    misc.write(_block((15, 0, 1), (14, 0, 1)))
+    assert misc.run("set-state", "A", "bad").returncode == 0
+    assert misc.slots() == ([0, 0, 0], [14, 0, 1])
+    assert misc.run("get-primary").stdout.strip() == "B"
+    assert misc.run("set-state", "A", "good").returncode != 0
+
+
+def test_backend_refuses_unknown_arguments(misc: Misc) -> None:
+    misc.write(_block((15, 0, 1), (14, 0, 1)))
+    assert misc.run("set-primary", "C").returncode != 0
+    assert misc.run("set-state", "A", "maybe").returncode != 0
+    assert misc.run("frobnicate").returncode != 0
+    assert misc.slots() == ([15, 0, 1], [14, 0, 1])
+
+
+# The start-up script that sets the fq qdisc. A fake tc stands in for the program, and a folder
+# for /sys/class/net.
+
+INIT_DIR = IMAGE_DIR / "overlay" / "etc" / "init.d"
+FQ_SCRIPT = INIT_DIR / "S45fq-pacing"
+
+
+def _run_fq(
+    shell: list[str], tmp_path: Path, tc: str | None, interfaces: list[str]
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    net = tmp_path / "net"
+    net.mkdir()
+    for name in interfaces:
+        (net / name).mkdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    calls = tmp_path / "calls"
+    calls.touch()
+    if tc is not None:
+        (tools / "tc").write_text(f'#!/bin/sh\necho "$*" >>"{calls}"\n{tc}\n')
+        (tools / "tc").chmod(0o755)
+    result = subprocess.run(
+        [*shell, str(FQ_SCRIPT), "start"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "FQ_TC": str(tools / "tc"), "FQ_SYS_NET": str(net)},
+        check=False,
+    )
+    return result, calls.read_text().splitlines()
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_fq_is_set_on_the_ethernet_interfaces_only(
+    shell: list[str], tmp_path: Path
+) -> None:
+    result, calls = _run_fq(
+        shell, tmp_path, "exit 0", ["lo", "eth0", "end1", "wlan0", "usb0"]
+    )
+    assert result.returncode == 0
+    assert calls == [
+        "qdisc replace dev eth0 root fq flow_limit 10000",
+        "qdisc replace dev end1 root fq flow_limit 10000",
+    ]
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+@pytest.mark.parametrize(
+    ("tc", "interfaces"),
+    [("exit 2", ["eth0"]), (None, ["eth0"]), ("exit 0", ["lo"])],
+    ids=["no fq in the kernel", "no tc", "no interface"],
+)
+def test_fq_failure_does_not_stop_the_start_up(
+    shell: list[str], tmp_path: Path, tc: str | None, interfaces: list[str]
+) -> None:
+    result, _ = _run_fq(shell, tmp_path, tc, interfaces)
+    assert result.returncode == 0
+    assert result.stderr
+
+
+def test_start_up_scripts_run_in_a_safe_sequence() -> None:
+    # rcS runs the scripts in the sequence of their names, one after the other.
+    assert FQ_SCRIPT.name < BRIDGE_SCRIPT.name < "S98rauc-mark-good"
+    for script in INIT_DIR.iterdir():
+        assert os.access(script, os.X_OK), script.name
+
+
+# The start-up script of the bridge. A shell script stands in for the program.
+
+BRIDGE_SCRIPT = INIT_DIR / "S60gige-bridge"
+
+
+def _bridge_env(tmp_path: Path, program: str) -> dict[str, str]:
+    fake = tmp_path / "gige-bridge"
+    fake.write_text(f'#!/bin/sh\necho "$*" >>"{tmp_path}/calls"\n{program}\n')
+    fake.chmod(0o755)
+    return {
+        **os.environ,
+        "BRIDGE_CONFIG": str(tmp_path / "bridge.toml"),
+        "BRIDGE_PROGRAM": str(fake),
+        "BRIDGE_PIDFILE": str(tmp_path / "pid"),
+        "BRIDGE_LOG": str(tmp_path / "log"),
+        "BRIDGE_WAIT": "0.1",
+    }
+
+
+def _bridge(shell: list[str], action: str, env: dict[str, str]) -> str:
+    result = subprocess.run(
+        [*shell, str(BRIDGE_SCRIPT), action],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0
+    return result.stdout
+
+
+def _wait_for(done: Callable[[], bool]) -> None:
+    end = time.monotonic() + 10
+    while not done():
+        assert time.monotonic() < end
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_bridge_does_not_start_without_a_config(
+    shell: list[str], tmp_path: Path
+) -> None:
+    out = _bridge(shell, "start", _bridge_env(tmp_path, "exit 0"))
+    assert "not started" in out
+    assert not (tmp_path / "pid").exists()
+    assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_bridge_starts_again_after_an_error_and_stops(
+    shell: list[str], tmp_path: Path
+) -> None:
+    env = _bridge_env(tmp_path, "exit 3")
+    (tmp_path / "bridge.toml").touch()
+    calls = tmp_path / "calls"
+    _bridge(shell, "start", env)
+    _wait_for(lambda: calls.exists() and len(calls.read_text().splitlines()) >= 3)
+    assert calls.read_text().splitlines()[0] == f"run -c {tmp_path}/bridge.toml"
+    assert "already started" in _bridge(shell, "start", env)
+    pid = int((tmp_path / "pid").read_text())
+    _bridge(shell, "stop", env)
+    assert not (tmp_path / "pid").exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_bridge_stop_ends_the_program_with_sigterm(
+    shell: list[str], tmp_path: Path
+) -> None:
+    env = _bridge_env(
+        tmp_path,
+        f"""trap 'echo done >>"{tmp_path}/end"; exit 0' TERM
+while :; do sleep 0.05; done""",
+    )
+    (tmp_path / "bridge.toml").touch()
+    _bridge(shell, "start", env)
+    _wait_for((tmp_path / "calls").exists)
+    time.sleep(0.2)
+    _bridge(shell, "stop", env)
+    assert (tmp_path / "end").read_text() == "done\n"
+    assert len((tmp_path / "calls").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_module_script_runs_in_its_folder(shell: list[str], tmp_path: Path) -> None:
+    ko = tmp_path / "ko"
+    ko.mkdir()
+    firmware = tmp_path / "run" / "firmware"
+    (ko / "insmod_ko.sh").write_text(f"pwd >out\ntouch {firmware}/wifi.bin\n")
+    env = {
+        **os.environ,
+        "APP_ROOTS": f"{tmp_path}/none {ko}",
+        "FIRMWARE_DIR": str(firmware),
+    }
+    script = INIT_DIR / "S21appinit"
+    subprocess.run([*shell, str(script), "start"], env=env, check=True)
+    assert (ko / "out").read_text().strip() == str(ko)
+    assert (firmware / "wifi.bin").is_file()
+    env["APP_ROOTS"] = str(tmp_path / "none")
+    subprocess.run([*shell, str(script), "start"], env=env, check=True)
+
+
+WATCHDOG_SCRIPT = INIT_DIR / "S03watchdog"
+
+
+def _watchdog(shell: list[str], action: str, tmp_path: Path, uptime: int) -> None:
+    (tmp_path / "uptime").write_text(f"{uptime}.25 10.00\n")
+    env = {
+        **os.environ,
+        "WATCHDOG_DEVICE": str(tmp_path / "device"),
+        "WATCHDOG_STARTED": str(tmp_path / "started"),
+        "WATCHDOG_UPTIME": str(tmp_path / "uptime"),
+        "WATCHDOG_PIDFILE": str(tmp_path / "pid"),
+        "WATCHDOG_INTERVAL": "0.05",
+    }
+    subprocess.run([*shell, str(WATCHDOG_SCRIPT), action], env=env, check=True, timeout=10)
+
+
+def _fed(tmp_path: Path) -> bytes:
+    device = tmp_path / "device"
+    return device.read_bytes() if device.exists() else b""
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_watchdog_is_fed_and_a_stop_turns_it_off(shell: list[str], tmp_path: Path) -> None:
+    (tmp_path / "started").touch()
+    _watchdog(shell, "start", tmp_path, uptime=5000)
+    _wait_for(lambda: len(_fed(tmp_path)) >= 4)
+    _watchdog(shell, "stop", tmp_path, uptime=5000)
+    _wait_for(lambda: _fed(tmp_path).endswith(b"V"))
+    assert set(_fed(tmp_path)[:-1]) == {ord(".")}
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_watchdog_is_not_fed_after_the_limit_of_the_start_up(
+    shell: list[str], tmp_path: Path
+) -> None:
+    _watchdog(shell, "start", tmp_path, uptime=119)
+    pid = int((tmp_path / "pid").read_text())
+    try:
+        _wait_for(lambda: len(_fed(tmp_path)) >= 4)
+        # A new file in one step: the script must not read an empty file.
+        (tmp_path / "new").write_text("120.00 10.00\n")
+        (tmp_path / "new").rename(tmp_path / "uptime")
+        time.sleep(0.3)
+        fed = _fed(tmp_path)
+        time.sleep(0.5)
+        assert _fed(tmp_path) == fed
+        # TERM must not turn the watchdog off now.
+        os.kill(pid, signal.SIGTERM)
+        time.sleep(0.2)
+        assert b"V" not in _fed(tmp_path)
+    finally:
+        os.kill(pid, signal.SIGKILL)
+
+
+def test_the_start_up_tells_the_watchdog_that_it_is_complete() -> None:
+    assert ":-/run/start-up-done}" in WATCHDOG_SCRIPT.read_text()
+    assert ": >/run/start-up-done" in (INIT_DIR / "S98rauc-mark-good").read_text()
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_usb_gadget_gets_its_controller_again(shell: list[str], tmp_path: Path) -> None:
+    script = IMAGE_DIR / "overlay/usr/lib/skellyvision/bind-usb-gadget"
+    udc = tmp_path / "UDC"
+
+    def bind() -> None:
+        env = {**os.environ, "GADGET_UDC": str(udc)}
+        subprocess.run([*shell, str(script), "1000.usb"], env=env, check=True)
+
+    bind()
+    assert not udc.exists()
+    udc.write_text("\n")
+    bind()
+    assert udc.read_text() == "1000.usb\n"
+    udc.write_text("other.usb\n")
+    bind()
+    assert udc.read_text() == "other.usb\n"
+    rule = (IMAGE_DIR / "overlay/lib/udev/rules.d/71-usb-gadget.rules").read_text()
+    assert f'RUN+="/usr/lib/skellyvision/{script.name} %k"' in rule
+
+
+@pytest.mark.parametrize("status", [0, 1])
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_receive_delay_is_set_on_the_ethernet_interfaces_only(
+    shell: list[str], status: int, tmp_path: Path
+) -> None:
+    for name in ("lo", "eth0", "wlan0"):
+        (tmp_path / "net" / name).mkdir(parents=True)
+    calls = tmp_path / "calls"
+    tool = tmp_path / "ethtool"
+    tool.write_text(f'#!/bin/sh\necho "$*" >>"{calls}"\nexit {status}\n')
+    tool.chmod(0o755)
+    env = {
+        **os.environ,
+        "LATENCY_ETHTOOL": str(tool),
+        "LATENCY_SYS_NET": str(tmp_path / "net"),
+    }
+    script = INIT_DIR / "S46ethernet-latency"
+    result = subprocess.run([*shell, str(script), "start"], env=env, check=False)
+    assert result.returncode == 0
+    assert calls.read_text() == "-C eth0 rx-usecs 33\n"
+
+
+def test_ptp_does_not_start_by_itself() -> None:
+    config = (IMAGE_DIR / "buildroot.config").read_text()
+    assert "BR2_PACKAGE_LINUXPTP=y" in config
+    for name in ("S65ptp4l", "S66phc2sys"):
+        lines = (INIT_DIR / name).read_text().splitlines()
+        assert [x for x in lines if x and not x.startswith("#")] == ["exit 0"]
+
+
+def test_rauc_works_with_a_read_only_root_and_no_clock() -> None:
+    conf = configparser.ConfigParser()
+    conf.read(IMAGE_DIR / "overlay" / "etc" / "rauc" / "system.conf")
+    assert conf["system"]["mountprefix"].startswith("/run/")
+    assert conf["system"]["data-directory"].startswith("/userdata/")
+    assert conf["keyring"]["use-bundle-signing-time"] == "true"
+
+
+def test_the_firmware_folder_is_a_link_to_the_folder_of_the_script() -> None:
+    link = IMAGE_DIR / "overlay" / "lib" / "firmware"
+    assert os.readlink(link) == "../run/firmware"
+    assert "/run/firmware" in (INIT_DIR / "S21appinit").read_text()
+
+
+def test_ci_does_not_hash_a_link_with_no_target() -> None:
+    """hashFiles of GitHub Actions fails on a link whose target is not there."""
+    broken = [p for p in IMAGE_DIR.rglob("*") if p.is_symlink() and not p.exists()]
+    workflow = (REPO_ROOT / ".github" / "workflows" / "binaries.yml").read_text()
+    calls = re.findall(r"hashFiles\(([^)]*images/luckfox-aura/\*\*[^)]*)\)", workflow)
+    assert calls
+    for call in calls:
+        for link in broken:
+            assert f"'!{link.relative_to(REPO_ROOT).as_posix()}'" in call
+
+
+def test_ci_builds_only_for_main_a_tag_and_a_manual_run() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "binaries.yml").read_text()
+    triggers = workflow.split("\non:\n")[1].split("\n\n")[0]
+    assert triggers.split("\n") == [
+        "  push:",
+        "    branches: [main]",
+        '    tags: ["v[0-9]*"]',
+        "  workflow_dispatch:",
+    ]
+
+
+def test_example_config_uses_the_names_of_the_udev_rules() -> None:
+    overlay = IMAGE_DIR / "overlay"
+    rules = (overlay / "lib/udev/rules.d/70-csi-cameras.rules").read_text()
+    example = overlay / "usr/share/gige-bridge/two-csi-cameras.toml"
+    cameras = tomllib.loads(example.read_text())["camera"]
+    assert [c["channel"] for c in cameras] == [0, 1]
+    for camera in cameras:
+        for key in ("csi_video", "csi_subdev"):
+            name = camera[key].removeprefix("/dev/")
+            assert f'SYMLINK+="{name}"' in rules

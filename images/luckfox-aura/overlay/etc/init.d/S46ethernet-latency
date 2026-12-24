@@ -1,0 +1,34 @@
+#!/bin/sh
+# Makes the Ethernet driver report each received packet sooner, for the clock sync of the receiver.
+#
+# The bridge takes the time of a timestamp latch when the kernel receives the packet. The stmmac
+# driver waits before it reports a packet: 327 us as LuckFox delivers it. The latch was then 84 us
+# wrong against PTP. The driver of the Aura refuses a value below 33 us.
+#
+# Without this setting, the bridge works and only the clock sync is worse. So this script always
+# exits with 0, and each ethtool call has a time limit.
+#
+# LATENCY_ETHTOOL and LATENCY_SYS_NET change the program and the interface folder, for tests.
+
+ETHTOOL="${LATENCY_ETHTOOL:-/usr/sbin/ethtool}"
+SYS_NET="${LATENCY_SYS_NET:-/sys/class/net}"
+
+case "$1" in
+start)
+	for path in "$SYS_NET"/eth* "$SYS_NET"/en*; do
+		[ -e "$path" ] || continue
+		dev="${path##*/}"
+		if timeout 10 "$ETHTOOL" -C "$dev" rx-usecs 33; then
+			echo "ethernet latency: set on $dev"
+		else
+			echo "ethernet latency: could not set it on $dev, the clock sync is less accurate" >&2
+		fi
+	done
+	;;
+stop | restart | reload) ;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
+exit 0

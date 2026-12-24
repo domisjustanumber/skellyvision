@@ -15,6 +15,7 @@ gvcp_bind = "0.0.0.0"
 # resend_frames = 4
 # pacing = "auto"        # "auto", "fq", "userspace" or "off" (tests only)
 # stats_interval_s = 5
+# ptp = false            # IEEE 1588. Linux only, with ptp4l and an interface with a PTP clock
 
 [device]
 user_name = "bridge-1"
@@ -62,3 +63,14 @@ exposure_us = 4000
 # replay = "frames"
 # fps = 30
 # replay_rates = [60, 30]
+
+# A CSI camera on the Aura (build with the feature "rockchip"; spec specs/phase2-csi.md).
+# [[camera]]
+# channel = 2
+# csi_video = "/dev/video0"
+# csi_subdev = "/dev/v4l-subdev2"
+# width = 1280
+# height = 800
+# fps = 120
+# exposure_us = 1000
+# max_bitrate_mbps = 200

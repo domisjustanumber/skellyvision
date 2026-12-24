@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Removes the two cameras that the LuckFox board DTS has on the first CSI port of the Aura, an
+ * imx415 and an mia1321. The mia1321 has the I2C address of the OV9281. Each camera that is not there
+ * also stays in the list of sensors that VICAP waits for.
+ *
+ * Include this file after the board DTS and before rv1126b-aura-csi0-ov9281.dtsi. The labels come from
+ * the device tree of the stock image, kernel 6.1.141.
+ */
+
+/delete-node/ &imx415_0;
+/delete-node/ &mia1321_0;
+/delete-node/ &csi_dphy_input0;
+/delete-node/ &csi_dphy_input1;

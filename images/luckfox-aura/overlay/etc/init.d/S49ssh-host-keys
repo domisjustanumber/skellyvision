@@ -1,0 +1,20 @@
+#!/bin/sh
+# The root file system is read-only, so the SSH host keys are on the data partition. This script
+# puts /userdata/etc/ssh over /etc/ssh before sshd starts. Then each device keeps its own host
+# keys across updates.
+
+case "$1" in
+start)
+	[ -d /etc/ssh ] || exit 0
+	if [ ! -d /userdata/etc/ssh ]; then
+		mkdir -p /userdata/etc/ssh
+		cp -a /etc/ssh/. /userdata/etc/ssh/
+	fi
+	grep -q ' /etc/ssh ' /proc/mounts || mount --bind /userdata/etc/ssh /etc/ssh
+	;;
+stop | restart | reload) ;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac

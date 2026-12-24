@@ -32,10 +32,10 @@ use super::metadata::{UvcHeader, find_uvc_header};
 use super::modes::{
     NativeType, choose, exposure_steps_us, fourcc_of, log2_s_to_us, us_to_log2_s, video_modes,
 };
-use crate::camera::uvc_clock::{ClockConfig, ClockSample, UvcClock};
+use crate::camera::uvc_clock::{ClockConfig, ClockSample, UvcClock, next_timestamp};
 use crate::camera::{Camera, CameraInfo, Controls, StartParams};
 use crate::clock::monotonic_ns;
-use crate::frame::{Frame, TimestampSource, UvcDebug};
+use crate::frame::{Frame, PayloadKind, TimestampSource, UvcDebug};
 
 const FIRST: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
@@ -397,6 +397,7 @@ impl MfCamera {
             usb_port: None,
             device: None,
             camera_id: Some(id.clone()),
+            payload: PayloadKind::Jpeg,
         };
         log::info!(
             "camera {id}: {:?}, {} MJPEG sizes, exposure {} to {} us{}",
@@ -501,8 +502,7 @@ impl MfCamera {
                 );
             }
         }
-        let mut source = TimestampSource::Fallback;
-        let mut ts = host_ns.saturating_sub(self.fallback_latency_ns);
+        let mut recovered = None;
         if let Some(h) = s.uvc {
             if let Some((stc, sof)) = h.scr {
                 self.clock.add(ClockSample {
@@ -512,31 +512,31 @@ impl MfCamera {
                     dev_sof: sof,
                 });
             }
-            if let Some(pts) = h.pts
-                && let Some((host, method)) = self.clock.convert(pts)
-            {
-                let t = (host as i64 + self.model_offset_ns).max(0) as u64;
-                if t <= arrival && arrival - t < 2_000_000_000 && t > self.last_ts {
-                    ts = t;
-                    source = TimestampSource::Recovered;
-                    if !self.clock_reported {
-                        self.clock_reported = true;
-                        log::info!(
-                            "camera {}: UVC clock recovered ({method:?}), fitted rate {:?} Hz",
-                            self.info.camera_id.as_deref().unwrap_or("?"),
-                            self.clock.clock_hz()
-                        );
-                    }
-                }
-            }
+            recovered = h.pts.and_then(|pts| self.clock.convert(pts));
         }
-        if ts <= self.last_ts {
-            ts = self.last_ts + 1;
+        let time = recovered
+            .map(|(host, _)| (host as i64 + self.model_offset_ns).max(0) as u64)
+            .filter(|t| *t <= arrival && arrival - t < 2_000_000_000);
+        let fallback = host_ns.saturating_sub(self.fallback_latency_ns);
+        let (ts, ok) = next_timestamp(self.last_ts, fallback, time);
+        let source = if ok {
+            TimestampSource::Recovered
+        } else {
+            TimestampSource::Fallback
+        };
+        if let (true, false, Some((_, method))) = (ok, self.clock_reported, recovered) {
+            self.clock_reported = true;
+            log::info!(
+                "camera {}: UVC clock recovered ({method:?}), fitted rate {:?} Hz",
+                self.info.camera_id.as_deref().unwrap_or("?"),
+                self.clock.clock_hz()
+            );
         }
         self.last_ts = ts;
         Frame {
             sequence,
-            jpeg: s.data,
+            kind: PayloadKind::Jpeg,
+            data: s.data,
             timestamp_ns: ts,
             timestamp_source: source,
             exposure_us: self.applied.exposure_us,

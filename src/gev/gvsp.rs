@@ -2,7 +2,7 @@
 // dc461feb6fe6b5231eed8d85e7d725a791986655. Copyright (c) 2025 Vitaly Vorobyev. MIT licence.
 // See LICENSES/viva-genicam-MIT.txt.
 
-//! GVSP blocks for JPEG frames: the leader, the data packets and the trailer.
+//! GVSP blocks for JPEG and H.264 frames: the leader, the data packets and the trailer.
 //!
 //! The bridge always uses extended ids (GEV 2.0): a 64-bit block id and a 32-bit packet id.
 //!
@@ -20,7 +20,15 @@
 //! size (8), timestamp tick frequency (8), data format (4). This is the layout that the
 //! Wireshark GVSP dissector reads (`dissect_jpeg_leader`). Verify against the standard.
 //!
-//! The JPEG trailer is generic: reserved (2), payload type (2). With extended chunks it adds the
+//! The H.264 leader (payload type `0x0008`, or `0x4008` with extended chunks) is, after the
+//! header: field info (1), reserved (1), payload type (2), payload data size (8), reserved (1),
+//! packetization mode (1), packet size (2), reserved (1), profile_idc (1), constraint flags cs0
+//! to cs3 (1), level_idc (1), sprop-interleaving-depth (2), sprop-max-don-diff (2),
+//! sprop-deint-buf-req (4), sprop-init-buf-time (4). This is the layout of
+//! `dissect_h264_leader`. It has no timestamp, so the receiver takes start of exposure from
+//! `ChunkTimestamp` (spec `phase2-csi.md`, section 4). Verify against the standard.
+//!
+//! The JPEG and H.264 trailers are generic: reserved (2), payload type (2). With extended chunks it adds the
 //! chunk data payload length (4) and the chunk layout id (4) (`dissect_extra_chunk_info`).
 //!
 //! With chunks, the payload is a chunk payload: the JPEG bytes are the first chunk, then each
@@ -102,7 +110,22 @@ pub struct BlockSpec {
     pub data_format: u32,
     /// The chunk layout id. It changes when the set of chunks changes.
     pub chunk_layout_id: u32,
+    /// The fields of the H.264 leader. `None` for a JPEG block.
+    pub h264: Option<H264Leader>,
 }
+
+/// The fields of an H.264 leader, from the SPS of the access unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct H264Leader {
+    pub profile_idc: u8,
+    /// The constraint_set flags byte of the SPS: cs0 is bit 7.
+    pub constraint_flags: u8,
+    pub level_idc: u8,
+}
+
+/// The packetization mode in the H.264 leader. The payload is one access unit in Annex B form
+/// (start codes), as one block. Verify the value against the standard.
+pub const H264_PACKETIZATION_MODE: u8 = 1;
 
 impl BlockSpec {
     pub fn has_chunks(&self) -> bool {
@@ -124,10 +147,28 @@ fn put_header(buf: &mut Vec<u8>, block_id: u64, status: u16, format: u8, packet_
     buf.extend_from_slice(&packet_id.to_be_bytes());
 }
 
-/// The JPEG leader. `payload_len` is the total payload: the JPEG, or the chunk payload.
+/// The leader. `payload_len` is the total payload: the frame bytes, or the chunk payload.
 pub fn leader(spec: &BlockSpec, payload_len: usize) -> Vec<u8> {
     let mut buf = Vec::with_capacity(GVSP_EXTENDED_HEADER_LEN + 32);
     put_header(&mut buf, spec.block_id, 0, GVSP_FORMAT_LEADER, 0);
+    if let Some(h) = &spec.h264 {
+        buf.push(0); // field info
+        buf.push(0); // reserved
+        buf.extend_from_slice(&spec.payload_type.to_be_bytes());
+        buf.extend_from_slice(&(payload_len as u64).to_be_bytes());
+        buf.push(0); // reserved
+        buf.push(H264_PACKETIZATION_MODE);
+        buf.extend_from_slice(&(spec.packet_size.min(u16::MAX as u32) as u16).to_be_bytes());
+        buf.push(0); // reserved
+        buf.push(h.profile_idc);
+        buf.push(h.constraint_flags & 0xF0);
+        buf.push(h.level_idc);
+        buf.extend_from_slice(&0u16.to_be_bytes()); // sprop-interleaving-depth
+        buf.extend_from_slice(&0u16.to_be_bytes()); // sprop-max-don-diff
+        buf.extend_from_slice(&0u32.to_be_bytes()); // sprop-deint-buf-req
+        buf.extend_from_slice(&0u32.to_be_bytes()); // sprop-init-buf-time
+        return buf;
+    }
     buf.push(0); // field info
     buf.push(0); // generic flags
     buf.extend_from_slice(&spec.payload_type.to_be_bytes());
@@ -266,7 +307,42 @@ mod tests {
             timestamp: 0x1122_3344_5566_7788,
             data_format: 0x0210_0032,
             chunk_layout_id: 0xCAFE_0001,
+            h264: None,
         }
+    }
+
+    /// The H.264 leader written field by field from the dissector's table.
+    #[test]
+    fn h264_leader_matches_the_field_table() {
+        let mut s = spec();
+        s.payload_type = PAYLOAD_TYPE_H264 | PAYLOAD_TYPE_EXTENDED_CHUNK;
+        s.h264 = Some(H264Leader {
+            profile_idc: 100,
+            constraint_flags: 0x0C,
+            level_idc: 50,
+        });
+        #[rustfmt::skip]
+        let expected: Vec<u8> = vec![
+            0x00, 0x00, 0x00, 0x00, 0x81, 0x00, 0x00, 0x00, // header
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // block id
+            0x00, 0x00, 0x00, 0x00,                         // packet id 0
+            0x00,                                           // field info
+            0x00,                                           // reserved
+            0x40, 0x08,                                     // payload type
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x39, // payload data size 12345
+            0x00,                                           // reserved
+            0x01,                                           // packetization mode
+            0x05, 0xDC,                                     // packet size 1500
+            0x00,                                           // reserved
+            100,                                            // profile_idc
+            0x00,                                           // cs0 to cs3 (low bits cleared)
+            50,                                             // level_idc
+            0x00, 0x00,                                     // sprop-interleaving-depth
+            0x00, 0x00,                                     // sprop-max-don-diff
+            0x00, 0x00, 0x00, 0x00,                         // sprop-deint-buf-req
+            0x00, 0x00, 0x00, 0x00,                         // sprop-init-buf-time
+        ];
+        assert_eq!(leader(&s, 12345), expected);
     }
 
     /// The leader written field by field from the dissector's table.

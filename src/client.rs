@@ -81,6 +81,17 @@ pub struct Controller {
     sock: UdpSocket,
     pub device: SocketAddrV4,
     req_id: u16,
+    in_control: bool,
+}
+
+/// An error path also gives the control back, so that the next client does not wait for the
+/// heartbeat timeout of the device.
+impl Drop for Controller {
+    fn drop(&mut self) {
+        if self.in_control {
+            let _ = self.release();
+        }
+    }
 }
 
 impl Controller {
@@ -92,6 +103,7 @@ impl Controller {
             sock,
             device,
             req_id: 0,
+            in_control: false,
         })
     }
 
@@ -183,10 +195,13 @@ impl Controller {
             } else {
                 CCP_CONTROL
             },
-        )
+        )?;
+        self.in_control = true;
+        Ok(())
     }
 
     pub fn release(&mut self) -> Result<()> {
+        self.in_control = false;
         self.write_reg(reg::CCP, 0)
     }
 
@@ -306,16 +321,32 @@ pub struct ReceivedFrame {
 }
 
 impl ReceivedFrame {
-    /// The JPEG bytes: the first chunk, or the whole payload with no chunks.
-    pub fn jpeg(&self) -> &[u8] {
+    /// Whether the block is an H.264 block.
+    pub fn is_h264(&self) -> bool {
+        self.payload_type & !PAYLOAD_TYPE_EXTENDED_CHUNK == PAYLOAD_TYPE_H264
+    }
+
+    /// The frame bytes, JPEG or H.264: the first chunk, or the whole payload with no chunks.
+    /// With chunks, the bytes can end with up to 3 bytes of padding.
+    pub fn data(&self) -> &[u8] {
+        let id = if self.is_h264() {
+            chunk::ID_H264
+        } else {
+            chunk::ID_JPEG
+        };
         if self.payload_type & PAYLOAD_TYPE_EXTENDED_CHUNK != 0 {
             gvsp::parse_chunks(&self.payload)
-                .and_then(|c| c.into_iter().find(|(id, _)| *id == chunk::ID_JPEG))
+                .and_then(|c| c.into_iter().find(|(i, _)| *i == id))
                 .map(|(_, d)| d)
                 .unwrap_or(&[])
         } else {
             &self.payload
         }
+    }
+
+    /// The JPEG bytes of a JPEG block. The same as [`ReceivedFrame::data`].
+    pub fn jpeg(&self) -> &[u8] {
+        self.data()
     }
 
     pub fn chunk(&self, id: u32) -> Option<&[u8]> {
@@ -377,7 +408,7 @@ impl Partial {
             payload.extend_from_slice(&d);
         }
         let _ = self.stride;
-        ReceivedFrame {
+        let mut f = ReceivedFrame {
             block_id,
             payload_type: self.payload_type,
             timestamp: self.timestamp,
@@ -387,7 +418,12 @@ impl Partial {
             resent: self.resent,
             first_ns: self.first_ns,
             last_ns: self.last_ns,
+        };
+        // The H.264 leader has no timestamp: take it from ChunkTimestamp.
+        if f.is_h264() {
+            f.timestamp = f.chunk_u64(chunk::ID_TIMESTAMP).unwrap_or(0);
         }
+        f
     }
 }
 
@@ -410,7 +446,12 @@ impl StreamReceiver {
             socket2::Type::DGRAM,
             Some(socket2::Protocol::UDP),
         )?;
-        let _ = s.set_recv_buffer_size(8 * 1024 * 1024);
+        // Linux makes a size that is too large smaller. macOS refuses it, so try a smaller one.
+        for mib in [8, 4, 2, 1] {
+            if s.set_recv_buffer_size(mib * 1024 * 1024).is_ok() {
+                break;
+            }
+        }
         s.bind(&SocketAddr::V4(SocketAddrV4::new(ip, 0)).into())?;
         let sock: UdpSocket = s.into();
         crate::net::ignore_udp_connreset(&sock);
@@ -490,8 +531,13 @@ impl StreamReceiver {
             GVSP_FORMAT_LEADER if body.len() >= 32 => {
                 p.have_leader = true;
                 p.payload_type = u16::from_be_bytes([body[2], body[3]]);
-                p.timestamp = u64::from_be_bytes(body[4..12].try_into().unwrap());
-                p.size = u64::from_be_bytes(body[12..20].try_into().unwrap()) as usize;
+                if p.payload_type & !PAYLOAD_TYPE_EXTENDED_CHUNK == PAYLOAD_TYPE_H264 {
+                    // The H.264 leader: payload data size at 4, no timestamp.
+                    p.size = u64::from_be_bytes(body[4..12].try_into().unwrap()) as usize;
+                } else {
+                    p.timestamp = u64::from_be_bytes(body[4..12].try_into().unwrap());
+                    p.size = u64::from_be_bytes(body[12..20].try_into().unwrap()) as usize;
+                }
             }
             GVSP_FORMAT_PAYLOAD => {
                 if self.drop_packet == Some(h.packet_id) && self.dropped.insert(h.block_id) {
@@ -559,6 +605,12 @@ pub fn negotiate_packet_size(
     let ip = ctrl.local_ip()?;
     ctrl.write_reg(base + reg::SC_DEST_ADDRESS, u32::from(ip))?;
     ctrl.write_reg(base + reg::SC_PORT, rx.port() as u32)?;
+    // A firewall of the host lets the stream in as the answer to this packet.
+    if let Ok(port @ 1..) = ctrl.read_reg(base + reg::SC_SOURCE_PORT) {
+        let _ = rx
+            .sock
+            .send_to(&[0], SocketAddrV4::new(*ctrl.device.ip(), port as u16));
+    }
     let mut buf = vec![0u8; 10000];
     for &size in sizes {
         ctrl.write_reg(
@@ -627,6 +679,42 @@ mod tests {
         assert!((b - 1.000_01).abs() < 1e-9, "{b}");
         assert!((a - 1000.0).abs() < 2.0, "{a}");
         assert!(rms < 2.0);
+    }
+
+    #[test]
+    fn the_stream_port_is_opened_and_an_error_gives_the_control_back() {
+        let device = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let source = UdpSocket::bind("127.0.0.1:0").unwrap();
+        source
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let SocketAddr::V4(addr) = device.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let source_port = source.local_addr().unwrap().port() as u32;
+        // The device answers each command, and stops when CCP becomes 0. It sends no test packet.
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            loop {
+                let (n, from) = device.recv_from(&mut buf).unwrap();
+                let ack = fake_ack(&buf[..n], 0, &source_port.to_be_bytes()).unwrap();
+                device.send_to(&ack, from).unwrap();
+                if buf[2..4] == cmd::WRITEREG.to_be_bytes()
+                    && buf[8..12] == reg::CCP.to_be_bytes()
+                    && buf[12..16] == [0; 4]
+                {
+                    return;
+                }
+            }
+        });
+        let mut c = Controller::connect(addr).unwrap();
+        c.take_control(false).unwrap();
+        let rx = StreamReceiver::bind(Ipv4Addr::LOCALHOST, addr).unwrap();
+        assert!(negotiate_packet_size(&mut c, 0, &rx, &[1500]).is_err());
+        let (_, from) = source.recv_from(&mut [0u8; 16]).unwrap();
+        assert_eq!(from.port(), rx.port());
+        drop(c);
+        server.join().unwrap();
     }
 
     #[test]

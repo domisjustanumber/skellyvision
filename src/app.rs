@@ -13,7 +13,7 @@ use crate::camera::{
     CameraInfo, Controls, Opener, RunnerParts, SourceCmd, SourceRunner, StartParams, spawn_runner,
 };
 use crate::config::{CameraConfig, Config};
-use crate::frame::{FrameQueue, SourceStats, mode_is_valid, nearest_rate};
+use crate::frame::{FrameQueue, PayloadKind, SourceStats, VideoMode, mode_is_valid, nearest_rate};
 use crate::gev::gvcp::{GvcpServer, StreamControl};
 use crate::gev::pacing::interface_has_fq;
 use crate::gev::regs::{DeviceState, Effect, Identity, NetworkInfo, SourceRegs};
@@ -23,11 +23,56 @@ use crate::net;
 
 pub use crate::camera::open_camera;
 
+/// What the registers and the XML say about a camera that is not there: one mode, from the config.
+/// The channel stays, so each other camera keeps its channel number.
+fn absent_info(cfg: &CameraConfig) -> CameraInfo {
+    CameraInfo {
+        modes: vec![VideoMode {
+            width: cfg.width.unwrap_or(1280),
+            height: cfg.height.unwrap_or(720),
+            fps: vec![cfg.fps.unwrap_or(30.0)],
+        }],
+        exposure_range: (cfg.exposure_us, cfg.exposure_us),
+        gain_range: (cfg.gain, cfg.gain),
+        payload: if cfg.encodes() {
+            PayloadKind::H264
+        } else {
+            PayloadKind::Jpeg
+        },
+        ..CameraInfo::default()
+    }
+}
+
+/// Runs a bridge until `stop` is set. It starts the bridge again when a camera appears that was
+/// not there at the start, because the XML and the mode list are made at the start.
+pub fn serve(cfg: &Config, stop: &AtomicBool) -> Result<()> {
+    while !stop.load(Ordering::Relaxed) {
+        let bridge = Bridge::start(cfg)?;
+        log::info!(
+            "bridge {} running with {} of {} cameras; Ctrl-C stops it",
+            env!("CARGO_PKG_VERSION"),
+            bridge.cameras_found,
+            cfg.cameras.len()
+        );
+        let bridge_stop = bridge.stop_handle();
+        std::thread::scope(|s| {
+            s.spawn(|| bridge.run());
+            while !stop.load(Ordering::Relaxed) && !bridge.wants_restart() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            bridge_stop.store(true, Ordering::Relaxed);
+        });
+        bridge.shutdown();
+    }
+    log::info!("stopped");
+    Ok(())
+}
+
 /// The source registers of a camera, with the config defaults. A default that the camera does
 /// not offer falls back to its first mode.
 fn source_regs(cfg: &CameraConfig, info: &CameraInfo) -> Result<SourceRegs> {
     if info.modes.is_empty() {
-        bail!("camera on channel {} offers no MJPEG mode", cfg.channel);
+        bail!("camera on channel {} offers no mode", cfg.channel);
     }
     let first = &info.modes[0];
     let (mut w, mut h, mut fps) = (first.width, first.height, first.fps[0]);
@@ -64,9 +109,11 @@ fn source_regs(cfg: &CameraConfig, info: &CameraInfo) -> Result<SourceRegs> {
         gain,
         info.exposure_range,
         info.gain_range,
-        pfnc::from_name(&cfg.pixel_format).unwrap_or(pfnc::YCBCR422_8),
+        pfnc::from_name(&cfg.pixel_format_name()).unwrap_or(pfnc::YCBCR422_8),
     );
     s.exposure_auto = cfg.exposure_auto;
+    s.payload = info.payload;
+    s.encoder = cfg.encoder_settings();
     s.exposure_steps = info.exposure_steps_us.clone();
     Ok(s)
 }
@@ -142,6 +189,7 @@ impl StreamControl for Streams {
                                 height: s.height,
                                 fps: s.fps,
                                 controls: controls_of(s),
+                                encoder: s.encoder,
                             },
                             st.channels[i].destination(),
                         )
@@ -203,10 +251,16 @@ pub struct Bridge {
     gvcp: GvcpServer,
     stats_stop: Arc<AtomicBool>,
     stats_thread: Option<JoinHandle<()>>,
+    #[cfg(target_os = "linux")]
+    ptp: Option<crate::ptp::PtpRunner>,
+    /// The cameras that were there at the start.
+    pub cameras_found: usize,
+    appeared: Arc<AtomicBool>,
 }
 
 impl Bridge {
-    /// Opens every camera and socket. Nothing is sent until a controller starts acquisition.
+    /// Opens each camera and socket. The channel of a camera that does not open stays, with the
+    /// status `Absent`. Nothing is sent until a controller starts acquisition.
     pub fn start(cfg: &Config) -> Result<Self> {
         let (netinfo, stream_ip, iface) = network(cfg)?;
         let fq = iface.as_deref().and_then(interface_has_fq);
@@ -217,15 +271,33 @@ impl Bridge {
             (Some(i), Some(false)) => log::warn!(
                 "interface {i} has no fq qdisc: the bridge paces in userspace. To use fq: sudo tc qdisc replace dev {i} root fq"
             ),
-            (Some(i), None) => log::warn!("could not read the qdisc of {i} (no tc?)"),
+            (Some(i), None) => log::warn!(
+                "could not read the qdisc of {i} (tc is not installed, or the kernel has no traffic control): the bridge paces in userspace"
+            ),
             _ => {}
         }
 
         let mut cameras = Vec::new();
         let mut sources = Vec::new();
         for c in &cfg.cameras {
-            let cam = open_camera(c)
-                .with_context(|| format!("open the camera of channel {}", c.channel))?;
+            c.source()?;
+            let cam = match open_camera(c) {
+                Ok(cam) => cam,
+                Err(e) => {
+                    let next = if c.csi_video.is_some() {
+                        "Connect it with the power off, then start the board"
+                    } else {
+                        "The bridge looks for this camera each second"
+                    };
+                    log::warn!(
+                        "channel {}: no camera: {e:#}. The other channels work. {next}",
+                        c.channel
+                    );
+                    sources.push(source_regs(c, &absent_info(c))?);
+                    cameras.push(None);
+                    continue;
+                }
+            };
             log::info!(
                 "channel {}: {} (serial {:?}) with {} sizes",
                 c.channel,
@@ -234,7 +306,7 @@ impl Bridge {
                 cam.info().modes.len()
             );
             sources.push(source_regs(c, cam.info())?);
-            cameras.push(cam);
+            cameras.push(Some(cam));
         }
         let n = cameras.len();
         let stats: Vec<Arc<SourceStats>> = (0..n).map(|_| Arc::default()).collect();
@@ -259,6 +331,23 @@ impl Bridge {
             status.clone(),
             cfg.throughput_limit_mbps.saturating_mul(1_000_000),
         );
+        #[cfg(target_os = "linux")]
+        let ptp_clock = iface.as_deref().and_then(|i| {
+            crate::ptp::PtpClock::open(i)
+                .inspect_err(|e| log::info!("this device has no PTP features: {e:#}"))
+                .ok()
+        });
+        #[cfg(target_os = "linux")]
+        if ptp_clock.is_some() {
+            st.ptp.clock_id = Some(crate::ptp::clock_identity(mac));
+        }
+        if cfg.ptp {
+            if st.ptp.clock_id.is_some() {
+                st.set_ptp(true);
+            } else {
+                log::warn!("the config turns PTP on, but this device has no PTP clock");
+            }
+        }
         let x = xml::generate(&st);
         st.set_xml(x.into_bytes(), XML_FILE_NAME);
 
@@ -290,15 +379,28 @@ impl Bridge {
         }
         let state = Arc::new(Mutex::new(st));
         let senders = channels.iter().map(|c| c.spawn(state.clone())).collect();
+        #[cfg(target_os = "linux")]
+        let ptp = ptp_clock
+            .zip(iface)
+            .map(|(c, i)| crate::ptp::PtpRunner::spawn(c, i, state.clone()));
 
+        let cameras_found = cameras.iter().flatten().count();
+        let appeared = Arc::new(AtomicBool::new(false));
         let mut runners = Vec::new();
         for (i, cam) in cameras.into_iter().enumerate() {
             let c = cfg.cameras[i].clone();
-            let opener: Opener = Box::new(move || open_camera(&c));
+            // The kernel finds a CSI sensor only when the board starts, and it logs an error each
+            // time that a program opens a CSI port with no sensor.
+            let opener: Opener = if cam.is_none() && c.csi_video.is_some() {
+                Box::new(|| bail!("a CSI camera is found only when the board starts"))
+            } else {
+                Box::new(move || open_camera(&c))
+            };
             runners.push(spawn_runner(RunnerParts {
                 index: i,
-                expected_model: cam.info().model.clone(),
-                camera: Some(cam),
+                expected_model: cam.as_ref().map(|c| c.info().model.clone()),
+                appeared: appeared.clone(),
+                camera: cam,
                 opener,
                 queue: channels[i].queue.clone(),
                 stats: stats[i].clone(),
@@ -353,6 +455,10 @@ impl Bridge {
             gvcp,
             stats_stop,
             stats_thread,
+            #[cfg(target_os = "linux")]
+            ptp,
+            cameras_found,
+            appeared,
         })
     }
 
@@ -364,6 +470,11 @@ impl Bridge {
         self.gvcp.stop_handle()
     }
 
+    /// Whether a new camera appeared and no application has control. The bridge then starts again.
+    pub fn wants_restart(&self) -> bool {
+        self.appeared.load(Ordering::Relaxed) && self.state.lock().unwrap().controller.is_none()
+    }
+
     /// Serves GVCP until the stop handle is set.
     pub fn run(&self) {
         self.gvcp.run();
@@ -373,6 +484,10 @@ impl Bridge {
     pub fn shutdown(mut self) {
         self.gvcp.stop_handle().store(true, Ordering::Relaxed);
         self.stats_stop.store(true, Ordering::Relaxed);
+        #[cfg(target_os = "linux")]
+        if let Some(p) = &mut self.ptp {
+            p.quit();
+        }
         for r in &mut self.runners {
             r.quit();
         }

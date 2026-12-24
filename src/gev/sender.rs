@@ -17,11 +17,13 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::consts::*;
-use super::gvsp::{self, Block, BlockSpec, Chunk};
-use super::pacing::{Pacer, PacingMode, SizeWindow, set_kernel_rate, target_rate};
+use super::gvsp::{self, Block, BlockSpec, Chunk, H264Leader};
+use super::pacing::{Pacer, PacingMode, SizeWindow, enable_send_times, send_at, target_rate};
 use super::regs::{DeviceState, chunk};
-use crate::clock::monotonic_ns;
-use crate::frame::{Frame, FrameQueue, SourceStats};
+use crate::clock::{monotonic_ns, sleep_until_ns};
+use crate::encode::h264::sps_info;
+use crate::frame::{Frame, FrameQueue, PayloadKind, SourceStats};
+use crate::ptp::DeviceClock;
 
 /// The settings of one channel, copied from the device for each frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +35,7 @@ pub struct Snapshot {
     pub chunk_mode: bool,
     pub chunk_enable: [bool; chunk::COUNT],
     pub pixel_format: u32,
-    pub timestamp_base_ns: u64,
+    pub clock: DeviceClock,
     pub fps: f64,
     pub share_bytes_per_s: Option<u64>,
 }
@@ -50,20 +52,51 @@ impl Snapshot {
             chunk_mode: state.chunk_mode_active,
             chunk_enable: state.chunk_enable,
             pixel_format: s.pixel_format,
-            timestamp_base_ns: state.timestamp_base_ns,
+            clock: state.clock,
             fps: s.fps,
             share_bytes_per_s: state.stream_share_bytes_per_s(),
         }
     }
 }
 
-/// Builds the payload of a frame: the JPEG alone, or a chunk payload. Returns the payload, the
-/// payload type and the chunk layout id.
-pub fn build_payload(frame: &Frame, snap: &Snapshot) -> (Vec<u8>, u16, u32) {
+/// The payload of one block, and the leader fields that go with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltPayload {
+    pub payload: Vec<u8>,
+    pub payload_type: u16,
+    pub chunk_layout_id: u32,
+    /// The H.264 leader fields, for an H.264 frame.
+    pub h264: Option<H264Leader>,
+}
+
+/// Builds the payload of a frame: the frame bytes alone, or a chunk payload with the frame
+/// bytes as the first chunk. A JPEG frame uses payload type JPEG, and an H.264 frame payload
+/// type H.264 with the leader fields of its SPS (spec `phase2-csi.md`, section 4).
+pub fn build_payload(frame: &Frame, snap: &Snapshot) -> BuiltPayload {
+    let (base_type, data_chunk_id, h264) = match frame.kind {
+        PayloadKind::Jpeg => (PAYLOAD_TYPE_JPEG, chunk::ID_JPEG, None),
+        PayloadKind::H264 => {
+            let info = sps_info(&frame.data);
+            (
+                PAYLOAD_TYPE_H264,
+                chunk::ID_H264,
+                Some(H264Leader {
+                    profile_idc: info.map(|i| i.profile_idc).unwrap_or(0),
+                    constraint_flags: info.map(|i| i.constraint_flags).unwrap_or(0),
+                    level_idc: info.map(|i| i.level_idc).unwrap_or(0),
+                }),
+            )
+        }
+    };
     if !snap.chunk_mode {
-        return (frame.jpeg.clone(), PAYLOAD_TYPE_JPEG, 0);
+        return BuiltPayload {
+            payload: frame.data.clone(),
+            payload_type: base_type,
+            chunk_layout_id: 0,
+            h264,
+        };
     }
-    let ticks = frame.timestamp_ns.saturating_sub(snap.timestamp_base_ns);
+    let ticks = snap.clock.at(frame.timestamp_ns);
     let mut chunks = Vec::new();
     let mut layout = 0u32;
     let en = &snap.chunk_enable;
@@ -107,12 +140,13 @@ pub fn build_payload(frame: &Frame, snap: &Snapshot) -> (Vec<u8>, u16, u32) {
             data,
         });
     }
-    (
-        gvsp::chunk_payload(chunk::ID_JPEG, &frame.jpeg, &chunks),
-        PAYLOAD_TYPE_JPEG | PAYLOAD_TYPE_EXTENDED_CHUNK,
+    BuiltPayload {
+        payload: gvsp::chunk_payload(data_chunk_id, &frame.data, &chunks),
+        payload_type: base_type | PAYLOAD_TYPE_EXTENDED_CHUNK,
         // Layout id 0 means "no chunks", so add 1.
-        layout + 1,
-    )
+        chunk_layout_id: layout + 1,
+        h264,
+    }
 }
 
 /// A sent block, kept for resend.
@@ -174,6 +208,14 @@ impl Channel {
             PacingMode::Userspace => (false, true),
             PacingMode::Off => (false, false),
         };
+        let kernel = kernel
+            && match enable_send_times(&socket) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("SO_TXTIME failed: {e}: the bridge paces in userspace");
+                    false
+                }
+            };
         Ok(Arc::new(Self {
             index,
             socket,
@@ -301,7 +343,6 @@ impl Channel {
     fn run(&self, state: Arc<Mutex<DeviceState>>) {
         let mut pacer = Pacer::new(self.kernel_pacing, self.pacing_enabled);
         let mut sizes = SizeWindow::new(60);
-        let mut kernel_rate = 0u64;
         let mut dnf = None;
         let mut last_block_id: u64 = 0;
         let mut base: u64 = 0;
@@ -336,16 +377,17 @@ impl Channel {
             let block_id = base + frame.sequence + 1;
             last_block_id = block_id;
 
-            let (payload, payload_type, layout) = build_payload(&frame, &snap);
+            let built = build_payload(&frame, &snap);
             let spec = BlockSpec {
                 block_id,
                 packet_size: snap.packet_size,
-                payload_type,
-                timestamp: frame.timestamp_ns.saturating_sub(snap.timestamp_base_ns),
+                payload_type: built.payload_type,
+                timestamp: snap.clock.at(frame.timestamp_ns),
                 data_format: snap.pixel_format,
-                chunk_layout_id: layout,
+                chunk_layout_id: built.chunk_layout_id,
+                h264: built.h264,
             };
-            let block = Block::build(&spec, &payload);
+            let block = Block::build(&spec, &built.payload);
             let wire = block.wire_bytes();
             sizes.push(wire);
             let rate = target_rate(
@@ -355,21 +397,25 @@ impl Channel {
             );
             // GevSCPD is in ticks, and a tick is 1 ns.
             pacer.configure(rate, snap.packet_delay_ticks as u64);
-            if pacer.kernel && pacer.enabled && rate.abs_diff(kernel_rate) * 20 > kernel_rate {
-                if let Err(e) = set_kernel_rate(&self.socket, rate) {
-                    log::warn!("channel {}: SO_MAX_PACING_RATE failed: {e}", self.index);
-                }
-                kernel_rate = rate;
-            }
             self.stats.pacing_rate_bps.store(rate, Ordering::Relaxed);
 
             let mut sent = 0u64;
+            let mut last_time = 0;
             for d in &block.datagrams {
-                pacer.wait(d.len() + IP_UDP_OVERHEAD);
-                if send_retrying(&self.socket, d, dest) {
+                let time = pacer.book(d.len() + IP_UDP_OVERHEAD, monotonic_ns());
+                // fq waits for the time, or the bridge does.
+                let at = time.filter(|_| pacer.kernel);
+                if at.is_none() {
+                    sleep_until_ns(time.unwrap_or(0));
+                }
+                if send_retrying(&self.socket, d, dest, at) {
                     sent += 1;
                 }
+                last_time = at.unwrap_or(0);
             }
+            // The kernel can still hold the last packets. Wait for them, so that late frames stay
+            // in the queue of the bridge, which drops the old ones.
+            sleep_until_ns(last_time);
             let done = monotonic_ns();
             self.stats.packets_sent.fetch_add(sent, Ordering::Relaxed);
             self.stats.frames_sent.fetch_add(1, Ordering::Relaxed);
@@ -400,10 +446,15 @@ impl Kept {
     }
 }
 
-/// Sends one datagram. A full socket buffer is retried a few times.
-fn send_retrying(socket: &UdpSocket, d: &[u8], dest: SocketAddrV4) -> bool {
+/// Sends one datagram, at the time `at` when there is one. A full socket buffer is retried a few
+/// times.
+fn send_retrying(socket: &UdpSocket, d: &[u8], dest: SocketAddrV4, at: Option<u64>) -> bool {
     for _ in 0..50 {
-        match socket.send_to(d, dest) {
+        let sent = match at {
+            Some(t) => send_at(socket, d, dest, t),
+            None => socket.send_to(d, dest),
+        };
+        match sent {
             Ok(_) => return true,
             Err(e)
                 if e.raw_os_error() == Some(ENOBUFS) || e.kind() == io::ErrorKind::WouldBlock =>
@@ -447,6 +498,23 @@ pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {
     }
 }
 
+/// Sets or clears the do-not-fragment bit on a socket (`IP_DONTFRAG`).
+#[cfg(target_os = "macos")]
+pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {
+    use std::os::fd::AsRawFd;
+    let v = on as libc::c_int;
+    // SAFETY: setsockopt with a valid fd and an int option.
+    unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IP,
+            libc::IP_DONTFRAG,
+            &v as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
 /// Sets or clears the do-not-fragment bit on a socket (`IP_DONTFRAGMENT`).
 #[cfg(windows)]
 pub fn set_do_not_fragment(socket: &UdpSocket, on: bool) {
@@ -481,7 +549,8 @@ mod tests {
         jpeg[len - 1] = 0xD9;
         Frame {
             sequence: seq,
-            jpeg,
+            kind: crate::frame::PayloadKind::Jpeg,
+            data: jpeg,
             timestamp_ns: 5_000 + seq,
             timestamp_source: TimestampSource::Recovered,
             exposure_us: 1250.0,
@@ -495,9 +564,11 @@ mod tests {
     fn payload_with_chunks_carries_the_frame_facts() {
         let mut s = sample_state(1);
         s.chunk_mode_active = true;
-        s.timestamp_base_ns = 1000;
+        s.clock = DeviceClock::monotonic_from(1000);
         let snap = Snapshot::read(&s, 0);
-        let (p, t, layout) = build_payload(&frame(3, 101), &snap);
+        let b = build_payload(&frame(3, 101), &snap);
+        let (p, t, layout) = (b.payload, b.payload_type, b.chunk_layout_id);
+        assert!(b.h264.is_none());
         assert_eq!(t, 0x4006);
         assert_eq!(layout, 0b1111 + 1);
         let c = gvsp::parse_chunks(&p).unwrap();
@@ -513,8 +584,30 @@ mod tests {
         );
         assert_eq!(c[4], (chunk::ID_TIMESTAMP_SOURCE, &[0u8, 0, 0, 0][..]));
         s.chunk_mode_active = false;
-        let (p, t, _) = build_payload(&frame(3, 101), &Snapshot::read(&s, 0));
-        assert_eq!((p.len(), t), (101, 0x0006));
+        let b = build_payload(&frame(3, 101), &Snapshot::read(&s, 0));
+        assert_eq!((b.payload.len(), b.payload_type), (101, 0x0006));
+    }
+
+    #[test]
+    fn h264_payload_has_its_type_chunk_and_leader_fields() {
+        let mut s = sample_state(1);
+        s.chunk_mode_active = true;
+        let mut f = frame(4, 16);
+        f.kind = PayloadKind::H264;
+        // SPS (High, level 4.0), PPS, IDR.
+        f.data = vec![
+            0, 0, 0, 1, 0x67, 100, 0x00, 40, 0xA0, 0, 0, 0, 1, 0x68, 0xEE, 0, 0, 0, 1, 0x65, 0x88,
+        ];
+        let b = build_payload(&f, &Snapshot::read(&s, 0));
+        assert_eq!(b.payload_type, 0x4008);
+        let h = b.h264.unwrap();
+        assert_eq!((h.profile_idc, h.level_idc), (100, 40));
+        let c = gvsp::parse_chunks(&b.payload).unwrap();
+        assert_eq!(c[0].0, chunk::ID_H264);
+        assert_eq!(&c[0].1[..f.data.len()], &f.data[..]);
+        s.chunk_mode_active = false;
+        let b = build_payload(&f, &Snapshot::read(&s, 0));
+        assert_eq!((b.payload, b.payload_type), (f.data, 0x0008));
     }
 
     /// Receives every datagram that arrives within `ms`.

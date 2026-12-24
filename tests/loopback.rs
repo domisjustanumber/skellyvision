@@ -2,8 +2,10 @@
 //! receiver controls it, as a GigE Vision client does. The files are made in a temporary folder;
 //! no camera frames are in the repo.
 
+mod common;
+
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,6 +14,8 @@ use gige_bridge::client::{self, Controller, StreamReceiver};
 use gige_bridge::config::Config;
 use gige_bridge::gev::consts::reg;
 use gige_bridge::gev::regs::{chunk, feat};
+
+use common::StopOnDrop;
 
 /// A JPEG-shaped file: SOI, SOF0 with the size, filler, EOI. The bridge never decodes.
 fn fake_jpeg(w: u16, h: u16, len: usize, seed: u8) -> Vec<u8> {
@@ -69,9 +73,9 @@ fps = 30
     .unwrap();
     let bridge = Bridge::start(&cfg).unwrap();
     let gvcp = bridge.gvcp_addr();
-    let stop = bridge.stop_handle();
 
     std::thread::scope(|s| {
+        let _stop = StopOnDrop(bridge.stop_handle());
         s.spawn(|| bridge.run());
 
         // Discovery, sent to the device address (broadcast does not reach a socket bound to
@@ -104,6 +108,7 @@ fps = 30
 
         let ctrl = Arc::new(Mutex::new(c));
         let hb_stop = Arc::new(AtomicBool::new(false));
+        let _hb_stop = StopOnDrop(hb_stop.clone());
         {
             let ctrl = ctrl.clone();
             let hb_stop = hb_stop.clone();
@@ -204,9 +209,6 @@ fps = 30
         assert!(other.take_control(false).is_err());
         c.release().unwrap();
         assert_eq!(c.read_reg(reg::CCP).unwrap(), 0);
-        drop(c);
-        hb_stop.store(true, Ordering::Relaxed);
-        stop.store(true, Ordering::Relaxed);
     });
     bridge.shutdown();
 }

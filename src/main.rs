@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
-use gige_bridge::app::Bridge;
+use gige_bridge::app::{Bridge, serve};
 use gige_bridge::config::Config;
 use gige_bridge::gev::consts::GVCP_PORT;
 use gige_bridge::gev::pacing::interface_has_fq;
@@ -54,6 +54,12 @@ enum Cmd {
         /// Windows: the camera ID that `cameras` prints.
         #[arg(long, group = "camera")]
         camera_id: Option<String>,
+        /// Rockchip: the VICAP video node of a CSI camera. The frames are encoded to H.264.
+        #[arg(long, group = "camera")]
+        csi_video: Option<PathBuf>,
+        /// Rockchip: the sensor subdevice node of the CSI camera.
+        #[arg(long, requires = "csi_video")]
+        csi_subdev: Option<PathBuf>,
         #[arg(long)]
         width: Option<u32>,
         #[arg(long)]
@@ -107,6 +113,10 @@ enum Cmd {
         /// Only these sources, for example 0,1.
         #[arg(long, value_delimiter = ',')]
         sources: Vec<usize>,
+        /// Write each timestamp latch sample to this CSV file: host time before and after, and
+        /// device time, in ns.
+        #[arg(long)]
+        sync_log: Option<PathBuf>,
     },
 }
 
@@ -165,22 +175,7 @@ fn main() -> Result<()> {
         Cmd::Run { config } => {
             let cfg = Config::load(&config)?;
             catch_signals();
-            let bridge = Bridge::start(&cfg)?;
-            log::info!(
-                "bridge {} running with {} cameras; Ctrl-C stops it",
-                env!("CARGO_PKG_VERSION"),
-                cfg.cameras.len()
-            );
-            let stop = bridge.stop_handle();
-            std::thread::scope(|s| {
-                s.spawn(|| bridge.run());
-                while !STOP.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                stop.store(true, Ordering::Relaxed);
-            });
-            bridge.shutdown();
-            log::info!("stopped");
+            serve(&cfg, &STOP)?;
         }
         Cmd::Xml { config } => {
             let mut cfg = Config::load(&config)?;
@@ -198,6 +193,8 @@ fn main() -> Result<()> {
             usb_port,
             device,
             camera_id,
+            csi_video,
+            csi_subdev,
             width,
             height,
             fps,
@@ -212,6 +209,8 @@ fn main() -> Result<()> {
             usb_port,
             device,
             camera_id,
+            csi_video,
+            csi_subdev,
             width,
             height,
             fps,
@@ -236,6 +235,7 @@ fn main() -> Result<()> {
             save_dir,
             save_frames,
             sources,
+            sync_log,
         } => {
             catch_signals();
             if let Some(d) = &save_dir {
@@ -254,6 +254,7 @@ fn main() -> Result<()> {
                 save_dir,
                 save_frames,
                 sources,
+                sync_log,
             };
             let stop = Arc::new(AtomicBool::new(false));
             let s2 = stop.clone();
@@ -304,7 +305,9 @@ fn check_net(interface: &str) -> Result<()> {
         Some(false) => println!(
             "  qdisc: not fq. For kernel pacing: sudo tc qdisc replace dev {interface} root fq"
         ),
-        None => println!("  qdisc: unknown (is tc installed?)"),
+        None => println!(
+            "  qdisc: unknown (tc is not installed, or the kernel has no traffic control). The bridge paces in userspace"
+        ),
     }
     Ok(())
 }
@@ -327,6 +330,8 @@ struct RecordArgs {
     usb_port: Option<String>,
     device: Option<PathBuf>,
     camera_id: Option<String>,
+    csi_video: Option<PathBuf>,
+    csi_subdev: Option<PathBuf>,
     width: Option<u32>,
     height: Option<u32>,
     fps: f64,
@@ -345,8 +350,9 @@ fn record(a: RecordArgs) -> Result<()> {
     use gige_bridge::frame::{TimestampSource, nearest_rate};
     use std::io::Write;
 
-    if a.usb_port.is_none() && a.device.is_none() && a.camera_id.is_none() {
-        bail!("give --usb-port or --device (Linux), or --camera-id (Windows)");
+    if a.usb_port.is_none() && a.device.is_none() && a.camera_id.is_none() && a.csi_video.is_none()
+    {
+        bail!("give --usb-port, --device or --csi-video (Linux), or --camera-id (Windows)");
     }
     let cfg = CameraConfig {
         channel: 0,
@@ -354,6 +360,16 @@ fn record(a: RecordArgs) -> Result<()> {
         device: a.device,
         camera_id: a.camera_id,
         replay: None,
+        y8_replay: None,
+        csi_video: a.csi_video,
+        csi_subdev: a.csi_subdev,
+        csi_clock: Default::default(),
+        dma_heap: None,
+        encoder: None,
+        gop: None,
+        qp_min: None,
+        qp_max: None,
+        max_bitrate_mbps: None,
         width: a.width,
         height: a.height,
         fps: Some(a.fps),
@@ -362,7 +378,7 @@ fn record(a: RecordArgs) -> Result<()> {
         exposure_auto: a.exposure_auto,
         model_offset_ns: a.model_offset_ns,
         fallback_latency_ns: a.fallback_latency_ns,
-        pixel_format: "YCbCr422_8".into(),
+        pixel_format: None,
         replay_rates: None,
     };
     let mut cam = open_camera(&cfg)?;
@@ -373,7 +389,7 @@ fn record(a: RecordArgs) -> Result<()> {
         a.height.unwrap_or(first.height),
     );
     let fps = nearest_rate(&info.modes, w, h, a.fps)
-        .with_context(|| format!("the camera has no {w}x{h} MJPEG mode"))?;
+        .with_context(|| format!("the camera has no {w}x{h} mode"))?;
     if let Some(d) = &a.out {
         std::fs::create_dir_all(d)?;
     }
@@ -397,6 +413,7 @@ fn record(a: RecordArgs) -> Result<()> {
             gain: a.gain,
             exposure_auto: a.exposure_auto,
         },
+        encoder: cfg.encoder_settings(),
     })?;
     log::info!(
         "recording {} frames of {w}x{h} at {fps} fps from {:?}",
@@ -407,7 +424,7 @@ fn record(a: RecordArgs) -> Result<()> {
     let mut ts = Vec::new();
     let mut lat = Vec::new();
     let mut recovered = 0usize;
-    let mut last_seq = None;
+    let mut skips = gige_bridge::camera::skips::SkipCounter::default();
     let mut gaps = 0u64;
     let t0 = std::time::Instant::now();
     while sizes.len() < a.frames && !STOP.load(Ordering::Relaxed) {
@@ -415,20 +432,16 @@ fn record(a: RecordArgs) -> Result<()> {
             log::warn!("no frame for 2 s");
             continue;
         };
-        if let Some(l) = last_seq
-            && f.sequence > l + 1
-        {
-            gaps += f.sequence - l - 1;
-        }
-        last_seq = Some(f.sequence);
+        gaps += skips.add(f.sequence);
         if f.timestamp_source == TimestampSource::Recovered {
             recovered += 1;
         }
-        sizes.push(f.jpeg.len() as u64);
+        sizes.push(f.data.len() as u64);
         ts.push(f.timestamp_ns);
         lat.push((f.arrival_ns as f64 - f.timestamp_ns as f64) / 1e6);
         if let Some(d) = &a.out {
-            std::fs::write(d.join(format!("frame_{:06}.jpg", f.sequence)), &f.jpeg)?;
+            let ext = f.kind.extension();
+            std::fs::write(d.join(format!("frame_{:06}.{ext}", f.sequence)), &f.data)?;
         }
         if let Some(c) = &mut csv {
             let u = f.uvc_debug.unwrap_or_default();
@@ -442,15 +455,21 @@ fn record(a: RecordArgs) -> Result<()> {
                 u.pts,
                 u.scr_stc,
                 u.scr_sof,
-                f.jpeg.len()
+                f.data.len()
             )?;
         }
     }
     let secs = t0.elapsed().as_secs_f64();
     cam.stop();
+    if sizes.is_empty() {
+        bail!("no frame was recorded");
+    }
     sizes.sort();
     let p = |q: f64| sizes[((sizes.len() - 1) as f64 * q) as usize];
-    let d: Vec<f64> = ts.windows(2).map(|w| (w[1] - w[0]) as f64).collect();
+    let d: Vec<f64> = ts
+        .windows(2)
+        .map(|w| w[1].saturating_sub(w[0]) as f64)
+        .collect();
     let mean = d.iter().sum::<f64>() / d.len().max(1) as f64;
     let sd = (d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / d.len().max(2) as f64).sqrt();
     // Only the second half: the clock model needs a moment to settle.

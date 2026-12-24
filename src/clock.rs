@@ -1,5 +1,6 @@
 //! Host clocks. The device clock of the bridge is a monotonic clock in nanoseconds (spec
-//! section 6): CLOCK_MONOTONIC on Linux, QueryPerformanceCounter (QPC) on Windows.
+//! section 6): CLOCK_MONOTONIC on Linux, QueryPerformanceCounter (QPC) on Windows. On macOS only the
+//! receiver runs. It uses CLOCK_UPTIME_RAW, because CLOCK_MONOTONIC has steps of 1 us there.
 
 pub use imp::{monotonic_ns, sleep_until_ns};
 #[cfg(windows)]
@@ -9,9 +10,14 @@ pub use imp::{realtime_ns, realtime_to_monotonic};
 
 #[cfg(unix)]
 mod imp {
-    /// CLOCK_MONOTONIC, in nanoseconds.
+    #[cfg(not(target_os = "macos"))]
+    const MONOTONIC: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    #[cfg(target_os = "macos")]
+    const MONOTONIC: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+
+    /// The monotonic clock of the host, in nanoseconds.
     pub fn monotonic_ns() -> u64 {
-        clock_ns(libc::CLOCK_MONOTONIC)
+        clock_ns(MONOTONIC)
     }
 
     /// CLOCK_REALTIME, in nanoseconds.
@@ -41,7 +47,17 @@ mod imp {
         (realtime_ns as i128 + offset).max(0) as u64
     }
 
+    /// Sleeps until `monotonic_ns` reaches `deadline_ns`. Returns at once if it has passed. macOS
+    /// has no `clock_nanosleep`.
+    #[cfg(target_os = "macos")]
+    pub fn sleep_until_ns(deadline_ns: u64) {
+        while let Some(left) = deadline_ns.checked_sub(monotonic_ns()).filter(|n| *n > 0) {
+            std::thread::sleep(std::time::Duration::from_nanos(left));
+        }
+    }
+
     /// Sleeps until CLOCK_MONOTONIC reaches `deadline_ns`. Returns at once if it has passed.
+    #[cfg(not(target_os = "macos"))]
     pub fn sleep_until_ns(deadline_ns: u64) {
         let ts = libc::timespec {
             tv_sec: (deadline_ns / 1_000_000_000) as libc::time_t,
