@@ -83,6 +83,8 @@ The Y8 replay source (section 9) gives the same NV12 pictures from PGM files on 
   it. The bridge does not use 4:0:0.
 - Each access unit is SPS, PPS and one IDR picture, so each frame decodes alone. There is no SEI
   and no AUD.
+- The SPS names full range (`video_full_range_flag` 1) and the BT.601 matrix (`matrix_coefficients` 5). It
+  names no primaries and no transfer ([ADR-TT2S](../decisions/entries/TT2S-the-h264-stream-names-its-range-and-matrix.md)).
 - GOP length is a GenICam feature, default 1 (all-intra).
 - Rate control: VBR, with a QP range and a highest bitrate. The highest bitrate is the lower of
   200 Mbit/s and the share of the stream of the 900 Mbit/s throughput limit.
@@ -219,7 +221,7 @@ picks the device tree overlay and reboots once, only when the camera type change
 - VICAP: the BOOTTIME clock, the frame-start jitter, a DMA buffer larger than the `GREY` image,
   and a sensor driver with no private Rockchip ioctls.
 - MPP: the command values and config keys of the headers, and IDR output with SPS and PPS for
-  each frame at GOP 1.
+  each frame at GOP 1. Also `prep:colorrange` and `prep:colorspace` in a stream of the Aura.
 - The real encoder budget for 4:2:0 all-intra.
 - The GVSP H.264 payload type, leader layout and packetization mode.
 - The PWM of the Aura from Linux, and its clock source.

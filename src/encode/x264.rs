@@ -63,6 +63,8 @@ pub fn ffmpeg_args(p: &EncodeParams) -> Vec<String> {
         "aud=1".into(),
         "cabac=1".into(),
         "8x8dct=1".into(),
+        "fullrange=on".into(),
+        "colormatrix=bt470bg".into(),
         "nal-hrd=none".into(),
         format!("qpmin={}", s.qp_min),
         format!("qpmax={}", s.qp_max),
@@ -407,6 +409,7 @@ mod tests {
             "bframes=0",
             "repeat-headers=1",
             "cabac=1:8x8dct=1",
+            "fullrange=on:colormatrix=bt470bg",
             "qpmin=10:qpmax=40",
             "vbv-maxrate=200000",
         ] {
