@@ -106,8 +106,8 @@ pub struct CsiCamera {
 }
 
 impl CsiCamera {
-    /// Opens the video node and the sensor subdevice, and reads the modes of the sensor.
-    /// Opens the camera. It starts with this exposure and gain.
+    /// Opens the video node and the sensor subdevice, and reads the modes of the sensor. The camera
+    /// starts with this exposure and gain.
     pub fn open(source: &CsiSource, exposure_us: f64, gain: f64) -> Result<Self> {
         let video = source.video.as_path();
         let vfd = open_rw(video)?;
