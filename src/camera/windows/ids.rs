@@ -50,6 +50,13 @@ pub fn serial_of(link: &str) -> Option<String> {
     (!inst.is_empty() && !inst.contains('&')).then(|| inst.to_string())
 }
 
+/// The device instance ID of a USB camera, for example `usb\vid_046d&pid_085c&mi_00\7&2a1b&0&0000`.
+pub fn usb_instance_of(link: &str) -> Option<String> {
+    let l = link.strip_prefix(r"\\?\").unwrap_or(link);
+    let parts: Vec<&str> = l.split('#').collect();
+    (parts.len() > 3 && parts[0].eq_ignore_ascii_case("usb")).then(|| parts[..3].join("\\"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +83,15 @@ mod tests {
         let with_serial =
             r"\\?\usb#vid_32e4&pid_0234#SN0012ab#{e5323777-f976-4f5b-9b55-b94699c46e44}\global";
         assert_eq!(serial_of(with_serial).as_deref(), Some("SN0012ab"));
+    }
+
+    #[test]
+    fn the_device_instance_comes_from_the_link() {
+        assert_eq!(
+            usb_instance_of(LINK).as_deref(),
+            Some(r"usb\vid_046d&pid_085c&mi_00\7&2a1b3c4d&0&0000")
+        );
+        assert_eq!(usb_instance_of(r"\\?\root#camera#0000#{x}"), None);
     }
 
     #[test]

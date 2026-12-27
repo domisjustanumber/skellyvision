@@ -41,7 +41,9 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## Camera status
 
-- On Windows, find a camera that is unplugged while it does not stream ([ADR-RNW5](entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)).
+- On Windows, unplug a camera that does not stream, and check that its status becomes `Absent`. The check
+  is built and answers correctly for each USB camera that Windows knows, but no camera was unplugged in a test
+  ([ADR-RNW5](entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)).
 
 ## Receiver
 

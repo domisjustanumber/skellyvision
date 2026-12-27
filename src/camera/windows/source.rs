@@ -330,6 +330,7 @@ fn find_device(id: &str) -> Result<Device> {
 /// A Media Foundation camera.
 pub struct MfCamera {
     info: CameraInfo,
+    link: String,
     inner: Option<Inner>,
     shared: Arc<Shared>,
     rx: Receiver<Event>,
@@ -404,6 +405,7 @@ impl MfCamera {
         );
         Ok(Self {
             info,
+            link: o.link,
             inner: Some(o.inner),
             shared,
             rx,
@@ -524,6 +526,10 @@ impl MfCamera {
 impl Camera for MfCamera {
     fn info(&self) -> &CameraInfo {
         &self.info
+    }
+
+    fn is_present(&self) -> bool {
+        detect::is_present(&self.link)
     }
 
     fn start(&mut self, p: &StartParams) -> Result<()> {

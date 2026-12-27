@@ -1,5 +1,8 @@
 //! The video capture devices of Media Foundation.
 
+use ::windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_NO_SUCH_DEVNODE,
+};
 use ::windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFAttributes, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
@@ -7,11 +10,11 @@ use ::windows::Win32::Media::MediaFoundation::{
     MFEnumDeviceSources,
 };
 use ::windows::Win32::System::Com::CoTaskMemFree;
-use ::windows::core::Interface;
+use ::windows::core::{HSTRING, Interface};
 use anyhow::{Context, Result};
 
 use super::com::{Mta, get_string};
-use super::ids::{camera_id_of, is_virtual};
+use super::ids::{camera_id_of, is_virtual, usb_instance_of};
 
 /// One video capture device.
 pub struct Device {
@@ -20,6 +23,24 @@ pub struct Device {
     pub camera_id: String,
     pub is_virtual: bool,
     pub activate: Mta<IMFActivate>,
+}
+
+/// Whether Windows still has the USB device of this symbolic link. The question does not touch the
+/// camera. The answer for a link that is not a USB device is `true`.
+pub fn is_present(link: &str) -> bool {
+    let Some(instance) = usb_instance_of(link) else {
+        return true;
+    };
+    let mut node = 0;
+    // SAFETY: the string and the out pointer live until the call returns.
+    let ret = unsafe {
+        CM_Locate_DevNodeW(
+            &mut node,
+            &HSTRING::from(instance),
+            CM_LOCATE_DEVNODE_NORMAL,
+        )
+    };
+    ret != CR_NO_SUCH_DEVNODE
 }
 
 /// Every video capture device, in the order of Media Foundation. The caller is in the MTA.
@@ -69,5 +90,21 @@ pub fn devices() -> Result<Vec<Device>> {
             CoTaskMemFree(Some(array as *const _));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_that_windows_does_not_have_is_not_present() {
+        let gone = r"\\?\usb#vid_ffff&pid_ffff#none#{e5323777-f976-4f5b-9b55-b94699c46e44}\global";
+        assert!(!is_present(gone));
+        assert!(is_present(r"\\?\root#camera#0000#{x}"));
+        super::super::com::init().unwrap();
+        for d in devices().unwrap() {
+            assert!(is_present(&d.link), "{}", d.name);
+        }
     }
 }
