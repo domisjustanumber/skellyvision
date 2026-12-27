@@ -57,6 +57,7 @@ folder. Do not send the frames.
 
 In the report, `recovered_timestamps` and `fallback_timestamps` count the timestamp source of
 the frames. Fallback timestamps only are normal before step W3.
+`csi_frame_start_timestamps` counts the frames of a CSI camera.
 
 ### W3. Optional: turn on the UVC metadata
 

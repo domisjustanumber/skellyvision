@@ -144,7 +144,8 @@ fn capture(
     let mut sizes = Vec::new();
     let mut ts = Vec::new();
     let mut lat = Vec::new();
-    let mut recovered = 0usize;
+    // Frames by the value of their timestamp source.
+    let mut sources = [0usize; 4];
     let mut skips = SkipCounter::default();
     let mut gaps = 0u64;
     let t0 = Instant::now();
@@ -158,9 +159,7 @@ fn capture(
         };
         last_frame = Instant::now();
         gaps += skips.add(f.sequence);
-        if f.timestamp_source == TimestampSource::Recovered {
-            recovered += 1;
-        }
+        sources[f.timestamp_source as usize] += 1;
         sizes.push(f.data.len() as u64);
         ts.push(f.timestamp_ns);
         lat.push((f.arrival_ns as f64 - f.timestamp_ns as f64) / 1e6);
@@ -202,8 +201,9 @@ fn capture(
         "frames": sizes.len(),
         "measured_fps": sizes.len() as f64 / secs,
         "sequence_gaps": gaps,
-        "recovered_timestamps": recovered,
-        "fallback_timestamps": sizes.len() - recovered,
+        "recovered_timestamps": sources[TimestampSource::Recovered as usize],
+        "fallback_timestamps": sources[TimestampSource::Fallback as usize],
+        "csi_frame_start_timestamps": sources[TimestampSource::CsiFrameStart as usize],
         "mean_interval_ms": mean / 1e6,
         "interval_jitter_us": sd / 1e3,
         "timestamp_to_arrival_ms_mean": half.iter().sum::<f64>() / half.len().max(1) as f64,
@@ -219,7 +219,9 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+    use crate::camera::CameraInfo;
     use crate::camera::replay::{ReplayCamera, tests::fake_jpeg};
+    use crate::frame::Frame;
 
     #[derive(Parser)]
     struct Cli {
@@ -241,5 +243,48 @@ mod tests {
         assert_eq!(report["sequence_gaps"], 0);
         let e = record(true).unwrap_err();
         assert_eq!(e.to_string(), "no frame was recorded");
+    }
+
+    /// A camera whose frames have this timestamp source.
+    struct WithSource(ReplayCamera, TimestampSource);
+
+    impl Camera for WithSource {
+        fn info(&self) -> &CameraInfo {
+            self.0.info()
+        }
+        fn start(&mut self, params: &StartParams) -> Result<()> {
+            self.0.start(params)
+        }
+        fn stop(&mut self) {
+            self.0.stop()
+        }
+        fn apply(&mut self, controls: &Controls) -> Result<()> {
+            self.0.apply(controls)
+        }
+        fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>> {
+            let frame = self.0.next_frame(timeout)?;
+            Ok(frame.map(|f| Frame {
+                timestamp_source: self.1,
+                ..f
+            }))
+        }
+    }
+
+    #[test]
+    fn the_report_counts_each_timestamp_source() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.jpg"), fake_jpeg(320, 240, 1000)).unwrap();
+        let args = Cli::parse_from(["record", "--frames", "3", "--fps", "120"]).args;
+        for (source, counts) in [
+            (TimestampSource::Recovered, [3, 0, 0]),
+            (TimestampSource::Fallback, [0, 3, 0]),
+            (TimestampSource::CsiFrameStart, [0, 0, 3]),
+        ] {
+            let replay = ReplayCamera::open(dir.path(), &[120.0]).unwrap();
+            let camera = Box::new(WithSource(replay, source));
+            let r = capture(camera, &args, EncoderSettings::default(), &false.into()).unwrap();
+            let names = ["recovered", "fallback", "csi_frame_start"];
+            assert_eq!(names.map(|n| r[format!("{n}_timestamps")].clone()), counts);
+        }
     }
 }
