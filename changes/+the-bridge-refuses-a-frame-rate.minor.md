@@ -1,0 +1,1 @@
+The bridge refuses a frame rate, a mode or a start that would take the H.264 streams over 250 million pixels in each second for all streams together, because the encoder of the LuckFox Aura cannot do more. It does not offer such a rate.

@@ -11,19 +11,26 @@ pub mod nal {
     pub const AUD: u8 = 9;
 }
 
+/// Where each NAL unit starts, after its start code. It reads the data only as far as the caller
+/// asks: a read of a whole picture takes about 6 ms for each MB on the LuckFox Aura.
+fn nal_starts(data: &[u8]) -> impl Iterator<Item = usize> {
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        while i + 3 <= data.len() {
+            if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+                i += 3;
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    })
+}
+
 /// The NAL units of an Annex B byte stream, each without its start code. Trailing zero bytes
 /// of a unit (trailing_zero_8bits, or the chunk padding) are removed.
 pub fn split_nal_units(data: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= data.len() {
-        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            starts.push(i + 3);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
+    let starts: Vec<usize> = nal_starts(data).collect();
     let mut out = Vec::with_capacity(starts.len());
     for (k, &s) in starts.iter().enumerate() {
         let mut e = if k + 1 < starts.len() {
@@ -60,9 +67,9 @@ pub struct SpsInfo {
 
 /// Reads the first SPS of an access unit.
 pub fn sps_info(au: &[u8]) -> Option<SpsInfo> {
-    let sps = split_nal_units(au)
-        .into_iter()
-        .find(|u| nal_type(u) == nal::SPS)?;
+    let mut starts = nal_starts(au);
+    let start = starts.find(|&s| nal_type(&au[s..]) == nal::SPS)?;
+    let sps = &au[start..starts.next().map_or(au.len(), |next| next - 3)];
     if sps.len() < 4 {
         return None;
     }
@@ -85,14 +92,19 @@ pub fn sps_info(au: &[u8]) -> Option<SpsInfo> {
     })
 }
 
-/// Whether an access unit has the form that the bridge sends: an SPS, a PPS and IDR slices
-/// only, with no non-IDR slice.
+/// Whether an access unit has the form that the bridge sends: an SPS and a PPS, then an IDR slice.
+/// The first slice decides, because all slices of a picture are IDR slices or none is.
 pub fn is_self_contained_idr(au: &[u8]) -> bool {
-    let types: Vec<u8> = split_nal_units(au).iter().map(|u| nal_type(u)).collect();
-    types.contains(&nal::SPS)
-        && types.contains(&nal::PPS)
-        && types.contains(&nal::IDR)
-        && !types.contains(&nal::SLICE)
+    let (mut sps, mut pps) = (false, false);
+    for start in nal_starts(au) {
+        match nal_type(&au[start..]) {
+            nal::SPS => sps = true,
+            nal::PPS => pps = true,
+            kind @ nal::SLICE..=nal::IDR => return kind == nal::IDR && sps && pps,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Removes the emulation prevention bytes (0x000003) of a NAL unit payload.
@@ -193,6 +205,8 @@ mod tests {
         assert!(is_self_contained_idr(&au(&[SPS_HIGH, PPS, IDR])));
         assert!(!is_self_contained_idr(&au(&[IDR])));
         assert!(!is_self_contained_idr(&au(&[SPS_HIGH, PPS, &[0x41, 0x9A]])));
+        assert!(!is_self_contained_idr(&au(&[SPS_HIGH, IDR, PPS])));
+        assert!(!is_self_contained_idr(&au(&[SPS_HIGH, PPS])));
     }
 
     #[test]

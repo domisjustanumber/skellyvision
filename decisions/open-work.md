@@ -68,4 +68,4 @@ task. Delete an item when its work is done. The PR that closes an item records t
 - Check the other facts of
   section 12 of the spec.
 - Add H.264 block assembly to the viva-genicam fork.
-- Build steps 2a, 2b, 3, 4 and 5 of the spec.
+- Build steps 2b, 3, 4 and 5 of the spec.

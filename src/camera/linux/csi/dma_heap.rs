@@ -60,6 +60,15 @@ pub fn allocate(heap: RawFd, layout: &Nv12Layout) -> Result<DmaBuffer> {
     xioctl(heap, DMA_HEAP_ALLOC, &mut a).context("allocate a DMA buffer")?;
     // SAFETY: the heap gave a new descriptor that nothing else owns.
     let fd = unsafe { OwnedFd::from_raw_fd(a.fd as RawFd) };
+    fill(&fd, len, |bytes| {
+        bytes[..layout.chroma_offset()].fill(0);
+        bytes[layout.chroma_offset()..].fill(crate::encode::FLAT_CHROMA);
+    })?;
+    Ok(DmaBuffer { fd, len })
+}
+
+/// Writes the bytes of a DMA buffer.
+fn fill(fd: &OwnedFd, len: usize, write: impl FnOnce(&mut [u8])) -> Result<()> {
     // SAFETY: the mapping covers the buffer and is removed before the function returns.
     unsafe {
         let p = libc::mmap(
@@ -76,12 +85,101 @@ pub fn allocate(heap: RawFd, layout: &Nv12Layout) -> Result<DmaBuffer> {
         // DMA_BUF_SYNC_START | WRITE, then DMA_BUF_SYNC_END | WRITE.
         let mut sync: u64 = 2;
         let _ = xioctl(fd.as_raw_fd(), DMA_BUF_SYNC, &mut sync);
-        let bytes = std::slice::from_raw_parts_mut(p as *mut u8, len);
-        bytes[..layout.chroma_offset()].fill(0);
-        bytes[layout.chroma_offset()..].fill(crate::encode::FLAT_CHROMA);
+        write(std::slice::from_raw_parts_mut(p as *mut u8, len));
         sync = 4 | 2;
         let _ = xioctl(fd.as_raw_fd(), DMA_BUF_SYNC, &mut sync);
         libc::munmap(p, len);
     }
-    Ok(DmaBuffer { fd, len })
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::encode::h264::is_self_contained_idr;
+    use crate::encode::{
+        EncodeParams, EncoderKind, EncoderSettings, Picture, PictureData, new_encoder,
+    };
+
+    /// Encodes pictures as fast as the encoder takes them, for `time`. Returns the frames in each
+    /// second, the mean bytes of a frame, and the longest encode in ms.
+    fn encode_flat_out(layout: Nv12Layout, fps: f64, noise: u32, time: Duration) -> [f64; 3] {
+        let heap = open_heap(None).unwrap();
+        let mut seed = 1u32;
+        let pictures: Vec<DmaBuffer> = (0..4)
+            .map(|_| {
+                let b = allocate(heap.as_raw_fd(), &layout).unwrap();
+                fill(&b.fd, b.len, |bytes| {
+                    // A slope with noise. A `noise` of 256 is random in each pixel.
+                    for (i, v) in bytes[..layout.luma_size()].iter_mut().enumerate() {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let x = i as u32 % layout.hor_stride * 128 / layout.hor_stride;
+                        *v = (x + (seed >> 16) % noise) as u8;
+                    }
+                })
+                .unwrap();
+                b
+            })
+            .collect();
+        let mut encoder = new_encoder(EncoderKind::Mpp).unwrap();
+        let settings = EncoderSettings::default();
+        encoder
+            .start(&EncodeParams {
+                layout,
+                fps,
+                settings,
+            })
+            .unwrap();
+        let (begin, mut frames, mut bytes, mut longest) = (Instant::now(), 0u64, 0, 0.0f64);
+        while begin.elapsed() < time {
+            let b = &pictures[frames as usize % pictures.len()];
+            let data = PictureData::DmaBuf {
+                fd: b.fd.as_raw_fd(),
+                len: b.len,
+            };
+            let t = Instant::now();
+            let units = encoder.encode(Picture { tag: frames, data }).unwrap();
+            longest = longest.max(t.elapsed().as_secs_f64() * 1e3);
+            assert!(units.len() == 1 && is_self_contained_idr(&units[0].data));
+            bytes += units[0].data.len();
+            frames += 1;
+        }
+        let n = frames as f64;
+        [n / begin.elapsed().as_secs_f64(), bytes as f64 / n, longest]
+    }
+
+    /// Build step 2a (spec `phase2-csi.md`, section 8). Only on a Rockchip board, with no other
+    /// user of the encoder.
+    #[test]
+    #[ignore = "measures the encoder of a Rockchip board"]
+    fn encoder_budget() {
+        println!("size streams noise | Mpx/s | fps of each | KB of a frame | longest ms");
+        for (w, h) in [
+            (1280, 720),
+            (1280, 800),
+            (1920, 1080),
+            (1920, 1200),
+            (2048, 1200),
+        ] {
+            let layout = Nv12Layout::new(w, h, 0);
+            for streams in [1, 2] {
+                let fps = (249e6 / (w * h * streams) as f64).min(210.0);
+                for noise in [4, 16, 256] {
+                    let run = || encode_flat_out(layout, fps, noise, Duration::from_secs(2));
+                    let r: Vec<_> = std::thread::scope(|s| {
+                        let t: Vec<_> = (0..streams).map(|_| s.spawn(run)).collect();
+                        t.into_iter().map(|t| t.join().unwrap()).collect()
+                    });
+                    let mpx = r.iter().map(|r| r[0]).sum::<f64>() * (w * h) as f64 / 1e6;
+                    let column = |i: usize, by: f64| -> Vec<f64> {
+                        r.iter().map(|r| (r[i] / by).round()).collect()
+                    };
+                    let (f, kb, ms) = (column(0, 1.0), column(1, 1e3), column(2, 1.0));
+                    println!("{w}x{h} {streams} {noise} | {mpx:.0} | {f:?} | {kb:?} | {ms:?}");
+                }
+            }
+        }
+    }
 }

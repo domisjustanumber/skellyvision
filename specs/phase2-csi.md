@@ -160,9 +160,12 @@ of each port.
 
 - Modes: the full sensor size, plus centred 1920x1080 and 1280x720 crops where the sensor
   allows them (step 3). The frame rates go from 30 fps up to the limit of the sensor.
-- The encoder of the RV1126B is rated 4K30, about 249 Mpx/s for all streams together (verify).
-  Step 2a measures the real budget for 4:2:0 all-intra at each mode, with one and two streams.
-- The bridge refuses a frame rate that would take the streams over the measured budget (step 2a).
+- The budget of the encoder of the RV1126B is 250 Mpx/s for all H.264 streams together, at each size
+  ([ADR-VYB4](../decisions/entries/VYB4-the-encoder-budget-of-the-aura.md)). The datasheet gives 4K30,
+  about 249 Mpx/s. The measured limit for 4:2:0 all-intra is a little higher.
+- The bridge refuses a frame rate, a video mode or a start that would take the streams over the budget.
+  It counts each H.264 source that acquires. A CSI camera does not offer a rate that is over the budget
+  by itself.
 
 ## 9. Tests and the timing rig
 
@@ -231,7 +234,6 @@ picks the device tree overlay and reboots once, only when the camera type change
   and a sensor driver with no private Rockchip ioctls.
 - MPP: the command values and config keys of the headers, and IDR output with SPS and PPS for
   each frame at GOP 1. Also `prep:colorrange` and `prep:colorspace` in a stream of the Aura.
-- The real encoder budget for 4:2:0 all-intra.
 - The GVSP H.264 payload type, leader layout and packetization mode.
 - The PWM of the Aura from Linux, and its clock source.
 - `mvcam` support of the GMAX4002M on Rockchip.
