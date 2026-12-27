@@ -1,7 +1,11 @@
 # 9RMD — CSI sensor drivers, and one GPL-2.0 folder for the kernel parts
 
 **Status:** accepted, 2026-12-15 (user, CSI planning task, Q6, Q10, Q17 and Q18), with a driver
-correction at landing, 2026-12-21. Stays accepted: [`specs/phase2-csi.md`](../../specs/phase2-csi.md) states its rules, and that spec is not in the normative documents of `kit.toml` yet ([open work](../open-work.md)).
+correction at landing, 2026-12-21. Absorbed into
+[`specs/phase2-csi.md#1-goal-and-scope`](../../specs/phase2-csi.md#1-goal-and-scope),
+[`specs/phase2-csi.md#2-cameras-and-hardware`](../../specs/phase2-csi.md#2-cameras-and-hardware),
+[`specs/phase2-csi.md#11-build-steps`](../../specs/phase2-csi.md#11-build-steps),
+2026-12-27 (no PR yet).
 
 ## Decision
 

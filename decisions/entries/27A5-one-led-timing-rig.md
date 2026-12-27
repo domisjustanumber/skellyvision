@@ -1,7 +1,9 @@
 # 27A5 — The timing rig: one LED on a PWM of the Aura, and strobe wires
 
 **Status:** accepted, 2026-12-15 (user, CSI planning task, Q23r to Q26r, after an independent
-review). Stays accepted: [`specs/phase2-csi.md`](../../specs/phase2-csi.md) states its rules, and that spec is not in the normative documents of `kit.toml` yet ([open work](../open-work.md)).
+review). Absorbed into
+[`specs/phase2-csi.md#9-tests-and-the-timing-rig`](../../specs/phase2-csi.md#9-tests-and-the-timing-rig),
+2026-12-27 (no PR yet).
 
 ## Decision
 

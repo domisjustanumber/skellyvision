@@ -1,6 +1,9 @@
 # K1FC — Detect the CSI sensor at boot
 
-**Status:** accepted, 2026-12-15 (user, CSI planning task, Q7 and Q16). Stays accepted: [`specs/phase2-csi.md`](../../specs/phase2-csi.md) states its rules, and that spec is not in the normative documents of `kit.toml` yet ([open work](../open-work.md)).
+**Status:** accepted, 2026-12-15 (user, CSI planning task, Q7 and Q16). Absorbed into
+[`specs/phase2-csi.md#7-config`](../../specs/phase2-csi.md#7-config),
+[`specs/phase2-csi.md#11-build-steps`](../../specs/phase2-csi.md#11-build-steps),
+2026-12-27 (no PR yet).
 
 ## Decision
 

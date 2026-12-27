@@ -1,7 +1,14 @@
 # 7CBK — CSI frames are all-intra 4:2:0 H.264 with flat chroma, on MPP
 
 **Status:** accepted, 2026-12-15 and 2026-12-16 (user, CSI planning task, Q3 to Q5, Q11, Q13,
-Q14, Q14b and Q20, and two later messages). Stays accepted: [`specs/phase2-csi.md`](../../specs/phase2-csi.md) states its rules, and that spec is not in the normative documents of `kit.toml` yet ([open work](../open-work.md)).
+Q14, Q14b and Q20, and two later messages). Absorbed into
+[`specs/phase2-csi.md#1-goal-and-scope`](../../specs/phase2-csi.md#1-goal-and-scope),
+[`specs/phase2-csi.md#3-capture-path`](../../specs/phase2-csi.md#3-capture-path),
+[`specs/phase2-csi.md#4-encoding`](../../specs/phase2-csi.md#4-encoding),
+[`specs/phase2-csi.md#6-genicam-features`](../../specs/phase2-csi.md#6-genicam-features),
+[`specs/phase2-csi.md#9-tests-and-the-timing-rig`](../../specs/phase2-csi.md#9-tests-and-the-timing-rig),
+[`specs/phase1-bridge.md#10-receiver-requirements-for-skellycam`](../../specs/phase1-bridge.md#10-receiver-requirements-for-skellycam),
+2026-12-27 (no PR yet).
 
 ## Decision
 

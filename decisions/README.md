@@ -22,14 +22,7 @@ These entries are `accepted`.
 | [0001](entries/0001-decision-log-agents-md-and-private-data.md) | Decision log and its rules; `AGENTS.md` files hold the instructions; `plans/` is local; no private data | accepted |
 | [S9ZS](entries/S9ZS-repository-setup-with-the-kit.md) | The kit setup of this repository: the Phase 1 spec is normative; the certify units are skipped; a Python dev group runs the doc checks | accepted |
 | [KS9F](entries/KS9F-move-to-the-kit-1-0-0-layout.md) | Kit 1.0.0 layout: skills only in `.agents/skills`; UI style unit and kit skill-sources list skipped; versioning units taken, not adopted yet | accepted |
-| [6C6V](entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md) | CSI cameras on Rockchip Linux behind the feature `rockchip` are Phase 2; triggers move to Phase 3 | accepted |
-| [7CBK](entries/7CBK-flat-chroma-all-intra-h264-for-csi.md) | CSI frames are all-intra 4:2:0 H.264 with flat chroma, on MPP with no copy; x264 for tests only | accepted |
 | [TT2S](entries/TT2S-the-h264-stream-names-its-range-and-matrix.md) | The H.264 stream names full range and the BT.601 matrix in its SPS, and no primaries and no transfer | accepted |
-| [9RMD](entries/9RMD-csi-sensor-drivers-and-the-gpl-folder.md) | OV9281 on the `ov9282` driver of Linux v6.6, VEYE modules on a port of `mvcam`; kernel parts in one GPL-2.0 folder | accepted |
-| [4CFV](entries/4CFV-csi-timestamps-from-frame-start.md) | CSI start of exposure from the VICAP frame start, BOOTTIME to MONOTONIC, minus exposure, plus the model offset | accepted |
-| [X947](entries/X947-encoder-budget-and-csi-modes.md) | Measure the encoder budget first, then refuse rates over it; CSI modes and crops; build steps 1 to 5 | accepted |
-| [K1FC](entries/K1FC-csi-sensor-detection-at-boot.md) | The device tree describes each sensor on each port, so a camera change needs no config change | accepted |
-| [27A5](entries/27A5-one-led-timing-rig.md) | The timing rig: one LED on a PWM of the Aura, strobe wires, no microcontroller | accepted |
 | [4HV6](entries/4HV6-hardware-watchdog-in-the-aura-image.md) | The LuckFox Aura image uses the hardware watchdog: a system that hangs, or a start-up of more than 120 s, resets the board | accepted |
 | [K9QQ](entries/K9QQ-ci-builds-and-tag-releases-of-the-programs.md) | CI builds the programs on `main` and on a tag, for Windows, Linux x86_64 and Linux aarch64; a tag `v<version>` makes a GitHub release | accepted |
 | [V73D](entries/V73D-ci-runs-the-rust-tests.md) | CI runs the Rust tests on each PR and on a push to `main`, on Linux x86_64 with the H.264 loopback test | accepted |

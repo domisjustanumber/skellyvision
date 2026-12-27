@@ -1,6 +1,9 @@
 # 4CFV — CSI timestamps from the frame start of VICAP
 
-**Status:** accepted, 2026-12-15 (user, CSI planning task, Q12). Stays accepted: [`specs/phase2-csi.md`](../../specs/phase2-csi.md) states its rules, and that spec is not in the normative documents of `kit.toml` yet ([open work](../open-work.md)).
+**Status:** accepted, 2026-12-15 (user, CSI planning task, Q12). Absorbed into
+[`specs/phase2-csi.md#5-timestamps`](../../specs/phase2-csi.md#5-timestamps),
+[`specs/phase2-csi.md#7-config`](../../specs/phase2-csi.md#7-config),
+2026-12-27 (no PR yet).
 
 ## Decision
 

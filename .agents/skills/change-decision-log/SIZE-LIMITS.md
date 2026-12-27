@@ -29,5 +29,5 @@ When an `open-work.md` is at 90% of its limit or more, move items out by kind.
    code.
 5. A question for the user stays until the user answers it.
 
-The normative documents of this repository are these: [`specs/phase1-bridge.md`](../../../specs/phase1-bridge.md). Each of them holds its own
+The normative documents of this repository are these: [`specs/phase1-bridge.md`](../../../specs/phase1-bridge.md) and [`specs/phase2-csi.md`](../../../specs/phase2-csi.md). Each of them holds its own
 lists. When a normative document has no such list, add it.
