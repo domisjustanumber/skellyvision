@@ -19,6 +19,8 @@ task. Delete an item when its work is done. The PR that closes an item records t
   Rockchip parts that the bridge does not need, and make the source files of the release.
 - A service on the device that gets new signed bundles from the GitHub releases and gives them to
   RAUC ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
+- After the user decides on [ADR-4W2G](entries/4W2G-a-new-aura-streams-with-no-login.md): write the
+  default config, and start a board that has no `/userdata/bridge.toml`.
 - Test channels with `usb = "any"` with two USB cameras and a real move of a cable, on the Aura and on
   Windows ([ADR-H7MK](entries/H7MK-a-usb-camera-on-any-port.md)).
 
