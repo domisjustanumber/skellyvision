@@ -2,7 +2,7 @@
 
     python3 tools/build_aura_image.py --work FOLDER
 
-The CI job `aura` of `.github/workflows/binaries.yml` does the same steps on GitHub. The steps:
+The CI job `aura` of `.github/workflows/binaries.yml` runs this tool on GitHub. The steps:
 
 1. Build the `gige-bridge` program for the Aura, or take the one of `--bridge`.
 2. Make the build container, get the SDK and make the signing key, when they are not there.
@@ -47,7 +47,7 @@ LATER_BUILD_GB = 10
 
 # The files that each part of the image is made from. A change in `all` builds all parts again.
 PARTS = {
-    "all": ["board.mk", "uboot-ab.config", "build-container"],
+    "all": ["board.mk", "uboot-ab.config", "build-container", "../../tools/aura_image.py"],
     "kernel": ["kernel.config", "../../kernel"],
     "rootfs": ["buildroot.config"],
 }
@@ -411,6 +411,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--work", type=Path, required=True, help="the work folder, 60 GB")
     parser.add_argument("--bridge", type=Path, help="an aarch64 gige-bridge program to use")
     parser.add_argument("--keys", type=Path, help="key.pem and cert.pem (default: <work>/keys)")
+    parser.add_argument("--label", help="the label of the image (default: version and commit)")
     parser.add_argument("--full", action="store_true", help="build all parts again")
     args = parser.parse_args(argv)
     work = args.work.resolve()
@@ -418,8 +419,9 @@ def main(argv: list[str] | None = None) -> int:
         work.mkdir(parents=True, exist_ok=True)
         check_computer(work)
         version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-        dirty = bool(git("status", "--porcelain"))
-        label = release_label(version, git("rev-parse", "--short=7", "HEAD"), dirty)
+        label = args.label or release_label(
+            version, git("rev-parse", "--short=7", "HEAD"), bool(git("status", "--porcelain"))
+        )
         say(f"Build the image {label}")
         bridge = args.bridge or build_program(work)
         if not bridge.is_file():
