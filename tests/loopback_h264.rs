@@ -182,9 +182,9 @@ fps = 30
             0x0108_0001
         );
 
-        let rx = StreamReceiver::bind(Ipv4Addr::LOCALHOST, gvcp).unwrap();
+        let mut rx = StreamReceiver::bind(Ipv4Addr::LOCALHOST, gvcp).unwrap();
         assert_eq!(
-            client::negotiate_packet_size(&mut c, 0, &rx, &[1500]).unwrap(),
+            client::negotiate_packet_size(&mut c, 0, &mut rx, &[1500]).unwrap(),
             1500
         );
         client::enable_chunks(&mut c, false).unwrap();

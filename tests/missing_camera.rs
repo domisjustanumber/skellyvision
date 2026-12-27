@@ -69,7 +69,7 @@ replay = '{}'
 
         // Channel 1 streams, also when the receiver starts the two channels.
         let mut rx = StreamReceiver::bind(Ipv4Addr::LOCALHOST, gvcp).unwrap();
-        client::negotiate_packet_size(&mut c, 1, &rx, &[1500]).unwrap();
+        client::negotiate_packet_size(&mut c, 1, &mut rx, &[1500]).unwrap();
         for i in 0..2 {
             c.write_reg(client::source_reg(i, feat::ACQUISITION_START), 1)
                 .unwrap();

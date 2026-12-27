@@ -43,6 +43,11 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 - On Windows, find a camera that is unplugged while it does not stream ([ADR-RNW5](entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)).
 
+## Receiver
+
+- The viva-genicam fork and SkellyCam: send the packet to the stream port again while a stream is open
+  ([ADR-4ZE9](entries/4ZE9-the-receiver-keeps-its-firewall-open.md)).
+
 ## Hardware tests
 
 - Do the 10-minute runs on the LuckFox Aura again with large JPEG frames: a bright scene with much

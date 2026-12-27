@@ -424,6 +424,10 @@ impl Partial {
     }
 }
 
+/// The time between two packets that keep the firewall of the host open for a stream. Windows
+/// Firewall closes the way after 1 to 2 minutes with no packet (ADR-4ZE9).
+const FIREWALL_PERIOD: Duration = Duration::from_secs(20);
+
 /// Receives GVSP on one socket and puts frames together. It asks the device to resend missing
 /// packets, from the stream socket, as Aravis does.
 pub struct StreamReceiver {
@@ -434,6 +438,8 @@ pub struct StreamReceiver {
     pub drop_packet: Option<u32>,
     dropped: BTreeSet<u64>,
     resend_req: u16,
+    /// The port of the device that sends the stream, and when this socket last sent to it.
+    stream_source: Option<(SocketAddrV4, Instant)>,
 }
 
 impl StreamReceiver {
@@ -460,7 +466,24 @@ impl StreamReceiver {
             drop_packet: None,
             dropped: BTreeSet::new(),
             resend_req: 0x8000,
+            stream_source: None,
         })
+    }
+
+    /// Sends a packet to the port that the stream comes from. A firewall of the host lets the
+    /// stream in as the answer to it.
+    fn open_firewall(&mut self, source: SocketAddrV4, now: Instant) {
+        let _ = self.sock.send_to(&[0], source);
+        self.stream_source = Some((source, now));
+    }
+
+    fn keep_firewall_open(&mut self, now: Instant) {
+        match self.stream_source {
+            Some((source, last)) if now.duration_since(last) >= FIREWALL_PERIOD => {
+                self.open_firewall(source, now);
+            }
+            _ => {}
+        }
     }
 
     pub fn port(&self) -> u16 {
@@ -487,6 +510,7 @@ impl StreamReceiver {
         let mut buf = vec![0u8; 10000];
         let mut done = Vec::new();
         loop {
+            self.keep_firewall_open(Instant::now());
             if let Ok((n, _)) = self.sock.recv_from(&mut buf) {
                 self.on_packet(&buf[..n], &mut done);
             }
@@ -593,18 +617,16 @@ impl StreamReceiver {
 pub fn negotiate_packet_size(
     ctrl: &mut Controller,
     channel: usize,
-    rx: &StreamReceiver,
+    rx: &mut StreamReceiver,
     sizes: &[u32],
 ) -> Result<u32> {
     let base = reg::STREAM_CHANNEL_BASE + channel as u32 * reg::STREAM_CHANNEL_STRIDE;
     let ip = ctrl.local_ip()?;
     ctrl.write_reg(base + reg::SC_DEST_ADDRESS, u32::from(ip))?;
     ctrl.write_reg(base + reg::SC_PORT, rx.port() as u32)?;
-    // A firewall of the host lets the stream in as the answer to this packet.
     if let Ok(port @ 1..) = ctrl.read_reg(base + reg::SC_SOURCE_PORT) {
-        let _ = rx
-            .sock
-            .send_to(&[0], SocketAddrV4::new(*ctrl.device.ip(), port as u16));
+        let source = SocketAddrV4::new(*ctrl.device.ip(), port as u16);
+        rx.open_firewall(source, Instant::now());
     }
     let mut buf = vec![0u8; 10000];
     for &size in sizes {
@@ -705,10 +727,17 @@ mod tests {
         });
         let mut c = Controller::connect(addr).unwrap();
         c.take_control(false).unwrap();
-        let rx = StreamReceiver::bind(Ipv4Addr::LOCALHOST, addr).unwrap();
-        assert!(negotiate_packet_size(&mut c, 0, &rx, &[1500]).is_err());
+        let mut rx = StreamReceiver::bind(Ipv4Addr::LOCALHOST, addr).unwrap();
+        assert!(negotiate_packet_size(&mut c, 0, &mut rx, &[1500]).is_err());
         let (_, from) = source.recv_from(&mut [0u8; 16]).unwrap();
         assert_eq!(from.port(), rx.port());
+        // The same packet goes again after the period, and not before.
+        rx.keep_firewall_open(Instant::now());
+        source.set_nonblocking(true).unwrap();
+        assert!(source.recv_from(&mut [0u8; 16]).is_err());
+        source.set_nonblocking(false).unwrap();
+        rx.keep_firewall_open(Instant::now() + FIREWALL_PERIOD);
+        assert_eq!(source.recv_from(&mut [0u8; 16]).unwrap().1, from);
         drop(c);
         server.join().unwrap();
     }

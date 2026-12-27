@@ -239,7 +239,7 @@ pub fn run(opts: &RxOptions, stop: Arc<AtomicBool>) -> Result<Vec<StreamStats>> 
     let local = c.local_ip()?;
     let mut rxs = Vec::new();
     for &s in &sources {
-        let r = StreamReceiver::bind(local, device)?;
+        let mut r = StreamReceiver::bind(local, device)?;
         if let Some(w) = opts.width {
             c.write_reg(client::source_reg(s, feat::WIDTH), w)?;
         }
@@ -256,7 +256,7 @@ pub fn run(opts: &RxOptions, stop: Arc<AtomicBool>) -> Result<Vec<StreamStats>> 
         if let Some(g) = opts.gain {
             c.write_f64(client::source_reg(s, feat::GAIN), g)?;
         }
-        let size = client::negotiate_packet_size(&mut c, s, &r, &opts.packet_sizes)?;
+        let size = client::negotiate_packet_size(&mut c, s, &mut r, &opts.packet_sizes)?;
         let w = c.read_reg(client::source_reg(s, feat::WIDTH))?;
         let h = c.read_reg(client::source_reg(s, feat::HEIGHT))?;
         let fps = c.read_f64(client::source_reg(s, feat::FRAME_RATE))?;
