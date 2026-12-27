@@ -23,6 +23,7 @@ KERNEL_PARTS = REPO_ROOT / "kernel"
 BACKEND = IMAGE_DIR / "overlay" / "usr" / "lib" / "rauc" / "rockchip-ab"
 
 LUCKFOX_TABLE = "32K(env),512K@32K(idblock),256K(uboot),32K(meta),32M(boot),512M(oem),256M(userdata),6G(rootfs)"
+BASE_NAME = "BoardConfig-EMMC-Buildroot-RV1126B-IPC.mk"
 BASE_CONFIG = f"""#!/bin/bash
 export RK_BOOT_MEDIUM=emmc
 export LF_TARGET_ROOTFS=buildroot
@@ -115,7 +116,7 @@ def _fake_sdk(root: Path) -> Path:
     cfg = sdk / "project" / "cfg" / "BoardConfig_IPC"
     cfg.mkdir(parents=True)
     (sdk / "project" / "build.sh").write_text("#!/bin/bash\n")
-    (cfg / "BoardConfig-EMMC-Buildroot-RV1126B-IPC.mk").write_text(BASE_CONFIG)
+    (cfg / BASE_NAME).write_text(BASE_CONFIG)
     (cfg / "BoardConfig-SD_CARD-Buildroot-RV1126B-IPC.mk").write_text(
         BASE_CONFIG.replace("RK_BOOT_MEDIUM=emmc", "RK_BOOT_MEDIUM=sd_card")
     )
@@ -145,23 +146,18 @@ def _fake_sdk(root: Path) -> Path:
     return sdk
 
 
+def _prepare(tmp_path: Path, certificate: str, label: str) -> Path:
+    bridge, keyring = tmp_path / "gige-bridge", tmp_path / "cert.pem"
+    bridge.write_bytes(b"\x7fELF")
+    keyring.write_text(certificate)
+    return ai.prepare(
+        tmp_path / "sdk", IMAGE_DIR, bridge, keyring, label, BASE_NAME, KERNEL_PARTS
+    )
+
+
 def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
     sdk = _fake_sdk(tmp_path / "sdk")
-    bridge = tmp_path / "gige-bridge"
-    bridge.write_bytes(b"\x7fELF")
-    keyring = tmp_path / "cert.pem"
-    keyring.write_text("-----BEGIN CERTIFICATE-----\n")
-    overlay = tmp_path / "overlay"
-
-    board = ai.prepare(
-        tmp_path / "sdk",
-        IMAGE_DIR,
-        bridge,
-        keyring,
-        "0.1.0+gabc1234",
-        overlay,
-        kernel_parts=KERNEL_PARTS,
-    )
+    board = _prepare(tmp_path, "certificate", "0.1.0+gabc1234")
 
     assert board == sdk / "project" / "cfg" / "BoardConfig_IPC" / ai.BOARD_CONFIG_NAME
     assert "system_a" in ai.parse_exports(board.read_text())["RK_PARTITION_CMD_IN_ENV"]
@@ -182,23 +178,8 @@ def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
         sdk / "sysdrv/tools/board/buildroot/luckfox_64bit_defconfig"
     ).read_text()
     assert "BR2_PACKAGE_RAUC=y" in defconfig
-    assert f'BR2_ROOTFS_OVERLAY="{overlay.resolve()}"' in defconfig
-    assert os.access(overlay / "usr/bin/gige-bridge", os.X_OK)
-    assert (overlay / "etc/rauc/keyring.pem").read_text().startswith("-----BEGIN")
-    assert (overlay / "etc/rauc/system.conf").is_file()
-    assert (overlay / "etc/skellyvision-release").read_text() == "0.1.0+gabc1234\n"
-
-    # A second run gives the same result: the new BoardConfig is not a base, and the defconfig
-    # keeps one block.
-    ai.prepare(
-        tmp_path / "sdk",
-        IMAGE_DIR,
-        bridge,
-        keyring,
-        "0.1.0+gabc1234",
-        overlay,
-        kernel_parts=KERNEL_PARTS,
-    )
+    # A second run gives the same result, and the defconfig keeps one block.
+    _prepare(tmp_path, "certificate", "0.1.0+gabc1234")
     defconfig = (
         sdk / "sysdrv/tools/board/buildroot/luckfox_64bit_defconfig"
     ).read_text()
@@ -206,25 +187,22 @@ def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
     assert [x for x in dts.read_text().splitlines() if "#include" in x] == wanted
 
 
-def test_the_overlay_goes_in_last_and_root_owns_the_files(tmp_path: Path) -> None:
+def test_the_last_overlay_has_the_files_of_this_build(tmp_path: Path) -> None:
+    """A later build can have another certificate, and Buildroot does not run in each build."""
     sdk = _fake_sdk(tmp_path / "sdk")
-    for name in ("gige-bridge", "cert.pem"):
-        (tmp_path / name).write_text(name)
-    for _ in range(2):  # a second run changes nothing more
-        board = ai.prepare(
-            sdk,
-            IMAGE_DIR,
-            tmp_path / "gige-bridge",
-            tmp_path / "cert.pem",
-            "0.1.0",
-            tmp_path / "overlay",
-            kernel_parts=KERNEL_PARTS,
-        )
+    for build in ("first", "second"):
+        board = _prepare(tmp_path, f"certificate of the {build} build", build)
+        overlay = board.parent / "overlay" / ai.POST_OVERLAY
+        ring = overlay / "etc" / "rauc" / "keyring.pem"
+        assert ring.read_text() == f"certificate of the {build} build"
+        assert (overlay / "etc" / "skellyvision-release").read_text() == f"{build}\n"
+        assert (overlay / "usr" / "bin" / "gige-bridge").read_bytes() == b"\x7fELF"
+        assert os.access(overlay / "usr" / "bin" / "gige-bridge", os.X_OK)
         script = "etc/init.d/S21appinit"
-        last = board.parent / "overlay" / ai.POST_OVERLAY / script
+        last = overlay / script
         assert last.read_text() == (IMAGE_DIR / "overlay" / script).read_text()
         assert os.access(last, os.X_OK)
-        shadow = board.parent / "overlay" / ai.POST_OVERLAY / "etc" / "shadow"
+        shadow = overlay / "etc" / "shadow"
         assert shadow.read_text() == "the file of LuckFox\n"
         assert (sdk / ai.SQUASHFS_SCRIPT).read_text() == (
             "mksquashfs $src $dst -noappend -all-root -comp xz\n"
@@ -233,7 +211,9 @@ def test_the_overlay_goes_in_last_and_root_owns_the_files(tmp_path: Path) -> Non
 
 def test_a_missing_luckfox_overlay_stops_the_tool(tmp_path: Path) -> None:
     with pytest.raises(ai.PrepareError, match="overlay-gone"):
-        ai.stage_post_overlay(tmp_path, "overlay-gone", IMAGE_DIR / "overlay")
+        ai.stage_overlay(
+            tmp_path, "overlay-gone", IMAGE_DIR / "overlay", tmp_path, tmp_path, "x"
+        )
 
 
 def test_an_unknown_squashfs_script_stops_the_tool(tmp_path: Path) -> None:
@@ -252,19 +232,10 @@ def test_camera_parts_stop_without_the_board_dts(tmp_path: Path) -> None:
             ai.add_camera_parts(kernel, KERNEL_PARTS, name)
 
 
-def test_prepare_stops_when_the_base_is_not_clear(tmp_path: Path) -> None:
+def test_an_unknown_base_config_stops_the_tool(tmp_path: Path) -> None:
     sdk = _fake_sdk(tmp_path / "sdk")
-    cfg = sdk / "project" / "cfg" / "BoardConfig_IPC"
-    shutil.copy(
-        cfg / "BoardConfig-EMMC-Buildroot-RV1126B-IPC.mk",
-        cfg / "BoardConfig-EMMC-Buildroot-Other.mk",
-    )
-    with pytest.raises(ai.PrepareError, match="--base-config"):
-        ai.find_base_config(sdk)
-    assert (
-        ai.find_base_config(sdk, "BoardConfig-EMMC-Buildroot-Other.mk").name
-        == "BoardConfig-EMMC-Buildroot-Other.mk"
-    )
+    with pytest.raises(ai.PrepareError, match="BoardConfig-gone.mk not found"):
+        ai.find_base_config(sdk, "BoardConfig-gone.mk")
 
 
 # The RAUC backend. The test writes an AvbABData block into a file that stands in for the misc

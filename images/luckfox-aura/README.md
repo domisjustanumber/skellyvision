@@ -135,6 +135,9 @@ warning.
 The tool also compares the root file system of the image with the folder `overlay`. A file that the SDK
 replaced, or a file that root does not own, stops the build.
 
+The image must have the label, the program and the certificate of this build. If one is different, the build
+stops. A device with another certificate refuses the bundle.
+
 ## Clock sync
 
 - The start-up script `S46ethernet-latency` sets the receive delay of the Ethernet driver to 33 µs with
