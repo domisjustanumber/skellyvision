@@ -104,7 +104,7 @@ cp /usr/share/gige-bridge/two-csi-cameras.toml /userdata/bridge.toml
 /etc/init.d/S60gige-bridge restart
 ```
 
-- For USB cameras, write a config with the ports that `gige-bridge cameras` shows.
+- For USB cameras, add a `[[camera]]` block with `usb = "any"` for each camera. The port does not matter.
 - To stop the bridge at each start, delete or rename the file.
 - The script starts the bridge again 5 s after it stops with an error.
 - The log of the bridge is in `/var/log/messages`.

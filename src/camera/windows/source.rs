@@ -33,8 +33,9 @@ use super::modes::{
     NativeType, choose, exposure_steps_us, fourcc_of, log2_s_to_us, us_to_log2_s, video_modes,
 };
 use crate::camera::uvc_clock::{ClockConfig, ClockSample, FrameTimer};
-use crate::camera::{Camera, CameraInfo, Controls, StartParams};
+use crate::camera::{Camera, CameraInfo, Controls, FoundCamera, StartParams};
 use crate::clock::monotonic_ns;
+use crate::config::UvcAddress;
 use crate::frame::{Frame, PayloadKind, UvcDebug};
 
 const FIRST: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -742,6 +743,28 @@ impl Drop for MfCamera {
             log::warn!("camera {:?}: {e:#}", self.info.camera_id);
         }
     }
+}
+
+/// Every USB camera, for the channels that take any camera. The camera ID depends on the port, as
+/// in SkellyCam.
+pub fn usb_cameras() -> Result<Vec<FoundCamera>> {
+    com::init()?;
+    bounded::call("listing the cameras", || {
+        let mut found: Vec<FoundCamera> = detect::devices()?
+            .into_iter()
+            .filter(|d| !d.is_virtual)
+            .map(|d| FoundCamera {
+                address: UvcAddress::CameraId(d.camera_id.clone()),
+                unit: serial_of(&d.link).map(|s| {
+                    let id = |k| usb_id(&d.link, k).unwrap_or_default();
+                    format!("{:04x}:{:04x}:{s}", id("vid"), id("pid"))
+                }),
+                place: d.camera_id,
+            })
+            .collect();
+        found.sort_by(|a, b| a.place.cmp(&b.place));
+        Ok(found)
+    })
 }
 
 /// What `cameras` prints: one entry for each camera, with its modes and control ranges. A

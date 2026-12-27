@@ -72,6 +72,13 @@ pub fn read_device(root: &Path, port: &str) -> Option<UsbDevice> {
     })
 }
 
+/// The vendor, product and serial number of the device on `port`, if it has a serial number.
+pub fn unit_of(root: &Path, port: &str) -> Option<String> {
+    let [vid, pid, serial] =
+        ["idVendor", "idProduct", "serial"].map(|f| read_trim(&root.join(port).join(f)));
+    (!serial.is_empty()).then(|| format!("{vid}:{pid}:{serial}"))
+}
+
 /// Tells if a device can use USB 3 speeds, from the sysfs files `descriptors` and
 /// `bos_descriptors`. The kernel fills the two files when the device connects, so to read them
 /// sends nothing to the camera, and needs no root. Linux has `bos_descriptors` from version 6.9.

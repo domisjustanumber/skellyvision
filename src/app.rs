@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -21,6 +21,7 @@ use crate::gev::regs::{DeviceState, Effect, Identity, NetworkInfo, SourceRegs};
 use crate::gev::sender::Channel;
 use crate::gev::xml::{self, XML_FILE_NAME};
 use crate::net;
+use crate::usb_slots::{self, UsbSlots};
 
 pub use crate::camera::open_camera;
 
@@ -44,11 +45,27 @@ fn absent_info(cfg: &CameraConfig) -> CameraInfo {
     }
 }
 
+/// How long a change of the USB cameras must last before the bridge starts again to use it.
+const USB_SETTLE: Duration = Duration::from_secs(3);
+
 /// Runs a bridge until `stop` is set. It starts the bridge again when a camera appears that was
 /// not there at the start, because the XML and the mode list are made at the start.
 pub fn serve(cfg: &Config, stop: &AtomicBool) -> Result<()> {
+    let mut usb = UsbSlots::new(cfg);
+    // A new camera takes the channel of a missing one only after the bridge looked for a while.
+    let mut settled = false;
     while !stop.load(Ordering::Relaxed) {
-        let bridge = Bridge::start(cfg)?;
+        let found = if usb.is_empty() {
+            vec![]
+        } else {
+            usb_slots::find()
+        };
+        let now = usb.assign(cfg, &found, settled);
+        settled = false;
+        if let Err(e) = usb.save() {
+            log::warn!("a USB camera can get a different channel at the next start: {e:#}");
+        }
+        let bridge = Bridge::start(&now)?;
         log::info!(
             "bridge {} running with {} of {} cameras; Ctrl-C stops it",
             env!("CARGO_PKG_VERSION"),
@@ -58,8 +75,21 @@ pub fn serve(cfg: &Config, stop: &AtomicBool) -> Result<()> {
         let bridge_stop = bridge.stop_handle();
         std::thread::scope(|s| {
             s.spawn(|| bridge.run());
+            let mut looked = Instant::now();
+            let mut changed_at: Option<Instant> = None;
             while !stop.load(Ordering::Relaxed) && !bridge.wants_restart() {
                 std::thread::sleep(Duration::from_millis(100));
+                if usb.is_empty() || looked.elapsed() < Duration::from_secs(1) {
+                    continue;
+                }
+                looked = Instant::now();
+                if bridge.is_controlled() || !usb.changed(cfg, &usb_slots::find()) {
+                    changed_at = None;
+                } else if changed_at.get_or_insert(looked).elapsed() >= USB_SETTLE {
+                    log::info!("the USB cameras changed. The bridge starts again to use them");
+                    settled = true;
+                    break;
+                }
             }
             bridge_stop.store(true, Ordering::Relaxed);
         });
@@ -344,7 +374,8 @@ impl Device {
 
 /// The GenICam XML that the bridge serves for this config. It opens the cameras, but no socket.
 pub fn device_xml(cfg: &Config) -> Result<String> {
-    Ok(String::from_utf8(Device::open(cfg)?.state.xml)?)
+    let cfg = UsbSlots::new(cfg).assign(cfg, &usb_slots::find(), false);
+    Ok(String::from_utf8(Device::open(&cfg)?.state.xml)?)
 }
 
 /// A running bridge.
@@ -510,7 +541,11 @@ impl Bridge {
 
     /// Whether a new camera appeared and no application has control. The bridge then starts again.
     pub fn wants_restart(&self) -> bool {
-        self.appeared.load(Ordering::Relaxed) && self.state.lock().unwrap().controller.is_none()
+        self.appeared.load(Ordering::Relaxed) && !self.is_controlled()
+    }
+
+    fn is_controlled(&self) -> bool {
+        self.state.lock().unwrap().controller.is_some()
     }
 
     /// Serves GVCP until the stop handle is set.

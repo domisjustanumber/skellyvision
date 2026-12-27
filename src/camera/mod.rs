@@ -81,12 +81,25 @@ pub fn snap_to_steps(steps: &[f64], v: f64) -> f64 {
         .unwrap_or(v)
 }
 
+/// A USB camera that is connected, and what makes it different from the others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundCamera {
+    pub address: crate::config::UvcAddress,
+    /// The USB port, or on Windows the camera ID, which depends on the port.
+    pub place: String,
+    /// The vendor, the product and the serial number, when the camera has one. Two cameras can
+    /// have the same.
+    pub unit: Option<String>,
+}
+
 /// The capture module of one platform.
 pub trait Backend: Sync {
     /// A short name for logs, for example "v4l2".
     fn name(&self) -> &'static str;
     /// The cameras that the module can open, as `cameras` prints them.
     fn list(&self) -> Result<Vec<serde_json::Value>>;
+    /// The USB cameras that are connected, in the order of their ports.
+    fn usb_cameras(&self) -> Vec<FoundCamera>;
     /// Opens a UVC camera.
     fn open(&self, uvc: &UvcSource) -> Result<Box<dyn Camera>>;
 }

@@ -21,8 +21,8 @@ pub use backend::LinuxBackend;
 mod backend {
     use anyhow::Result;
 
-    use super::v4l2::{V4l2Camera, list_cameras};
-    use crate::camera::{Backend, Camera};
+    use super::v4l2::{V4l2Camera, list_cameras, usb_cameras};
+    use crate::camera::{Backend, Camera, FoundCamera};
     use crate::config::UvcSource;
 
     /// V4L2 capture.
@@ -38,6 +38,10 @@ mod backend {
                 .iter()
                 .map(|c| Ok(serde_json::to_value(c)?))
                 .collect()
+        }
+
+        fn usb_cameras(&self) -> Vec<FoundCamera> {
+            usb_cameras()
         }
 
         fn open(&self, uvc: &UvcSource) -> Result<Box<dyn Camera>> {

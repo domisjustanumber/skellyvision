@@ -24,6 +24,8 @@ task. Delete an item when its work is done. The PR that closes an item records t
   ping again after 27 s, in 1 of 1 try. The Wi-Fi driver and `CONFIG_PANIC_TIMEOUT` are not the cause.
   Look at the power chip (RK801) and its start when the supply is connected. `halt` stops the board, and
   it stays stopped.
+- Test channels with `usb = "any"` with two USB cameras and a real move of a cable, on the Aura and on
+  Windows ([ADR-H7MK](entries/H7MK-a-usb-camera-on-any-port.md)).
 
 ## Packet pacing
 
