@@ -57,7 +57,6 @@ fn viva_genicam_controls_the_bridge_and_receives_jpeg() {
         .collect();
     let cfg = Config::parse(&format!(
         r#"
-interface = "lo"
 gvcp_bind = "127.0.0.1"
 gvcp_port = 0
 pacing = "userspace"
@@ -69,13 +68,13 @@ serial = "0042"
 
 [[camera]]
 channel = 0
-replay = "{}"
+replay = '{}'
 fps = 30
 exposure_us = 2000
 
 [[camera]]
 channel = 1
-replay = "{}"
+replay = '{}'
 fps = 30
 "#,
         dir0.path().display(),

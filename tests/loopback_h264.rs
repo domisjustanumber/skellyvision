@@ -127,7 +127,6 @@ fn y8_replay_arrives_as_h264_with_flat_chroma() {
     let jpg = make_jpeg_folder();
     let cfg = Config::parse(&format!(
         r#"
-interface = "lo"
 gvcp_bind = "127.0.0.1"
 gvcp_port = 0
 pacing = "userspace"
@@ -135,14 +134,14 @@ stats_interval_s = 0
 
 [[camera]]
 channel = 0
-y8_replay = "{}"
+y8_replay = '{}'
 encoder = "x264"
 fps = 30
 qp_max = 30
 
 [[camera]]
 channel = 1
-replay = "{}"
+replay = '{}'
 fps = 30
 "#,
         pgm.path().display(),

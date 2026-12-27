@@ -149,9 +149,10 @@ pub fn build_payload(frame: &Frame, snap: &Snapshot) -> BuiltPayload {
     }
 }
 
-/// A sent block, kept for resend.
+/// A block that is sent, or on its way, kept for resend.
+#[derive(Clone)]
 struct Kept {
-    block: Block,
+    block: Arc<Block>,
     dest: SocketAddrV4,
 }
 
@@ -167,7 +168,6 @@ pub struct Channel {
     keep_frames: usize,
     pub kernel_pacing: bool,
     pub pacing_enabled: bool,
-    last_dest: Mutex<Option<SocketAddrV4>>,
 }
 
 impl Channel {
@@ -227,20 +227,11 @@ impl Channel {
             keep_frames: keep_frames.max(1),
             kernel_pacing: kernel,
             pacing_enabled: enabled,
-            last_dest: Mutex::new(None),
         }))
     }
 
     pub fn local_port(&self) -> u16 {
         self.socket.local_addr().map(|a| a.port()).unwrap_or(0)
-    }
-
-    pub fn destination(&self) -> Option<SocketAddrV4> {
-        *self.last_dest.lock().unwrap()
-    }
-
-    pub fn set_destination(&self, dest: Option<SocketAddrV4>) {
-        *self.last_dest.lock().unwrap() = dest;
     }
 
     pub fn stop(&self) {
@@ -257,8 +248,13 @@ impl Channel {
     }
 
     /// Sends the test packet of `GevSCPSFireTestPacket` (spec section 5).
-    pub fn fire_test_packet(&self, packet_size: u32, do_not_fragment: bool) {
-        let Some(dest) = self.destination() else {
+    pub fn fire_test_packet(
+        &self,
+        dest: Option<SocketAddrV4>,
+        packet_size: u32,
+        do_not_fragment: bool,
+    ) {
+        let Some(dest) = dest else {
             log::warn!("channel {}: test packet with no destination", self.index);
             return;
         };
@@ -279,10 +275,14 @@ impl Channel {
     }
 
     /// Serves a resend request from the kept blocks. A packet that is not kept gets a
-    /// header-only packet with status PACKET_UNAVAILABLE.
-    pub fn resend(&self, block_id: u64, first: u32, last: u32) {
-        let kept = self.kept.lock().unwrap();
-        match kept.iter().find(|k| k.block_id_matches(block_id)) {
+    /// header-only packet with status PACKET_UNAVAILABLE, to `dest`.
+    pub fn resend(&self, dest: Option<SocketAddrV4>, block_id: u64, first: u32, last: u32) {
+        // The sender waits for the lock before each block, so do not hold it while packets go out.
+        let kept = {
+            let kept = self.kept.lock().unwrap();
+            kept.iter().find(|k| k.block_id_matches(block_id)).cloned()
+        };
+        match kept {
             Some(k) => {
                 let n = k.block.datagrams.len();
                 let last = (last as usize).min(n - 1);
@@ -301,11 +301,10 @@ impl Channel {
                 );
             }
             None => {
-                drop(kept);
                 self.stats
                     .resend_unavailable
                     .fetch_add(1, Ordering::Relaxed);
-                if let Some(dest) = self.destination() {
+                if let Some(dest) = dest {
                     // One answer for each packet, at most 64, so a wild request costs little.
                     let last = last.min(first.saturating_add(63));
                     for id in first..=last {
@@ -323,7 +322,7 @@ impl Channel {
         }
     }
 
-    fn keep(&self, block: Block, dest: SocketAddrV4) {
+    fn keep(&self, block: Arc<Block>, dest: SocketAddrV4) {
         let mut kept = self.kept.lock().unwrap();
         if kept.len() >= self.keep_frames {
             kept.pop_front();
@@ -361,7 +360,6 @@ impl Channel {
                 let st = state.lock().unwrap();
                 Snapshot::read(&st, self.index)
             };
-            self.set_destination(snap.dest);
             let Some(dest) = snap.dest else {
                 continue;
             };
@@ -387,7 +385,9 @@ impl Channel {
                 chunk_layout_id: built.chunk_layout_id,
                 h264: built.h264,
             };
-            let block = Block::build(&spec, &built.payload);
+            let block = Arc::new(Block::build(&spec, &built.payload));
+            // A receiver can ask for a lost packet before the last packet of the block goes out.
+            self.keep(block.clone(), dest);
             let wire = block.wire_bytes();
             sizes.push(wire);
             let rate = target_rate(
@@ -422,7 +422,6 @@ impl Channel {
             self.stats
                 .add_latency(done.saturating_sub(frame.arrival_ns));
             self.update_bitrate(&mut window_start, &mut window_bytes, wire as u64);
-            self.keep(block, dest);
         }
     }
 
@@ -657,11 +656,11 @@ mod tests {
         let total: usize = got[1..5].iter().map(|d| d.len() - 20).sum();
         assert_eq!(total, 5000);
 
-        ch.resend(1, 2, 3);
+        ch.resend(Some(rx_addr), 1, 2, 3);
         let again = drain(&rx, 200);
         assert_eq!(again.len(), 2);
         assert_eq!(gvsp::parse_header(&again[0]).unwrap().packet_id, 2);
-        ch.resend(99, 1, 1);
+        ch.resend(Some(rx_addr), 99, 1, 1);
         let none = drain(&rx, 200);
         assert_eq!(none.len(), 1);
         assert_eq!(
@@ -681,6 +680,45 @@ mod tests {
     }
 
     #[test]
+    fn a_packet_is_sent_again_while_its_block_is_still_being_sent() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let SocketAddr::V4(rx_addr) = rx.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mut s = sample_state(1);
+        s.channels[0].dest = *rx_addr.ip();
+        s.channels[0].host_port = rx_addr.port();
+        s.channels[0].packet_size = 1500;
+        // 50 ms from one packet to the next.
+        s.channels[0].packet_delay = 50_000_000;
+        let ch = Channel::open(
+            0,
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::new(FrameQueue::new(2)),
+            Arc::new(SourceStats::default()),
+            4,
+            PacingMode::Userspace,
+            None,
+        )
+        .unwrap();
+        let t = ch.spawn(Arc::new(Mutex::new(s)));
+        ch.set_acquiring(true);
+        ch.queue.push(frame(0, 5000));
+        let mut buf = [0; 2000];
+        let mut next = || {
+            let n = rx.recv(&mut buf).unwrap();
+            let h = gvsp::parse_header(&buf[..n]).unwrap();
+            (h.packet_id, h.status)
+        };
+        assert_eq!((next().0, next().0), (0, 1));
+        ch.resend(Some(rx_addr), 1, 1, 1);
+        assert_eq!(next(), (1, status::SUCCESS));
+        ch.stop();
+        t.join().unwrap();
+    }
+
+    #[test]
     fn test_packet_has_the_asked_size() {
         let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
         let ch = Channel::open(
@@ -693,11 +731,11 @@ mod tests {
             None,
         )
         .unwrap();
-        ch.set_destination(match rx.local_addr().unwrap() {
+        let dest = match rx.local_addr().unwrap() {
             SocketAddr::V4(a) => Some(a),
             _ => None,
-        });
-        ch.fire_test_packet(9000, true);
+        };
+        ch.fire_test_packet(dest, 9000, true);
         let got = drain(&rx, 200);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].len(), 8972);

@@ -5,6 +5,10 @@
 
 #[cfg(feature = "rockchip")]
 pub mod csi;
+#[cfg(feature = "v4l2")]
+mod ioctl;
+#[cfg(feature = "v4l2")]
+mod queue;
 pub mod usb;
 pub mod uvc_meta;
 #[cfg(feature = "v4l2")]
@@ -15,11 +19,11 @@ pub use backend::LinuxBackend;
 
 #[cfg(feature = "v4l2")]
 mod backend {
-    use anyhow::{Result, bail};
+    use anyhow::Result;
 
     use super::v4l2::{V4l2Camera, list_cameras};
     use crate::camera::{Backend, Camera};
-    use crate::config::{CameraConfig, CameraSource};
+    use crate::config::UvcSource;
 
     /// V4L2 capture.
     pub struct LinuxBackend;
@@ -36,20 +40,8 @@ mod backend {
                 .collect()
         }
 
-        fn open(&self, cfg: &CameraConfig) -> Result<Box<dyn Camera>> {
-            match cfg.source()? {
-                CameraSource::UsbPort(_) | CameraSource::Device(_) => {
-                    Ok(Box::new(V4l2Camera::open_config(cfg)?))
-                }
-                CameraSource::CameraId(_) => bail!(
-                    "camera on channel {}: camera_id is for Windows. On Linux, use usb_port or device",
-                    cfg.channel
-                ),
-                CameraSource::Replay(_) | CameraSource::Y8Replay(_) => {
-                    bail!("a replay entry is not a V4L2 camera")
-                }
-                CameraSource::Csi { .. } => bail!("a CSI entry is not a UVC camera"),
-            }
+        fn open(&self, uvc: &UvcSource) -> Result<Box<dyn Camera>> {
+            Ok(Box::new(V4l2Camera::open(uvc)?))
         }
     }
 }
