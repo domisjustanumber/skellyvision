@@ -61,7 +61,7 @@ fn make_jpeg_folder() -> tempfile::TempDir {
     dir
 }
 
-/// Decodes one access unit with `ffmpeg` to NV12.
+/// Decodes one access unit with `ffmpeg` to NV12, in full range as in the stream.
 fn decode_nv12(au: &[u8]) -> Vec<u8> {
     let mut child = Command::new("ffmpeg")
         .args([
@@ -72,6 +72,8 @@ fn decode_nv12(au: &[u8]) -> Vec<u8> {
             "h264",
             "-i",
             "pipe:0",
+            "-vf",
+            "scale=out_range=full",
             "-f",
             "rawvideo",
             "-pix_fmt",
@@ -90,6 +92,28 @@ fn decode_nv12(au: &[u8]) -> Vec<u8> {
     let out = child.wait_with_output().unwrap();
     writer.join().unwrap();
     out.stdout
+}
+
+/// The value of a header field, as `ffmpeg` reads it.
+fn header_field(au: &[u8], name: &str) -> Option<u32> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("au.h264");
+    std::fs::write(&path, au).unwrap();
+    let out = Command::new("ffmpeg")
+        .args(["-hide_banner", "-f", "h264", "-i"])
+        .arg(&path)
+        .args(["-c", "copy", "-bsf:v", "trace_headers", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .find(|l| l.contains(name))?
+        .rsplit("= ")
+        .next()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 #[test]
@@ -210,6 +234,16 @@ fps = 30
             last_ts = f.timestamp;
             // 3 = CSI frame start.
             assert_eq!(f.chunk_u64(chunk::ID_TIMESTAMP_SOURCE), Some(3));
+        }
+
+        // The stream names its range and its matrix, and no primaries and no transfer.
+        for (name, value) in [
+            ("video_full_range_flag", 1),
+            ("matrix_coefficients", 5),
+            ("colour_primaries", 2),
+            ("transfer_characteristics", 2),
+        ] {
+            assert_eq!(header_field(got[0].data(), name), Some(value), "{name}");
         }
 
         // Each unit decodes alone, to a picture of the replay with flat chroma.

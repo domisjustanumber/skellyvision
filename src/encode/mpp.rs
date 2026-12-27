@@ -33,6 +33,10 @@ const MPP_CTX_ENC: c_int = 1;
 const MPP_VIDEO_CODING_AVC: c_int = 7;
 /// `MppFrameFormat`: NV12.
 const MPP_FMT_YUV420SP: c_int = 0;
+/// `MppFrameColorRange`: full range.
+const MPP_FRAME_RANGE_JPEG: c_int = 2;
+/// `MppFrameColorSpace`: BT.601.
+const MPP_FRAME_SPC_BT470BG: c_int = 5;
 /// `MppBufferType` values.
 const MPP_BUFFER_TYPE_EXT_DMA: c_int = 2;
 const MPP_BUFFER_TYPE_DRM: c_int = 3;
@@ -237,6 +241,10 @@ pub fn config_values(p: &EncodeParams) -> Vec<(&'static str, i32, bool)> {
         ("prep:fix_chroma_en", 1, false),
         ("prep:fix_chroma_u", FLAT_CHROMA as i32, false),
         ("prep:fix_chroma_v", FLAT_CHROMA as i32, false),
+        // The luma is the full range of the sensor. The primaries and the transfer stay unset:
+        // Firefox takes a wrong matrix when the stream also names them.
+        ("prep:colorrange", MPP_FRAME_RANGE_JPEG, false),
+        ("prep:colorspace", MPP_FRAME_SPC_BT470BG, false),
         ("rc:mode", MPP_ENC_RC_MODE_VBR, true),
         ("rc:bps_target", bps, true),
         ("rc:bps_max", bps, true),
@@ -334,7 +342,7 @@ impl MppEncoder {
                             result = Err(anyhow::anyhow!("MPP: config key {key} failed ({ret})"));
                             break;
                         }
-                        log::info!("MPP has no config key {key}; the bridge fills the chroma");
+                        log::info!("MPP has no config key {key}; the encoder runs without it");
                     }
                 }
                 if result.is_ok() {
@@ -562,6 +570,11 @@ mod tests {
         assert_eq!(get("prep:format"), MPP_FMT_YUV420SP);
         assert_eq!(get("prep:ver_stride"), 800);
         assert_eq!(get("prep:fix_chroma_u"), 128);
+        assert_eq!((get("prep:colorrange"), get("prep:colorspace")), (2, 5));
+        assert!(
+            !v.iter()
+                .any(|(k, _, _)| matches!(*k, "prep:colorprim" | "prep:colortrc"))
+        );
         assert_eq!(get("rc:fps_in_num"), 120_000);
         assert_eq!(get("rc:bps_max"), 200_000_000);
         assert_eq!((get("rc:qp_min_i"), get("rc:qp_max_i")), (10, 40));
