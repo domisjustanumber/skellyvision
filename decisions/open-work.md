@@ -27,10 +27,8 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## Packet pacing
 
-- Test kernel pacing with frames of more than 100 packets, with `flow_limit 100` and with
-  `flow_limit 10000`. If the first test loses packets, add `flow_limit 10000` to the fq command in the
-  messages of `src/app.rs` and `src/main.rs` and in `docs/phase1-test-plan.md`
-  ([ADR-Q5NX](entries/Q5NX-kernel-packet-pacing-in-the-aura-image.md)).
+- Give a warning at the start of the bridge and in `check-net` when fq has a `flow_limit` below the packets
+  of a frame ([ADR-VDC0](entries/VDC0-frames-of-more-than-100-packets-need-a-flow-limit.md)).
 
 ## Clock sync
 

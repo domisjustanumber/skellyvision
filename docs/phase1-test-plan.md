@@ -198,8 +198,8 @@ error message.
 Use these settings on the board. They are not permanent.
 
 ```sh
-sudo ip link set eth0 mtu 9000          # only if the laptop and any switch accept jumbo frames
-sudo tc qdisc replace dev eth0 root fq  # kernel pacing
+sudo ip link set eth0 mtu 9000                           # only if the laptop and any switch accept jumbo frames
+sudo tc qdisc replace dev eth0 root fq flow_limit 10000  # kernel pacing
 ```
 
 Set the same MTU on the laptop interface. Run `check-net` again. It must show the MTU and
