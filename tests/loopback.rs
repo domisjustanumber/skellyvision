@@ -50,7 +50,6 @@ fn replay_frames_arrive_whole_with_chunks_and_resend() {
     let (dir1, files1) = make_folder(7, 320, 240);
     let cfg = Config::parse(&format!(
         r#"
-interface = "lo"
 gvcp_bind = "127.0.0.1"
 gvcp_port = 0
 pacing = "userspace"
@@ -58,13 +57,13 @@ stats_interval_s = 0
 
 [[camera]]
 channel = 0
-replay = "{}"
+replay = '{}'
 fps = 60
 replay_rates = [60, 30]
 
 [[camera]]
 channel = 1
-replay = "{}"
+replay = '{}'
 fps = 30
 "#,
         dir0.path().display(),

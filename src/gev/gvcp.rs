@@ -29,8 +29,9 @@ pub trait StreamControl: Send + Sync {
     /// Called after a write, without the device lock.
     fn apply(&self, state: &Arc<Mutex<DeviceState>>, effects: Vec<Effect>);
     /// A PACKETRESEND. `from` is the UDP source of the request; the stream with that
-    /// destination gets the request. `channel` is the index field, which Aravis leaves at 0.
-    fn resend(&self, from: SocketAddrV4, channel: u16, block_id: u64, first: u32, last: u32);
+    /// destination gets the request. Its `channel` is the index field, which Aravis leaves at 0.
+    /// Called without the device lock.
+    fn resend(&self, state: &Mutex<DeviceState>, from: SocketAddrV4, request: ResendRequest);
 }
 
 /// A parsed GVCP command.
@@ -307,30 +308,35 @@ pub struct GvcpServer {
     stop: Arc<AtomicBool>,
 }
 
+/// Binds the GVCP socket on `bind` (port 0 lets the system choose, for tests).
+pub fn bind(bind: SocketAddrV4) -> io::Result<UdpSocket> {
+    let sock = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    sock.set_reuse_address(true)?;
+    sock.set_broadcast(true)?;
+    sock.bind(&SocketAddr::V4(bind).into())?;
+    let socket: UdpSocket = sock.into();
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+    enable_rx_timestamps(&socket);
+    Ok(socket)
+}
+
 impl GvcpServer {
-    /// Binds the GVCP socket on `bind` (port 0 lets the system choose, for tests).
-    pub fn bind(
-        bind: SocketAddrV4,
+    /// A server on a socket of [`bind`].
+    pub fn new(
+        socket: UdpSocket,
         state: Arc<Mutex<DeviceState>>,
         streams: Arc<dyn StreamControl>,
-    ) -> io::Result<Self> {
-        let sock = socket2::Socket::new(
-            socket2::Domain::IPV4,
-            socket2::Type::DGRAM,
-            Some(socket2::Protocol::UDP),
-        )?;
-        sock.set_reuse_address(true)?;
-        sock.set_broadcast(true)?;
-        sock.bind(&SocketAddr::V4(bind).into())?;
-        let socket: UdpSocket = sock.into();
-        socket.set_read_timeout(Some(Duration::from_millis(100)))?;
-        enable_rx_timestamps(&socket);
-        Ok(Self {
+    ) -> Self {
+        Self {
             socket,
             state,
             streams,
             stop: Arc::new(AtomicBool::new(false)),
-        })
+        }
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddrV4> {
@@ -361,8 +367,7 @@ impl GvcpServer {
                         }
                     }
                     if let Some(rq) = outcome.resend {
-                        self.streams
-                            .resend(from, rq.channel, rq.block_id, rq.first, rq.last);
+                        self.streams.resend(&self.state, from, rq);
                     }
                     if !outcome.effects.is_empty() {
                         self.streams.apply(&self.state, outcome.effects);
@@ -729,11 +734,14 @@ mod tests {
         struct Nop;
         impl StreamControl for Nop {
             fn apply(&self, _: &Arc<Mutex<DeviceState>>, _: Vec<Effect>) {}
-            fn resend(&self, _: SocketAddrV4, _: u16, _: u64, _: u32, _: u32) {}
+            fn resend(&self, _: &Mutex<DeviceState>, _: SocketAddrV4, _: ResendRequest) {}
         }
         let state = Arc::new(Mutex::new(sample_state(1)));
-        let server =
-            GvcpServer::bind("127.0.0.1:0".parse().unwrap(), state.clone(), Arc::new(Nop)).unwrap();
+        let server = GvcpServer::new(
+            bind("127.0.0.1:0".parse().unwrap()).unwrap(),
+            state.clone(),
+            Arc::new(Nop),
+        );
         let addr = server.local_addr().unwrap();
         let stop = server.stop_handle();
         let t = std::thread::spawn(move || server.run());

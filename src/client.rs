@@ -12,7 +12,6 @@ use anyhow::{Context, Result, bail};
 
 use crate::clock::monotonic_ns;
 use crate::gev::consts::*;
-use crate::gev::gvcp::{ack, parse_command};
 use crate::gev::gvsp::{self, parse_header};
 use crate::gev::regs::{chunk, feat};
 
@@ -377,7 +376,6 @@ struct Partial {
     payload_type: u16,
     timestamp: u64,
     size: usize,
-    stride: usize,
     data: BTreeMap<u32, Vec<u8>>,
     trailer_id: Option<u32>,
     have_leader: bool,
@@ -407,7 +405,6 @@ impl Partial {
         for (_, d) in self.data {
             payload.extend_from_slice(&d);
         }
-        let _ = self.stride;
         let mut f = ReceivedFrame {
             block_id,
             payload_type: self.payload_type,
@@ -513,7 +510,6 @@ impl StreamReceiver {
             payload_type: 0,
             timestamp: 0,
             size: 0,
-            stride: 0,
             data: BTreeMap::new(),
             trailer_id: None,
             have_leader: false,
@@ -543,7 +539,6 @@ impl StreamReceiver {
                 if self.drop_packet == Some(h.packet_id) && self.dropped.insert(h.block_id) {
                     return;
                 }
-                p.stride = p.stride.max(body.len());
                 p.data.insert(h.packet_id, body.to_vec());
             }
             GVSP_FORMAT_TRAILER => {
@@ -649,15 +644,16 @@ pub fn source_reg(source: usize, off: u32) -> u32 {
     feat::SOURCE_BASE + source as u32 * feat::SOURCE_STRIDE + off
 }
 
-/// Answers GVCP commands with the given status, for tests of the controller.
-pub fn fake_ack(cmd_bytes: &[u8], status: u16, payload: &[u8]) -> Option<Vec<u8>> {
-    let c = parse_command(cmd_bytes)?;
-    Some(ack(status, c.command + 1, c.req_id, payload))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gev::gvcp::{ack, parse_command};
+
+    /// Answers a GVCP command with the given status.
+    fn fake_ack(cmd_bytes: &[u8], status: u16, payload: &[u8]) -> Option<Vec<u8>> {
+        let c = parse_command(cmd_bytes)?;
+        Some(ack(status, c.command + 1, c.req_id, payload))
+    }
 
     #[test]
     fn latch_fit_recovers_offset_and_drift() {
@@ -715,15 +711,5 @@ mod tests {
         assert_eq!(from.port(), rx.port());
         drop(c);
         server.join().unwrap();
-    }
-
-    #[test]
-    fn fake_ack_echoes_the_request_id() {
-        let mut c = vec![GVCP_KEY, 1];
-        c.extend_from_slice(&cmd::READREG.to_be_bytes());
-        c.extend_from_slice(&[0, 4, 0x12, 0x34, 0, 0, 0, 0]);
-        let a = fake_ack(&c, 0, &[0, 0, 0, 1]).unwrap();
-        assert_eq!(&a[6..8], &[0x12, 0x34]);
-        assert_eq!(&a[2..4], &cmd::READREG_ACK.to_be_bytes());
     }
 }

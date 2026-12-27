@@ -61,7 +61,7 @@ fn make_jpeg_folder() -> tempfile::TempDir {
     dir
 }
 
-/// Decodes one access unit with `ffmpeg` to NV12.
+/// Decodes one access unit with `ffmpeg` to NV12, in full range as in the stream.
 fn decode_nv12(au: &[u8]) -> Vec<u8> {
     let mut child = Command::new("ffmpeg")
         .args([
@@ -72,6 +72,8 @@ fn decode_nv12(au: &[u8]) -> Vec<u8> {
             "h264",
             "-i",
             "pipe:0",
+            "-vf",
+            "scale=out_range=full",
             "-f",
             "rawvideo",
             "-pix_fmt",
@@ -92,6 +94,28 @@ fn decode_nv12(au: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
+/// The value of a header field, as `ffmpeg` reads it.
+fn header_field(au: &[u8], name: &str) -> Option<u32> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("au.h264");
+    std::fs::write(&path, au).unwrap();
+    let out = Command::new("ffmpeg")
+        .args(["-hide_banner", "-f", "h264", "-i"])
+        .arg(&path)
+        .args(["-c", "copy", "-bsf:v", "trace_headers", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .find(|l| l.contains(name))?
+        .rsplit("= ")
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 #[test]
 fn y8_replay_arrives_as_h264_with_flat_chroma() {
     if !x264::available() {
@@ -103,7 +127,6 @@ fn y8_replay_arrives_as_h264_with_flat_chroma() {
     let jpg = make_jpeg_folder();
     let cfg = Config::parse(&format!(
         r#"
-interface = "lo"
 gvcp_bind = "127.0.0.1"
 gvcp_port = 0
 pacing = "userspace"
@@ -111,14 +134,14 @@ stats_interval_s = 0
 
 [[camera]]
 channel = 0
-y8_replay = "{}"
+y8_replay = '{}'
 encoder = "x264"
 fps = 30
 qp_max = 30
 
 [[camera]]
 channel = 1
-replay = "{}"
+replay = '{}'
 fps = 30
 "#,
         pgm.path().display(),
@@ -210,6 +233,16 @@ fps = 30
             last_ts = f.timestamp;
             // 3 = CSI frame start.
             assert_eq!(f.chunk_u64(chunk::ID_TIMESTAMP_SOURCE), Some(3));
+        }
+
+        // The stream names its range and its matrix, and no primaries and no transfer.
+        for (name, value) in [
+            ("video_full_range_flag", 1),
+            ("matrix_coefficients", 5),
+            ("colour_primaries", 2),
+            ("transfer_characteristics", 2),
+        ] {
+            assert_eq!(header_field(got[0].data(), name), Some(value), "{name}");
         }
 
         // Each unit decodes alone, to a picture of the replay with flat chroma.

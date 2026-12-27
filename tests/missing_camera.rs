@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use gige_bridge::app::Bridge;
 use gige_bridge::client::{self, Controller, StreamReceiver};
 use gige_bridge::config::Config;
-use gige_bridge::gev::regs::{CameraStatus, feat};
+use gige_bridge::frame::CameraStatus;
+use gige_bridge::gev::regs::feat;
 
 use common::StopOnDrop;
 
@@ -38,17 +39,16 @@ fn a_missing_camera_keeps_its_channel_and_joins_when_it_appears() {
     fill(&there, 320, 240);
     let cfg = Config::parse(&format!(
         r#"
-interface = "lo"
 gvcp_bind = "127.0.0.1"
 gvcp_port = 0
 pacing = "userspace"
 stats_interval_s = 0
 [[camera]]
 channel = 0
-replay = "{}"
+replay = '{}'
 [[camera]]
 channel = 1
-replay = "{}"
+replay = '{}'
 "#,
         missing.display(),
         there.display()

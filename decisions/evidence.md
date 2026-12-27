@@ -21,3 +21,4 @@ accepted entry uses, or that a later measurement replaces, is in [historical.md]
 | [QN83](entries/QN83-how-steady-the-timestamp-latch-is.md) | The latch maps the clock with steps of 2 µs rms with two streams; its constant error is not known, at most 140 µs | evidence |
 | [Z3TW](entries/Z3TW-the-timestamp-latch-on-windows.md) | On Windows the timestamp latch has steps of 1 to 6 µs rms and a lowest round trip of 94 to 104 µs; its constant error is not known, at most approximately 50 µs | evidence |
 | [78A4](entries/78A4-the-aura-image-builds-on-windows.md) | `tools\build-aura-image.cmd` makes the signed Aura image from nothing on Windows 11 with Docker Desktop in 53 minutes; no board started it yet | evidence |
+| [14F0](entries/14F0-an-aura-stream-names-its-range-and-matrix.md) | An H.264 stream of the LuckFox Aura names full range and the BT.601 matrix, and no primaries and no transfer; its MPP library accepts the two keys | evidence |

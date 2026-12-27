@@ -20,6 +20,8 @@
 
 use std::collections::VecDeque;
 
+use crate::frame::TimestampSource;
+
 /// One SCR with the host facts of the block that carried it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockSample {
@@ -390,6 +392,79 @@ pub fn next_timestamp(last: u64, fallback: u64, recovered: Option<u64>) -> (u64,
     }
 }
 
+/// A recovered time that is older than this at the arrival of its frame is wrong.
+const MAX_AGE_NS: u64 = 2_000_000_000;
+
+/// Gives each frame of one UVC camera its start-of-exposure timestamp.
+pub struct FrameTimer {
+    /// The camera, for the log.
+    name: String,
+    clock: UvcClock,
+    model_offset_ns: i64,
+    fallback_latency_ns: u64,
+    last: u64,
+    reported: bool,
+}
+
+impl FrameTimer {
+    pub fn new(
+        name: String,
+        cfg: ClockConfig,
+        model_offset_ns: i64,
+        fallback_latency_ns: u64,
+    ) -> Self {
+        Self {
+            name,
+            clock: UvcClock::new(cfg),
+            model_offset_ns,
+            fallback_latency_ns,
+            last: 0,
+            reported: false,
+        }
+    }
+
+    /// Forgets the earlier stream: call it when streaming starts.
+    pub fn reset(&mut self) {
+        self.clock.reset();
+        self.last = 0;
+    }
+
+    pub fn add(&mut self, s: ClockSample) {
+        self.clock.add(s);
+    }
+
+    /// The timestamp of a frame, from its PTS. `system_ns` is the time that the operating system
+    /// gave the frame. The fallback is `fallback_latency_ns` before it.
+    pub fn timestamp(
+        &mut self,
+        pts: Option<u32>,
+        system_ns: u64,
+        arrival_ns: u64,
+    ) -> (u64, TimestampSource) {
+        let recovered = pts.and_then(|pts| self.clock.convert(pts));
+        let time = recovered
+            .map(|(host, _)| (host as i64 + self.model_offset_ns).max(0) as u64)
+            .filter(|t| *t <= arrival_ns && arrival_ns - t < MAX_AGE_NS);
+        let fallback = system_ns.saturating_sub(self.fallback_latency_ns);
+        let (ts, ok) = next_timestamp(self.last, fallback, time);
+        self.last = ts;
+        if let (true, false, Some((_, method))) = (ok, self.reported, recovered) {
+            self.reported = true;
+            log::info!(
+                "{}: UVC clock recovered ({method:?}), fitted rate {:?} Hz",
+                self.name,
+                self.clock.clock_hz()
+            );
+        }
+        let source = if ok {
+            TimestampSource::Recovered
+        } else {
+            TimestampSource::Fallback
+        };
+        (ts, source)
+    }
+}
+
 /// A simulated camera and host for the tests: a device clock with its own rate and drift, a USB
 /// bus clock, and transfer delays.
 #[cfg(test)]
@@ -497,6 +572,57 @@ mod tests {
             next_timestamp(5_000_000_000, 5_008_000_000, Some(1_000_000_000)),
             (5_008_000_000, false)
         );
+    }
+
+    /// A timer with the clock samples of a camera, and a PTS with its true time.
+    fn timer(model_offset_ns: i64) -> (FrameTimer, u64, u32) {
+        let cfg = ClockConfig::default();
+        let (clock, truth) = run(&mut base(7), cfg, 2);
+        let mut t = FrameTimer::new("test".into(), cfg, model_offset_ns, 30_000);
+        t.clock = clock;
+        let (true_ns, pts) = truth[truth.len() - 1];
+        (t, true_ns, pts)
+    }
+
+    #[test]
+    fn the_frame_timer_adds_the_model_offset_to_the_recovered_time() {
+        for offset in [0, 250_000, -250_000] {
+            let (mut t, truth, pts) = timer(offset);
+            let arrival = truth + 10_000_000;
+            let (ts, source) = t.timestamp(Some(pts), arrival, arrival);
+            assert_eq!(source, TimestampSource::Recovered);
+            let (recovered, _) = t.clock.convert(pts).unwrap();
+            assert_eq!(ts as i64, recovered as i64 + offset);
+        }
+    }
+
+    #[test]
+    fn the_frame_timer_refuses_a_recovered_time_that_cannot_be_right() {
+        // The time is after the arrival of the frame, or 2 s before it.
+        for arrival_after in [-5_000_000, 2_100_000_000] {
+            let (mut t, truth, pts) = timer(0);
+            let arrival = (truth as i64 + arrival_after) as u64;
+            let (ts, source) = t.timestamp(Some(pts), arrival, arrival);
+            assert_eq!(source, TimestampSource::Fallback);
+            assert_eq!(ts, arrival - 30_000);
+        }
+    }
+
+    #[test]
+    fn the_frame_timer_falls_back_to_the_system_time_and_its_timestamps_increase() {
+        let mut t = FrameTimer::new("test".into(), ClockConfig::default(), 0, 30_000);
+        // No PTS, and no clock samples for a PTS.
+        assert_eq!(
+            t.timestamp(None, 1_000_000, 1_500_000),
+            (970_000, TimestampSource::Fallback)
+        );
+        assert_eq!(
+            t.timestamp(Some(7), 1_000_000, 1_500_000),
+            (970_001, TimestampSource::Fallback)
+        );
+        // A new stream does not wait for the times of the stream before it.
+        t.reset();
+        assert_eq!(t.timestamp(None, 500_000, 500_000).0, 470_000);
     }
 
     #[test]

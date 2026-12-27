@@ -12,7 +12,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use super::{Camera, CameraInfo, Controls, StartParams};
-use crate::clock::monotonic_ns;
 use crate::encode::{EncodeParams, Encoder, Nv12Layout, Picture, PictureData};
 use crate::frame::{Frame, PayloadKind, TimestampSource};
 
@@ -28,6 +27,23 @@ pub struct RawFrame {
     pub gain: f64,
     /// When the bridge got the picture from the driver, in CLOCK_MONOTONIC nanoseconds.
     pub arrival_ns: u64,
+}
+
+impl RawFrame {
+    /// The frame with these facts and this data.
+    pub fn with_data(self, kind: PayloadKind, data: Vec<u8>) -> Frame {
+        Frame {
+            sequence: self.sequence,
+            kind,
+            data,
+            timestamp_ns: self.timestamp_ns,
+            timestamp_source: self.timestamp_source,
+            exposure_us: self.exposure_us,
+            gain: self.gain,
+            arrival_ns: self.arrival_ns,
+            uvc_debug: None,
+        }
+    }
 }
 
 /// A source of raw NV12 pictures.
@@ -71,28 +87,14 @@ impl EncodedCamera {
         }
     }
 
-    /// The name of the encoder, for logs.
-    pub fn encoder_name(&self) -> &'static str {
-        self.encoder.name()
-    }
-
     fn take_units(&mut self, units: Vec<crate::encode::Encoded>) {
         for u in units {
             // The encoders give the units in picture order, so the facts of the unit are the
             // oldest pending facts with its tag.
             while let Some(meta) = self.pending.pop_front() {
                 if meta.sequence == u.tag {
-                    self.ready.push_back(Frame {
-                        sequence: meta.sequence,
-                        kind: PayloadKind::H264,
-                        data: u.data,
-                        timestamp_ns: meta.timestamp_ns,
-                        timestamp_source: meta.timestamp_source,
-                        exposure_us: meta.exposure_us,
-                        gain: meta.gain,
-                        arrival_ns: meta.arrival_ns,
-                        uvc_debug: None,
-                    });
+                    self.ready
+                        .push_back(meta.with_data(PayloadKind::H264, u.data));
                     break;
                 }
                 log::warn!("the encoder gave no unit for frame {}", meta.sequence);
@@ -151,11 +153,6 @@ impl Camera for EncodedCamera {
         self.take_units(units);
         Ok(self.ready.pop_front())
     }
-}
-
-/// The time now, for a source that stamps a picture when it gets it.
-pub fn arrival_now() -> u64 {
-    monotonic_ns()
 }
 
 #[cfg(test)]
