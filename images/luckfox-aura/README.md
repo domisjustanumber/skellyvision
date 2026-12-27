@@ -108,6 +108,8 @@ cp /usr/share/gige-bridge/two-csi-cameras.toml /userdata/bridge.toml
 - To stop the bridge at each start, delete or rename the file.
 - The script starts the bridge again 5 s after it stops with an error.
 - The log of the bridge is in `/var/log/messages`.
+- Before you disconnect the supply, use `halt`. After `poweroff`, the board starts again immediately
+  ([ADR-T4K2](../../decisions/entries/T4K2-the-aura-starts-again-after-poweroff.md)).
 - The CSI cameras have fixed names: `/dev/csi0-video` and `/dev/csi0-sensor`, `/dev/csi1-video` and
   `/dev/csi1-sensor`.
 

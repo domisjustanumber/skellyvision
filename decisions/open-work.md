@@ -19,11 +19,6 @@ task. Delete an item when its work is done. The PR that closes an item records t
   Rockchip parts that the bridge does not need, and make the source files of the release.
 - A service on the device that gets new signed bundles from the GitHub releases and gives them to
   RAUC ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
-- Find why the Aura starts again after `poweroff`. With a computer on the USB-C port, it was back on USB
-  approximately 11 s after the command, in 4 of 4 tries. With no computer on that port, it answered a
-  ping again after 27 s, in 1 of 1 try. The Wi-Fi driver and `CONFIG_PANIC_TIMEOUT` are not the cause.
-  Look at the power chip (RK801) and its start when the supply is connected. `halt` stops the board, and
-  it stays stopped.
 - Test channels with `usb = "any"` with two USB cameras and a real move of a cable, on the Aura and on
   Windows ([ADR-H7MK](entries/H7MK-a-usb-camera-on-any-port.md)).
 
