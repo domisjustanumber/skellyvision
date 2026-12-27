@@ -95,7 +95,9 @@ The Y8 replay source (section 9) gives the same NV12 pictures from PGM files on 
 - The SPS names full range (`video_full_range_flag` 1) and the BT.601 matrix (`matrix_coefficients` 5). It
   names no primaries and no transfer ([ADR-TT2S](../decisions/entries/TT2S-the-h264-stream-names-its-range-and-matrix.md)).
 - GOP length is a GenICam feature, default 1 (all-intra).
-- Rate control: VBR, with a QP range and a highest bitrate. The highest bitrate is the lower of
+- Rate control: a QP range and a highest bitrate. With MPP, the bridge sets the QP of each frame, so
+  that the frame stays under its share of the highest bitrate
+  ([ADR-5V0M](../decisions/entries/5V0M-the-bridge-sets-the-qp-of-each-frame.md)). The highest bitrate is the lower of
   200 Mbit/s and the share of the stream of the 900 Mbit/s throughput limit.
 - Encoder back ends behind one interface:
   - MPP, the C library of Rockchip for its video codecs, with feature `rockchip`. The bridge loads
@@ -139,7 +141,7 @@ For a CSI source or a Y8 replay source:
   `BridgeEncoderGopLength` (default 1), `BridgeEncoderQpMin`, `BridgeEncoderQpMax` and
   `BridgeEncoderMaxBitrate` (bits per second). They can change only while the source does not
   acquire. `BridgeMeasuredBitrate` stays the measured bitrate.
-- The default QP range is 10 to 40 until step 2a measures better values.
+- The default QP range is 10 to 40.
 - `OffsetX` and `OffsetY` (step 3) can change only while the source does not acquire.
 - No trigger feature shows in GenICam until Phase 3.
 

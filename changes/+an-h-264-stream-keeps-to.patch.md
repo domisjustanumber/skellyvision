@@ -1,0 +1,1 @@
+An H.264 stream keeps to its bitrate limit with each frame. Before, the size of the frames went up and down over seconds, and the bridge lost frames when DeviceLinkThroughputLimit was near the bitrate of the streams.

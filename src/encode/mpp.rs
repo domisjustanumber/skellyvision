@@ -20,7 +20,7 @@ use anyhow::{Context, Result, bail};
 use libloading::Library;
 
 use super::h264::is_self_contained_idr;
-use super::{EncodeParams, Encoded, Encoder, FLAT_CHROMA, Picture, PictureData};
+use super::{EncodeParams, Encoded, Encoder, EncoderSettings, FLAT_CHROMA, Picture, PictureData};
 
 type MppCtx = *mut c_void;
 type MppHandle = *mut c_void;
@@ -52,7 +52,9 @@ const MPP_ENC_HEADER_MODE_EACH_IDR: c_int = 1;
 /// `MppEncSeiMode`: no SEI.
 const MPP_ENC_SEI_MODE_DISABLE: c_int = 0;
 /// `MppEncRcMode`: variable bitrate.
-const MPP_ENC_RC_MODE_VBR: i32 = 0;
+const MPP_ENC_RC_MODE_FIXQP: i32 = 2;
+/// `KEY_ENC_FRAME_QP` of `mpp_meta.h`: the QP of one frame.
+const KEY_ENC_FRAME_QP: u32 = u32::from_be_bytes(*b"frmq");
 /// The H.264 profile: High.
 const H264_PROFILE_HIGH: i32 = 100;
 
@@ -129,6 +131,8 @@ struct Mpp {
     frame_set_eos: unsafe extern "C" fn(MppHandle, u32),
     frame_set_pts: unsafe extern "C" fn(MppHandle, i64),
     frame_set_buffer: unsafe extern "C" fn(MppHandle, MppHandle),
+    frame_get_meta: unsafe extern "C" fn(MppHandle) -> MppHandle,
+    meta_set_s32: unsafe extern "C" fn(MppHandle, u32, i32) -> MppRet,
     packet_deinit: unsafe extern "C" fn(*mut MppHandle) -> MppRet,
     packet_get_pos: unsafe extern "C" fn(MppHandle) -> *mut c_void,
     packet_get_length: unsafe extern "C" fn(MppHandle) -> usize,
@@ -190,6 +194,8 @@ impl Mpp {
             frame_set_eos: sym!("mpp_frame_set_eos"),
             frame_set_pts: sym!("mpp_frame_set_pts"),
             frame_set_buffer: sym!("mpp_frame_set_buffer"),
+            frame_get_meta: sym!("mpp_frame_get_meta"),
+            meta_set_s32: sym!("mpp_meta_set_s32"),
             packet_deinit: sym!("mpp_packet_deinit"),
             packet_get_pos: sym!("mpp_packet_get_pos"),
             packet_get_length: sym!("mpp_packet_get_length"),
@@ -245,7 +251,7 @@ pub fn config_values(p: &EncodeParams) -> Vec<(&'static str, i32, bool)> {
         // Firefox takes a wrong matrix when the stream also names them.
         ("prep:colorrange", MPP_FRAME_RANGE_JPEG, false),
         ("prep:colorspace", MPP_FRAME_SPC_BT470BG, false),
-        ("rc:mode", MPP_ENC_RC_MODE_VBR, true),
+        ("rc:mode", MPP_ENC_RC_MODE_FIXQP, true),
         ("rc:bps_target", bps, true),
         ("rc:bps_max", bps, true),
         ("rc:bps_min", bps / 16, true),
@@ -257,7 +263,7 @@ pub fn config_values(p: &EncodeParams) -> Vec<(&'static str, i32, bool)> {
         ("rc:fps_out_denom", 1000, true),
         ("rc:gop", s.gop as i32, true),
         ("rc:drop_mode", 0, false),
-        ("rc:qp_init", ((s.qp_min + s.qp_max) / 2) as i32, true),
+        ("rc:qp_init", first_qp(&s) as i32, true),
         ("rc:qp_min", s.qp_min as i32, true),
         ("rc:qp_max", s.qp_max as i32, true),
         ("rc:qp_min_i", s.qp_min as i32, true),
@@ -270,6 +276,30 @@ pub fn config_values(p: &EncodeParams) -> Vec<(&'static str, i32, bool)> {
     ]
 }
 
+/// The QP of the first frame.
+fn first_qp(s: &EncoderSettings) -> u32 {
+    (s.qp_min + s.qp_max) / 2
+}
+
+/// The QP of the next frame, from the size of the last one (ADR-5V0M). The rate control of MPP is not
+/// used: it corrects over seconds, so the frames swing between a fraction and several times the limit.
+/// The size doubles for each 6 steps of QP down, or less.
+fn next_qp(qp: u32, bytes: usize, params: &EncodeParams) -> u32 {
+    let s = &params.settings;
+    let limit = s.max_bitrate_bps as f64 / 8.0 / params.fps.max(1.0);
+    let steps = 6.0 * (bytes.max(1) as f64 / limit).log2();
+    let next = if steps > 0.0 {
+        qp as f64 + steps.ceil()
+    } else if steps < -3.0 {
+        // Half of the way, because one step can add much more than its nominal 12 %: up to 60 % for
+        // the noise of a dark picture. With a smaller gap, the QP goes up and down for each frame.
+        qp as f64 + (steps / 2.0).ceil()
+    } else {
+        qp as f64
+    };
+    next.clamp(s.qp_min as f64, s.qp_max as f64) as u32
+}
+
 /// One MPP encoder context.
 struct Session {
     ctx: MppCtx,
@@ -280,6 +310,7 @@ struct Session {
     /// The imported DMA buffers, by file descriptor.
     imported: HashMap<i32, MppHandle>,
     params: EncodeParams,
+    qp: u32,
     warned_form: bool,
 }
 
@@ -323,7 +354,11 @@ impl MppEncoder {
                 group: std::ptr::null_mut(),
                 cpu_buffer: std::ptr::null_mut(),
                 imported: HashMap::new(),
-                params: *p,
+                params: EncodeParams {
+                    settings: p.settings.clamped(),
+                    ..*p
+                },
+                qp: first_qp(&p.settings.clamped()),
                 warned_form: false,
             };
             let r = (|| -> Result<()> {
@@ -497,6 +532,12 @@ impl Encoder for MppEncoder {
             (m.frame_set_eos)(frame, 0);
             (m.frame_set_pts)(frame, picture.tag as i64);
             (m.frame_set_buffer)(frame, buffer);
+            let meta = (m.frame_get_meta)(frame);
+            let set = (m.meta_set_s32)(meta, KEY_ENC_FRAME_QP, s.qp as i32);
+            if set != MPP_OK {
+                (m.frame_deinit)(&mut frame);
+                Self::check(set, "set the QP of a frame")?;
+            }
             let put = ((*s.api).encode_put_frame)(s.ctx, frame);
             (m.frame_deinit)(&mut frame);
             Self::check(put, "encode_put_frame")?;
@@ -514,6 +555,7 @@ impl Encoder for MppEncoder {
             (m.packet_deinit)(&mut packet);
             data
         };
+        s.qp = next_qp(s.qp, data.len(), &s.params);
         if s.params.settings.gop == 1 && !s.warned_form && !is_self_contained_idr(&data) {
             log::warn!("MPP gave a unit that is not SPS, PPS and IDR; check the header mode");
             s.warned_form = true;
@@ -545,7 +587,7 @@ impl Drop for MppEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encode::{EncoderSettings, Nv12Layout};
+    use crate::encode::Nv12Layout;
 
     #[test]
     fn levels_follow_the_macroblock_rate() {
@@ -578,6 +620,46 @@ mod tests {
         assert_eq!(get("rc:fps_in_num"), 120_000);
         assert_eq!(get("rc:bps_max"), 200_000_000);
         assert_eq!((get("rc:qp_min_i"), get("rc:qp_max_i")), (10, 40));
+    }
+
+    #[test]
+    fn the_qp_brings_the_frames_under_the_limit_and_then_stays() {
+        let params = |bitrate: u64| EncodeParams {
+            layout: Nv12Layout::new(1280, 800, 1280),
+            fps: 120.0,
+            settings: EncoderSettings {
+                max_bitrate_bps: bitrate,
+                ..EncoderSettings::default()
+            },
+        };
+        // A size doubles for each `steps` of QP down. The limits are 21, 42 and 208 kB.
+        for steps in [3.0, 4.5, 6.0, 9.0] {
+            for bitrate in [20_000_000, 40_000_000, 200_000_000] {
+                let p = params(bitrate);
+                let limit = bitrate as f64 / 8.0 / 120.0;
+                let size = |qp: u32| 80_000.0 * 2f64.powf((25.0 - qp as f64) / steps);
+                let mut qps = vec![25];
+                for _ in 0..40 {
+                    let qp = *qps.last().unwrap();
+                    qps.push(next_qp(qp, size(qp) as usize, &p));
+                }
+                let end = qps[40];
+                assert!(
+                    qps[20..].iter().all(|&q| q == end),
+                    "{steps} {bitrate}: {qps:?}"
+                );
+                assert!(
+                    size(end) <= limit || end == 40,
+                    "{steps} {bitrate}: {qps:?}"
+                );
+                assert!(
+                    size(end) > limit / 2.0 || end == 10,
+                    "{steps} {bitrate}: {qps:?}"
+                );
+            }
+        }
+        assert_eq!(next_qp(40, 1_000_000, &params(20_000_000)), 40);
+        assert_eq!(next_qp(10, 0, &params(20_000_000)), 10);
     }
 
     /// Runs only where MPP is installed, for example on the Aura.
