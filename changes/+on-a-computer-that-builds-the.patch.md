@@ -1,0 +1,1 @@
+On a computer that builds the LuckFox Aura image, a later build with another signing key now puts the new certificate in the image. Before, the image kept the old certificate and refused its own update bundle.

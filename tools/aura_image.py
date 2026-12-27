@@ -11,12 +11,11 @@ needs:
 - the parts of `kernel/` for the CSI cameras: the sensor driver over the one of the SDK, its line in
   the kernel fragment, and its device tree files, which the board DTS includes at its end;
 - the lines of `images/luckfox-aura/buildroot.config` at the end of the LuckFox Buildroot defconfig;
-- a staged overlay with the files of `images/luckfox-aura/overlay`, the `gige-bridge` program,
-  the RAUC keyring and the release label;
-- the files of `images/luckfox-aura/overlay` a second time, in the last overlay of the SDK. The
-  packaging step of the SDK writes some files after Buildroot, for example `S21appinit`. The SDK
-  skips `RK_POST_OVERLAY` when it has more than one name, so one folder holds the files of the
-  LuckFox overlays and then the files of this repository;
+- the last overlay of the SDK, with the files of the LuckFox overlays, the files of
+  `images/luckfox-aura/overlay`, the `gige-bridge` program, the RAUC keyring and the release label.
+  The SDK copies it in each build, after the packaging step that writes some files itself, for
+  example `S21appinit`. It is one folder, because the SDK skips `RK_POST_OVERLAY` when it has more
+  than one name;
 - the option `-all-root` in the squashfs script of the SDK, so each file has the owner root.
 
 The tool prints the name of the new BoardConfig. Give it to `./build.sh lunch`.
@@ -27,7 +26,6 @@ from __future__ import annotations
 import argparse
 import re
 import shutil
-import stat
 import sys
 from pathlib import Path
 
@@ -115,40 +113,15 @@ def find_sdk_root(path: Path) -> Path:
     return found[0]
 
 
-def find_base_config(sdk: Path, name: str | None = None) -> Path:
-    """Return the LuckFox BoardConfig for eMMC and Buildroot.
-
-    With `name`, return the BoardConfig with that file name. Else return the one BoardConfig that
-    sets RK_BOOT_MEDIUM=emmc and does not set another root file system than Buildroot.
-    """
-    configs = sorted(
-        p
-        for p in (sdk / "project" / "cfg").rglob("BoardConfig*.mk")
-        if p.name != BOARD_CONFIG_NAME
-    )
-    if name:
-        named = [p for p in configs if p.name == name]
-        if len(named) != 1:
-            raise PrepareError(
-                f"BoardConfig {name} not found; there are: {[p.name for p in configs]}"
-            )
-        return named[0]
-    matches = []
-    for path in configs:
-        values = parse_exports(path.read_text(errors="replace"))
-        if values.get("RK_BOOT_MEDIUM") != "emmc":
-            continue
-        if values.get("LF_TARGET_ROOTFS", "buildroot") != "buildroot":
-            continue
-        matches.append(path)
-    if len(matches) != 1:
+def find_base_config(sdk: Path, name: str) -> Path:
+    """Return the LuckFox BoardConfig with the file name `name`."""
+    configs = sorted((sdk / "project" / "cfg").rglob("BoardConfig*.mk"))
+    named = [p for p in configs if p.name == name]
+    if len(named) != 1:
         raise PrepareError(
-            "expected one eMMC Buildroot BoardConfig, found "
-            f"{[str(p.relative_to(sdk)) for p in matches] or 'none'}; "
-            f"all BoardConfigs: {[str(p.relative_to(sdk)) for p in configs]}. "
-            "Give one with --base-config."
+            f"BoardConfig {name} not found; there are: {[p.name for p in configs]}"
         )
-    return matches[0]
+    return named[0]
 
 
 def _partition_name(item: str) -> str:
@@ -248,8 +221,11 @@ def append_block(
     )
 
 
-def stage_post_overlay(overlays: Path, names: str, ours: Path) -> Path:
-    """Make the one overlay that the SDK copies last: the LuckFox overlays, then `ours`."""
+def stage_overlay(
+    overlays: Path, names: str, ours: Path, bridge: Path, keyring: Path, label: str
+) -> None:
+    """Make the one overlay that the SDK copies last: the LuckFox overlays, then `ours`, the
+    program, the keyring and the release label."""
     sources = [overlays / name for name in names.split()]
     for source in sources:
         if not source.is_dir():
@@ -259,23 +235,11 @@ def stage_post_overlay(overlays: Path, names: str, ours: Path) -> Path:
         shutil.rmtree(dest)
     for source in [*sources, ours]:
         shutil.copytree(source, dest, symlinks=True, dirs_exist_ok=True)
-    return dest
-
-
-def stage_overlay(
-    source: Path, dest: Path, bridge: Path, keyring: Path, label: str
-) -> None:
-    """Copy the overlay to `dest` and add the program, the keyring and the release label."""
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(source, dest, symlinks=True)
     program = dest / "usr" / "bin" / "gige-bridge"
     program.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(bridge, program)
-    program.chmod(program.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    ring = dest / "etc" / "rauc" / "keyring.pem"
-    ring.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(keyring, ring)
+    shutil.copyfile(bridge, program)
+    program.chmod(0o755)
+    shutil.copyfile(keyring, dest / "etc" / "rauc" / "keyring.pem")
     (dest / "etc" / "skellyvision-release").write_text(label + "\n")
 
 
@@ -341,8 +305,7 @@ def prepare(
     bridge: Path,
     keyring: Path,
     label: str,
-    overlay_dest: Path,
-    base_name: str | None = None,
+    base_name: str,
     kernel_parts: Path = Path("kernel"),
 ) -> Path:
     """Change the SDK as the module docstring says. Return the path of the new BoardConfig."""
@@ -356,8 +319,13 @@ def prepare(
         render_board_config(base_text, (image_dir / "board.mk").read_text())
     )
 
-    stage_post_overlay(
-        base.parent / "overlay", values.get("RK_POST_OVERLAY", ""), image_dir / "overlay"
+    stage_overlay(
+        base.parent / "overlay",
+        values.get("RK_POST_OVERLAY", ""),
+        image_dir / "overlay",
+        bridge,
+        keyring,
+        label,
     )
     make_root_the_owner(sdk / SQUASHFS_SCRIPT)
 
@@ -371,14 +339,11 @@ def prepare(
     )
     dts = add_camera_parts(kernel, kernel_parts, values.get("RK_KERNEL_DTS", ""))
 
-    stage_overlay(image_dir / "overlay", overlay_dest, bridge, keyring, label)
     defconfig = values.get("RK_BUILDROOT_DEFCONFIG") or DEFAULT_BUILDROOT_DEFCONFIG
     paths = _defconfig_paths(sdk, defconfig)
     if not paths:
         raise PrepareError(f"Buildroot defconfig {defconfig} not found in the SDK")
-    block = (
-        image_dir / "buildroot.config"
-    ).read_text() + f'BR2_ROOTFS_OVERLAY="{overlay_dest.resolve()}"\n'
+    block = (image_dir / "buildroot.config").read_text()
     for path in paths:
         path.write_text(append_block(path.read_text(), block))
 
@@ -415,10 +380,9 @@ def main(argv: list[str] | None = None) -> int:
         "--label", required=True, help="the release label, for example 0.1.0+gabc1234"
     )
     parser.add_argument(
-        "--overlay-dest", type=Path, required=True, help="where to stage the overlay"
-    )
-    parser.add_argument(
-        "--base-config", help="the file name of the LuckFox BoardConfig to start from"
+        "--base-config",
+        required=True,
+        help="the file name of the LuckFox BoardConfig to start from",
     )
     args = parser.parse_args(argv)
     try:
@@ -428,7 +392,6 @@ def main(argv: list[str] | None = None) -> int:
             args.bridge,
             args.keyring,
             args.label,
-            args.overlay_dest,
             args.base_config,
             args.kernel_parts,
         )

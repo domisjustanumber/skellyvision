@@ -28,7 +28,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from aura_image import BOARD_CONFIG_NAME, POST_OVERLAY, PrepareError, find_sdk_root
+from aura_image import BOARD_CONFIG_NAME, PrepareError, find_sdk_root
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE_DIR = Path("images/luckfox-aura")
@@ -252,20 +252,11 @@ class Builder:
         self.container(
             *["python3", "tools/aura_image.py", "--sdk", self.inside(sdk)],
             *["--bridge", self.inside(program), "--keyring", "/keys/cert.pem"],
-            *["--label", self.label, "--overlay-dest", MOUNT / "overlay"],
-            *["--base-config", BASE_CONFIG],
+            *["--label", self.label, "--base-config", BASE_CONFIG],
             cwd=Path("/repo"),
             stdout=subprocess.DEVNULL,
         )
-        # Buildroot puts the program and the label in the image, and it does not run in each build.
-        # So the overlay that the SDK copies last has them too.
         board = next((sdk / "project" / "cfg").rglob(BOARD_CONFIG_NAME))
-        overlay = board.parent / "overlay" / POST_OVERLAY
-        (overlay / "usr/bin").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(program, overlay / "usr/bin/gige-bridge")
-        (overlay / "usr/bin/gige-bridge").chmod(0o755)
-        (overlay / "etc").mkdir(exist_ok=True)
-        (overlay / "etc/skellyvision-release").write_text(f"{self.label}\n")
         # The menu of build.sh makes this link.
         link = sdk / ".BoardConfig.mk"
         link.unlink(missing_ok=True)
@@ -291,6 +282,20 @@ class Builder:
             misc.truncate(1 << 20)
         self.logged("build-updateimg", "./build.sh", "updateimg", cwd=self.inside(sdk))
         stamp.write_text(json.dumps(new))
+
+    def stale_files(self, root: Path) -> list[str]:
+        """Return which of the label, the program and the certificate the extracted image does not
+        have as in this build. A device with an old certificate refuses the bundle."""
+        wanted = {
+            "label": ("etc/skellyvision-release", f"{self.label}\n".encode()),
+            "program": ("usr/bin/gige-bridge", (self.work / "gige-bridge").read_bytes()),
+            "certificate": ("etc/rauc/keyring.pem", (self.keys / "cert.pem").read_bytes()),
+        }
+        return [
+            name
+            for name, (path, data) in wanted.items()
+            if not (root / path).is_file() or (root / path).read_bytes() != data
+        ]
 
     def check(self, sdk: Path) -> None:
         say("Check the image")
@@ -321,10 +326,8 @@ class Builder:
         self.container(*unpack, stdout=subprocess.DEVNULL)
         tool = ROOT / "tools/check_image_rootfs.py"
         run([sys.executable, tool, owners, files, image / "overlay"])
-        if (files / "etc/skellyvision-release").read_text().strip() != self.label:
-            raise BuildError("the image does not have the label of this build")
-        if (files / "usr/bin/gige-bridge").read_bytes() != (self.work / "gige-bridge").read_bytes():
-            raise BuildError("the image does not have the program of this build")
+        if stale := self.stale_files(files):
+            raise BuildError(f"the image does not have the {' and the '.join(stale)} of this build")
         shutil.rmtree(files)
 
     def package(self, sdk: Path) -> Path:
