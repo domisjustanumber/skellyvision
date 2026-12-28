@@ -8,6 +8,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import tomllib
 import zlib
@@ -178,6 +179,9 @@ def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
         sdk / "sysdrv/tools/board/buildroot/luckfox_64bit_defconfig"
     ).read_text()
     assert "BR2_PACKAGE_RAUC=y" in defconfig
+    for name in ai.BOARD_FILES:
+        copy = board.parent / f"{ai.BOARD_FILE_PREFIX}{name}"
+        assert copy.read_bytes() == (IMAGE_DIR / name).read_bytes()
     # A second run gives the same result, and the defconfig keeps one block.
     _prepare(tmp_path, "certificate", "0.1.0+gabc1234")
     defconfig = (
@@ -516,23 +520,103 @@ while :; do sleep 0.05; done""",
     assert len((tmp_path / "calls").read_text().splitlines()) == 1
 
 
-@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
-def test_module_script_runs_in_its_folder(shell: list[str], tmp_path: Path) -> None:
-    ko = tmp_path / "ko"
-    ko.mkdir()
-    firmware = tmp_path / "run" / "firmware"
-    (ko / "insmod_ko.sh").write_text(f"pwd >out\ntouch {firmware}/wifi.bin\n")
+WIFI_FILES = [
+    f"SWT6621S_{name}.bin" for name in ("DRAM_SDIO", "IRAM_SDIO", "NV_SDIO_ALONE", "SEEKWAVE_R00000")
+]
+
+
+def _start_modules(shell: list[str], tmp_path: Path) -> list[str]:
+    """Run S21appinit with programs that only write their names. Return the modules it loaded."""
+    bin_dir, log = tmp_path / "bin", tmp_path / "log"
+    bin_dir.mkdir(exist_ok=True)
+    log.write_text("")
+    for name, body in [
+        ("insmod", f'echo "${{1##*/}}" >>"{log}"'),
+        ("wpa_supplicant", f'echo wpa >>"{log}"'),
+        ("logger", f'cat >"{tmp_path}/said"; echo end >>"{log}"'),
+    ]:
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    uevent = tmp_path / "sys" / "bus" / "sdio" / "devices" / "mmc1" / "uevent"
+    uevent.parent.mkdir(parents=True, exist_ok=True)
+    uevent.write_text("DRIVER=x\nSDIO_ID=1FFE:6621\n")
     env = {
         **os.environ,
-        "APP_ROOTS": f"{tmp_path}/none {ko}",
-        "FIRMWARE_DIR": str(firmware),
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "KO_DIR": str(tmp_path / "ko"),
+        "WIFI_FIRMWARE": str(tmp_path / "firmware"),
+        "FIRMWARE_DIR": str(tmp_path / "run"),
+        "WPA_CONFIG": str(tmp_path / "wpa.conf"),
+        "SYS": str(tmp_path / "sys"),
+        "WIFI_WAIT": "0",
     }
     script = INIT_DIR / "S21appinit"
-    subprocess.run([*shell, str(script), "start"], env=env, check=True)
-    assert (ko / "out").read_text().strip() == str(ko)
-    assert (firmware / "wifi.bin").is_file()
-    env["APP_ROOTS"] = str(tmp_path / "none")
-    subprocess.run([*shell, str(script), "start"], env=env, check=True)
+    subprocess.run([*shell, str(script), "start"], env=env, check=True, timeout=10)
+    _wait_for(lambda: "end" in log.read_text())
+    return log.read_text().split()[:-1]
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_wifi_starts_only_with_each_firmware_file(shell: list[str], tmp_path: Path) -> None:
+    """With no firmware, the driver stops the kernel."""
+    firmware = tmp_path / "firmware"
+    firmware.mkdir()
+    (tmp_path / "wpa.conf").touch()
+    for name in WIFI_FILES:
+        assert _start_modules(shell, tmp_path) == ["kmpp.ko"]
+        assert name in (tmp_path / "said").read_text()
+        (firmware / name).write_text("firmware")
+    loaded = _start_modules(shell, tmp_path)
+    assert loaded[0] == "kmpp.ko" and loaded[-2:] == ["skwbt.ko", "wpa"]
+    kept = (IMAGE_DIR / "oem-files.txt").read_text().split()
+    assert {f"usr/ko/{m}" for m in loaded[:-1]} == {f for f in kept if f.endswith(".ko")}
+    assert (tmp_path / "run" / "SWT6621S_NV_SDIO.bin").read_text() == "firmware"
+    assert not (firmware / ".loading").exists()
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_wifi_is_off_in_one_start_after_the_driver_stopped_the_kernel(
+    shell: list[str], tmp_path: Path
+) -> None:
+    firmware = tmp_path / "firmware"
+    firmware.mkdir()
+    for name in WIFI_FILES:
+        (firmware / name).write_text("firmware")
+    (firmware / ".loading").touch()
+    assert _start_modules(shell, tmp_path) == ["kmpp.ko"]
+    assert "last start stopped" in (tmp_path / "said").read_text()
+    assert "swt6621s_wifi.ko" in _start_modules(shell, tmp_path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the SDK runs the script on Linux")
+def test_only_the_files_of_the_list_stay(tmp_path: Path) -> None:
+    board = tmp_path / "board"
+    board.mkdir()
+    for name in ai.BOARD_FILES:
+        shutil.copyfile(IMAGE_DIR / name, board / f"{ai.BOARD_FILE_PREFIX}{name}")
+    kept = (IMAGE_DIR / "oem-files.txt").read_text().split()
+    dirs = {
+        "RK_PROJECT_PACKAGE_OEM_DIR": tmp_path / "oem",
+        "RK_PROJECT_PACKAGE_ROOTFS_DIR": tmp_path / "root",
+        "RK_PROJECT_PACKAGE_USERDATA_DIR": tmp_path / "userdata",
+        "RK_PROJECT_PATH_MEDIA": tmp_path / "media",
+    }
+    gone = ["oem/usr/lib/librknnrt.so", "oem/usr/share/a file.json", "root/usr/bin/rkwifi_server"]
+    gone += ["root/oem/usr/lib/librockit.so", "userdata/test.sh", "media/install_to_userdata/test.sh"]
+    stay = [*(f"oem/{f}" for f in kept), "root/usr/bin/wpa_supplicant"]
+    for name in [*gone, *stay]:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    # The SDK has links between the names of the library.
+    link = dirs["RK_PROJECT_PACKAGE_OEM_DIR"] / "usr/lib/librga.so"
+    link.symlink_to("librga.so.2")
+    script = board / ai.parse_exports((IMAGE_DIR / "board.mk").read_text())["RK_PRE_BUILD_OEM_SCRIPT"]
+    env = {**os.environ, **{k: str(v) for k, v in dirs.items()}}
+    subprocess.run(["bash", str(script)], env=env, check=True)
+    assert [f for f in gone if (tmp_path / f).exists()] == []
+    assert [f for f in stay if not (tmp_path / f).exists()] == []
+    assert not link.is_symlink()
+    assert not (tmp_path / "oem/usr/share").exists()
 
 
 WATCHDOG_SCRIPT = INIT_DIR / "S03watchdog"

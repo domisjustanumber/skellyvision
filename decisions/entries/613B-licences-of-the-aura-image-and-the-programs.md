@@ -1,7 +1,7 @@
 # 613B — Licences of the Aura image and of the programs, before the first release
 
-**Status:** accepted, 2026-12-27 (user; rule 1 is built, rules 2 to 4 are open work). It is not absorbed: no
-normative document covers the image of the Aura.
+**Status:** superseded by [QVN7](QVN7-the-user-adds-the-parts-with-no-licence.md), 2026-12-28. It was accepted on
+2026-12-27 (user; rule 1 is built, rules 2 to 4 are open work).
 
 ## Decision
 

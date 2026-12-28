@@ -1,0 +1,1 @@
+The LuckFox Aura image has no firmware for the Wi-Fi and Bluetooth chip, because no licence permits a copy. To use Wi-Fi, put the firmware of the LuckFox SDK in `/userdata/firmware`. An update keeps it.

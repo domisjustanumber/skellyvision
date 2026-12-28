@@ -15,3 +15,9 @@ export RK_BUILD_APP_TO_OEM_PARTITION=n
 # a value of "n" is on, so these values are empty.
 export RK_ENABLE_OTA=
 export RK_ENABLE_RECOVERY=
+
+# The script that leaves out the parts of the SDK that the bridge does not need (leave-out.sh).
+export RK_PRE_BUILD_OEM_SCRIPT=skellyvision-leave-out.sh
+# With a model name here, the SDK links the AI model after that script.
+export RK_NPU_MODEL=
+export RK_AUDIO_MODEL=

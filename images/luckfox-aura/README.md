@@ -76,6 +76,10 @@ system in WSL is not necessary. The first build took 53 minutes on one Windows 1
   - The program `gige-bridge` is in `/usr/bin`. The image starts it
     ([section Start the bridge](#start-the-bridge)).
   - The demo camera program `rkipc` of LuckFox does not start, because it takes the CSI cameras.
+- Only the parts of the SDK that the bridge needs, and that have a licence
+  ([ADR-QVN7](../../decisions/entries/QVN7-the-user-adds-the-parts-with-no-licence.md)). The file `oem-files.txt`
+  lists the files of the folder `/oem`, and `leave-out.sh` removes the others. The MIT licence of this repository
+  covers only the code of this repository. Each other part keeps its own licence.
 - The kernel has an OV9281 camera on each of the two CSI connectors.
 - The kernel has traffic control and the fq qdisc, for packet pacing
   ([section Packet pacing](#packet-pacing)).
@@ -125,6 +129,23 @@ cp /usr/share/gige-bridge/default.toml /userdata/bridge.toml
   ([ADR-T4K2](../../decisions/entries/T4K2-the-aura-starts-again-after-poweroff.md)).
 - The CSI cameras have fixed names: `/dev/csi0-video` and `/dev/csi0-sensor`, `/dev/csi1-video` and
   `/dev/csi1-sensor`.
+
+## Wi-Fi
+
+The image has the drivers of the Wi-Fi and Bluetooth chip, but not its firmware. No licence was found that
+permits a copy of it. Without the firmware, Wi-Fi and Bluetooth are off. To turn them on:
+
+1. Get the SDK of the Aura from LuckFox. Read its terms.
+2. Copy the files of its folder `sysdrv/drv_ko/wifi/vs6621/firmware/SDIO-Firmware` to `/userdata/firmware` on the
+   device, for example with `scp`.
+3. Write the name and the password of your network in `/userdata/wpa_supplicant.conf`.
+4. Restart the device.
+
+- An update keeps these files. Do not share an image or a copy of the data partition that has them.
+- The driver stops the kernel when a file has a fault. The next start then has no Wi-Fi, and the start after
+  that one tries again. To stop this, delete the folder `/userdata/firmware`.
+- The messages are in `/var/log/messages`, with the name `wifi`.
+- Use the Ethernet cable for the streams.
 
 ## Packet pacing
 
@@ -237,6 +258,8 @@ The CI build does not test the image on an Aura. Check these items on the first 
 - While the bridge streams large frames, `tc -s qdisc show dev eth0` shows no `flows_plimit` drops.
 - With no `/userdata/bridge.toml`, both CSI cameras and a USB camera stream after a start with no manual
   step. The board also starts with one CSI camera or none.
-- The Wi-Fi, camera and media modules of LuckFox load with the changed kernel.
+- `lsmod` shows `kmpp`. With no `/userdata/firmware`, it shows no Wi-Fi module, and the board does not start
+  again by itself.
+- With the firmware in `/userdata/firmware`, `iw dev wlan0 scan` finds networks.
 - SSH works, and its host keys stay the same after an update.
 - The root password is the LuckFox default. Set a new one before the devices go out.

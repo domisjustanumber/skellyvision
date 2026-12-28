@@ -1,31 +1,68 @@
 #!/bin/sh
-# Replaces the LuckFox script of the same name. The LuckFox script loads the kernel modules of the
-# board and starts the demo camera program rkipc with its web server. rkipc takes the CSI cameras,
-# so this script loads the modules only.
+# Replaces the LuckFox script of the same name. The LuckFox script loads the modules of the board and
+# starts the demo camera program rkipc, which takes the CSI cameras. This script loads the module of the
+# video encoder. When the user added the firmware of the Wi-Fi chip, it also starts Wi-Fi and Bluetooth.
 #
-# The module script copies the Wi-Fi firmware to /lib/firmware. The root file system is read-only,
-# so /lib/firmware is a link to a folder in /run. With no firmware, the Wi-Fi driver stops the
-# kernel about 10 s after the start.
+# The image has no firmware, because its licence does not permit a copy (ADR-QVN7). With no firmware, the
+# Wi-Fi driver stops the kernel about 10 s after the start, so the script checks the files first. A file
+# with a fault can also stop the kernel. So the script makes a mark before it loads the driver, and
+# removes the mark 30 s later. When it finds a mark, it does not load the driver in this start.
 #
-# APP_ROOTS changes the folders to look in, and FIRMWARE_DIR the firmware folder, for tests.
+# KO_DIR, WIFI_FIRMWARE, FIRMWARE_DIR, WPA_CONFIG, SYS and WIFI_WAIT change the paths and the time, for tests.
 
-APP_ROOTS="${APP_ROOTS:-/oem/usr/ko /ko /usr/ko}"
+KO_DIR="${KO_DIR:-/oem/usr/ko}"
+WIFI_FIRMWARE="${WIFI_FIRMWARE:-/userdata/firmware}"
+# The root file system is read-only, so /lib/firmware is a link to this folder.
 FIRMWARE_DIR="${FIRMWARE_DIR:-/run/firmware}"
+WPA_CONFIG="${WPA_CONFIG:-/userdata/wpa_supplicant.conf}"
+SYS="${SYS:-/sys}"
+WIFI_WAIT="${WIFI_WAIT:-30}"
+MARK="$WIFI_FIRMWARE/.loading"
 
-load_modules() {
-	for dir in $APP_ROOTS; do
-		[ -f "$dir/insmod_ko.sh" ] || continue
-		echo "modules: $dir/insmod_ko.sh"
-		(cd "$dir" && sh ./insmod_ko.sh) || echo "modules: the script failed" >&2
-		return
+load_encoder() {
+	# The camera ports drop a camera that is not ready, as in the LuckFox script.
+	for port in video_rkcif video_rkisp; do
+		file="$SYS/module/$port/parameters/clr_unready_dev"
+		[ ! -e "$file" ] || echo 1 >"$file"
 	done
-	echo "modules: no insmod_ko.sh" >&2
+	insmod "$KO_DIR/kmpp.ko" || echo "modules: kmpp.ko did not load" >&2
+}
+
+start_wifi() {
+	grep -qs "SDIO_ID=1FFE:6621" "$SYS"/bus/sdio/devices/*/uevent || return 0
+	for name in DRAM_SDIO IRAM_SDIO NV_SDIO_ALONE SEEKWAVE_R00000; do
+		if [ ! -s "$WIFI_FIRMWARE/SWT6621S_$name.bin" ]; then
+			echo "wifi: off, no $WIFI_FIRMWARE/SWT6621S_$name.bin"
+			return 0
+		fi
+	done
+	if [ -e "$MARK" ]; then
+		rm -f "$MARK"
+		echo "wifi: off in this start, because the last start stopped while the driver loaded" >&2
+		return 0
+	fi
+	touch "$MARK" && sync
+	cp "$WIFI_FIRMWARE"/* "$FIRMWARE_DIR"/
+	[ -f "$FIRMWARE_DIR/SWT6621S_NV_SDIO.bin" ] ||
+		cp "$FIRMWARE_DIR/SWT6621S_NV_SDIO_ALONE.bin" "$FIRMWARE_DIR/SWT6621S_NV_SDIO.bin"
+	for module in cfg80211 libarc4 mac80211 ctr ccm aes_generic skw_sdio_lite swt6621s_wifi skwbt; do
+		insmod "$KO_DIR/$module.ko" || echo "wifi: $module.ko did not load" >&2
+		# The chip needs time after its driver starts.
+		case "$module" in skw_sdio_lite | swt6621s_wifi) sleep 0.2 ;; esac
+	done
+	# dhcpcd gets the address.
+	if [ -f "$WPA_CONFIG" ]; then
+		wpa_supplicant -B -i wlan0 -c "$WPA_CONFIG" || echo "wifi: wpa_supplicant did not start" >&2
+	fi
+	sleep "$WIFI_WAIT"
+	rm -f "$MARK"
 }
 
 case "$1" in
 start)
 	mkdir -p "$FIRMWARE_DIR"
-	load_modules
+	load_encoder
+	start_wifi </dev/null 2>&1 | logger -t wifi >/dev/null 2>&1 &
 	;;
 stop | restart | reload) ;;
 *)

@@ -103,10 +103,20 @@ def test_the_label_of_the_command_line_wins(
 
 
 def test_a_missing_file_in_the_image_is_found() -> None:
-    lines = [f"-rwxr-xr-x 0/0 9 2026-12-22 10:00 squashfs-root/{f}" for f in bai.REQUIRED_FILES]
+    oem = ["usr/ko/kmpp.ko"]
+    files = [*bai.REQUIRED_FILES, "oem/usr/ko/kmpp.ko"]
+    lines = [f"-rwxr-xr-x 0/0 9 2026-12-22 10:00 squashfs-root/{f}" for f in files]
     lines[0] = "lrwxrwxrwx 0/0 9 2026-12-22 10:00 squashfs-root/sbin/tc -> ../usr/sbin/tc"
-    assert bai.missing_files("\n".join(lines)) == []
-    assert bai.missing_files("\n".join(lines[1:])) == ["sbin/tc"]
+    assert bai.missing_files("\n".join(lines), oem) == []
+    assert bai.missing_files("\n".join(lines[1:-1]), oem) == ["sbin/tc", "oem/usr/ko/kmpp.ko"]
+
+
+def test_a_part_that_must_not_be_in_the_image_is_found() -> None:
+    bad = ["oem/usr/lib/librknnrt.so", "rockchip_test/cpu/x.sh", "usr/bin/rkwifi_server"]
+    good = ["oem/usr/ko/kmpp.ko", "usr/bin/rkwifi_server_notes"]
+    lines = [f"-rwxr-xr-x 0/0 9 2026-12-22 10:00 squashfs-root/{f}" for f in [*bad, *good]]
+    lines.append("drwxr-xr-x 0/0 9 2026-12-22 10:00 squashfs-root/oem/usr/ko")
+    assert bai.extra_files("\n".join(lines), ["usr/ko/kmpp.ko"]) == bad
 
 
 def test_an_image_with_files_of_an_earlier_build_is_found(tmp_path: Path) -> None:
