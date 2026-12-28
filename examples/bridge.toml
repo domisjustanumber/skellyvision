@@ -15,6 +15,7 @@ gvcp_bind = "0.0.0.0"
 # resend_frames = 4
 # pacing = "auto"        # "auto", "fq", "userspace" or "off" (tests only)
 # stats_interval_s = 5
+# usb_memory = "bridge.usb-cameras.json"
 # ptp = false            # IEEE 1588. Linux only, with ptp4l and an interface with a PTP clock
 
 [device]
@@ -24,7 +25,8 @@ user_name = "bridge-1"
 # serial = "0001"
 
 # One [[camera]] block for each camera. The channel is also the source index.
-# Set exactly one of usb_port, device, camera_id and replay. usb_port and device are for
+# Set exactly one of usb, usb_port, device, camera_id and replay. usb = "any" takes a USB camera on any
+# port, and the bridge remembers the channel of each camera (in the file of usb_memory). usb_port and device are for
 # Linux. camera_id is for Windows: the 4 hex digits that "gige-bridge cameras" shows.
 
 [[camera]]
@@ -47,6 +49,11 @@ width = 1280
 height = 720
 fps = 60
 exposure_us = 4000
+
+# Any USB camera, on Linux and on Windows:
+# [[camera]]
+# channel = 2
+# usb = "any"
 
 # A camera on Windows:
 # [[camera]]

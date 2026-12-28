@@ -156,7 +156,7 @@ fn check_net(interface: &str) -> Result<()> {
     match interface_has_fq(interface) {
         Some(true) => println!("  qdisc: fq (kernel pacing available)"),
         Some(false) => println!(
-            "  qdisc: not fq. For kernel pacing: sudo tc qdisc replace dev {interface} root fq"
+            "  qdisc: not fq. For kernel pacing: sudo tc qdisc replace dev {interface} root fq flow_limit 10000"
         ),
         None => println!(
             "  qdisc: unknown (tc is not installed, or the kernel has no traffic control). The bridge paces in userspace"

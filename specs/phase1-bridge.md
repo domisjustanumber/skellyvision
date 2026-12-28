@@ -237,8 +237,9 @@ Capture warnings ([ADR-2P2H](../decisions/entries/2P2H-warnings-for-a-slow-usb-l
 
 Camera mapping and config:
 
-- Cameras map to stream channels by USB port path, with serial number used only where it is unique (cheap cameras often share serials).
-- On Windows, cameras map by camera ID: the first 2 bytes of the SHA-256 of the lower-case symbolic link of the camera, as 4 hex digits, as in SkellyCam ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The link holds the USB port, so the ID stays the same on the same port. Virtual cameras are refused.
+- A camera entry with `usb = "any"` takes a USB camera on any port ([ADR-H7MK](../decisions/entries/H7MK-a-usb-camera-on-any-port.md)). The bridge remembers which camera had which channel, so a camera keeps its channel after a restart. A new camera gets a channel that no camera had, and only when there is none the channel of a camera that is not there.
+- A camera entry can also name a USB port path. The serial number is used only where it is unique (cheap cameras often share serials).
+- On Windows, an entry names a camera by its camera ID: the first 2 bytes of the SHA-256 of the lower-case symbolic link of the camera, as 4 hex digits, as in SkellyCam ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The link holds the USB port, so the ID stays the same on the same port. Virtual cameras are refused.
 - A small config file holds:
   - the camera-to-channel mapping;
   - the network interface;
@@ -252,6 +253,7 @@ Missing at the start ([ADR-8S6F](../decisions/entries/8S6F-a-missing-camera-keep
 - The bridge starts when a camera of the config does not open, also when no camera opens. It logs a warning with the reason. An error in the config file stops the bridge.
 - The channel of the missing camera stays, with the BridgeCameraStatus Absent (0) and one mode, from the config. Each other camera keeps its channel number and works.
 - The bridge looks for the missing camera each second. When the camera appears, the bridge starts again to use it, because the XML is built at start-up. It does this only when no application has control.
+- For the entries with `usb = "any"`, the bridge looks for new USB cameras each second while no application has control. When the change lasts 3 s, it starts again.
 - The bridge does not look for a missing CSI camera, because the kernel finds a CSI sensor only when the board starts.
 
 Hot-plug:

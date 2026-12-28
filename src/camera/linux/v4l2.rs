@@ -28,7 +28,7 @@ use super::queue::{BUF_TYPE_META_CAPTURE, BUF_TYPE_VIDEO_CAPTURE, CaptureQueue};
 use super::usb::{self, SYS_USB, SYS_V4L};
 use super::uvc_meta;
 use crate::camera::uvc_clock::{ClockConfig, ClockSample, FrameTimer};
-use crate::camera::{Camera, CameraInfo, Controls, StartParams};
+use crate::camera::{Camera, CameraInfo, Controls, FoundCamera, StartParams};
 use crate::clock::monotonic_ns;
 use crate::config::{UvcAddress, UvcSource};
 use crate::frame::{Frame, PayloadKind, UvcDebug, VideoMode};
@@ -110,6 +110,7 @@ pub fn pick_nodes(candidates: &[PathBuf], port: Option<String>) -> Result<Nodes>
 pub fn find_nodes(address: &UvcAddress) -> Result<Nodes> {
     let class = Path::new(SYS_V4L);
     match address {
+        UvcAddress::Any => bail!("no USB camera is free for this channel"),
         UvcAddress::UsbPort(port) => {
             let n = usb::video_nodes_of_port(class, port);
             if n.is_empty() {
@@ -271,6 +272,19 @@ pub fn list_cameras() -> Vec<CameraReport> {
         });
     }
     out
+}
+
+/// Every USB camera with an MJPEG node, for the channels that take any camera.
+pub fn usb_cameras() -> Vec<FoundCamera> {
+    usb::video_devices(Path::new(SYS_V4L))
+        .into_iter()
+        .filter(|(_, nodes)| pick_nodes(nodes, None).is_ok())
+        .map(|(port, _)| FoundCamera {
+            unit: usb::unit_of(Path::new(SYS_USB), &port),
+            address: UvcAddress::UsbPort(port.clone()),
+            place: port,
+        })
+        .collect()
 }
 
 /// The timing facts of a frame, from its metadata buffer.

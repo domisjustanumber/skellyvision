@@ -44,6 +44,7 @@ These entries wait for a decision of the user. Section is the section or area of
 | [5V0M](entries/5V0M-the-bridge-sets-the-qp-of-each-frame.md) | The bridge sets the QP of each H.264 frame from the size of the last one; the rate control of MPP is off | none | proposed |
 | [VYB4](entries/VYB4-the-encoder-budget-of-the-aura.md) | The encoder budget is 250 Mpx/s for all streams; the bridge refuses a rate, a mode or a start over it | none | proposed |
 | [613B](entries/613B-licences-of-the-aura-image-and-the-programs.md) | The archives hold the licence texts of the program; the Aura image leaves out the Rockchip parts that the bridge does not need | none | proposed |
+| [H7MK](entries/H7MK-a-usb-camera-on-any-port.md) | A channel with `usb = "any"` takes a USB camera on any port; the bridge remembers the channel of each camera | none | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).

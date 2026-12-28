@@ -42,6 +42,10 @@ pub struct Config {
     /// Seconds between two statistics lines in the log. 0 turns them off.
     #[serde(default = "default_stats_interval")]
     pub stats_interval_s: u64,
+    /// The file that holds which USB camera has which channel, for the channels with
+    /// `usb = "any"`. The default is a file with the name of the config file and the extension
+    /// `usb-cameras.json`.
+    pub usb_memory: Option<PathBuf>,
     #[serde(default)]
     pub device: DeviceNames,
     #[serde(rename = "camera", default)]
@@ -78,6 +82,9 @@ impl Default for DeviceNames {
 /// Where a UVC camera is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UvcAddress {
+    /// Any USB camera that no other channel names (`usb = "any"`). [`crate::usb_slots`] changes it
+    /// to the address of a camera.
+    Any,
     /// A USB port path, as in /sys/bus/usb/devices, for example "1-2.3".
     UsbPort(String),
     /// A video device node, for example "/dev/video0". Use it when the port path is not known.
@@ -155,11 +162,19 @@ pub struct CameraConfig {
     pub pixel_format: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum UsbAny {
+    Any,
+}
+
 /// A `[[camera]]` block, as the file has it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CameraEntry {
     channel: usize,
+    /// "any": the bridge gives this channel a USB camera, on whatever port it is.
+    usb: Option<UsbAny>,
     usb_port: Option<String>,
     device: Option<PathBuf>,
     /// Windows: the camera ID that `gige-bridge cameras` prints.
@@ -223,6 +238,7 @@ impl TryFrom<CameraEntry> for CameraConfig {
         }
         let rates = c.replay_rates.unwrap_or_default();
         let sources = [
+            c.usb.map(|UsbAny::Any| uvc(UvcAddress::Any)),
             c.usb_port.map(|p| uvc(UvcAddress::UsbPort(p))),
             c.device.map(|d| uvc(UvcAddress::Device(d))),
             c.camera_id
@@ -245,7 +261,7 @@ impl TryFrom<CameraEntry> for CameraConfig {
         let mut sources = sources.into_iter().flatten();
         let (Some(source), None) = (sources.next(), sources.next()) else {
             bail!(
-                "camera on channel {channel}: set exactly one of usb_port, device, camera_id, replay, y8_replay and csi_video"
+                "camera on channel {channel}: set exactly one of usb, usb_port, device, camera_id, replay, y8_replay and csi_video"
             );
         };
         let format = c.pixel_format.as_deref().unwrap_or(if source.encodes() {
@@ -338,6 +354,10 @@ impl Config {
                 *d = dir.join(&*d);
             }
         }
+        c.usb_memory = Some(match c.usb_memory {
+            Some(f) => dir.join(f),
+            None => path.with_extension("usb-cameras.json"),
+        });
         Ok(c)
     }
 
@@ -359,6 +379,14 @@ impl Config {
         channels.sort();
         if channels != (0..self.cameras.len()).collect::<Vec<_>>() {
             bail!("camera channels must be 0, 1, ... with no gaps or repeats");
+        }
+        let has = |test: fn(&UvcAddress) -> bool| {
+            self.cameras
+                .iter()
+                .any(|c| matches!(&c.source, CameraSource::Uvc(u) if test(&u.address)))
+        };
+        if has(|a| *a == UvcAddress::Any) && has(|a| matches!(a, UvcAddress::Device(_))) {
+            bail!("usb = \"any\" does not work together with device: use usb_port for that camera");
         }
         if self.queue_frames == 0 || self.resend_frames == 0 {
             bail!("queue_frames and resend_frames must be at least 1");
@@ -399,6 +427,18 @@ replay_rates = [60.0]
                 fallback_latency_ns: 0,
             })
         );
+    }
+
+    #[test]
+    fn any_usb_camera_parses_and_does_not_go_with_a_device_node() {
+        let any = "[[camera]]\nchannel = 0\nusb = \"any\"\n";
+        let c = Config::parse(any).unwrap();
+        assert!(
+            matches!(&c.cameras[0].source, CameraSource::Uvc(u) if u.address == UvcAddress::Any)
+        );
+        let mixed = format!("{any}[[camera]]\nchannel = 1\ndevice = \"/dev/video0\"\n");
+        assert!(Config::parse(&mixed).is_err());
+        assert!(Config::parse("[[camera]]\nchannel = 0\nusb = \"1-2\"\n").is_err());
     }
 
     #[test]

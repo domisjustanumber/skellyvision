@@ -41,7 +41,7 @@ mod backend {
     use anyhow::{Result, bail};
 
     use super::source::MfCamera;
-    use crate::camera::{Backend, Camera};
+    use crate::camera::{Backend, Camera, FoundCamera};
     use crate::config::{UvcAddress, UvcSource};
 
     /// Media Foundation capture.
@@ -56,7 +56,17 @@ mod backend {
             super::source::list_cameras()
         }
 
+        fn usb_cameras(&self) -> Vec<FoundCamera> {
+            super::source::usb_cameras().unwrap_or_else(|e| {
+                log::warn!("could not list the cameras: {e:#}");
+                vec![]
+            })
+        }
+
         fn open(&self, uvc: &UvcSource) -> Result<Box<dyn Camera>> {
+            if uvc.address == UvcAddress::Any {
+                bail!("no USB camera is free for this channel");
+            }
             let UvcAddress::CameraId(id) = &uvc.address else {
                 bail!(
                     "usb_port and device are for Linux. On Windows, use camera_id (run `gige-bridge cameras`)"
