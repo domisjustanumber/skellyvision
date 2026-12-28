@@ -1,6 +1,10 @@
 # 6C6V — CSI cameras on Rockchip Linux are Phase 2; triggers move to Phase 3
 
-**Status:** accepted, 2026-12-15 (user, CSI planning task, Q1, Q2, Q8 and Q15). Stays accepted: [`specs/phase2-csi.md`](../../specs/phase2-csi.md) states its rules, and that spec is not in the normative documents of `kit.toml` yet ([open work](../open-work.md)).
+**Status:** accepted, 2026-12-15 (user, CSI planning task, Q1, Q2, Q8 and Q15). Absorbed into
+[`specs/phase2-csi.md#1-goal-and-scope`](../../specs/phase2-csi.md#1-goal-and-scope),
+[`specs/phase2-csi.md#2-cameras-and-hardware`](../../specs/phase2-csi.md#2-cameras-and-hardware),
+[`specs/phase1-bridge.md#1-goal-and-scope`](../../specs/phase1-bridge.md#1-goal-and-scope),
+2026-12-27 (no PR yet).
 
 ## Decision
 

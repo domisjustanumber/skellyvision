@@ -1,6 +1,10 @@
 # X947 — Measure the encoder budget first; CSI modes and crops
 
-**Status:** accepted, 2026-12-15 (user, CSI planning task, Q9, Q19 and Q22). Stays accepted: [`specs/phase2-csi.md`](../../specs/phase2-csi.md) states its rules, and that spec is not in the normative documents of `kit.toml` yet ([open work](../open-work.md)).
+**Status:** accepted, 2026-12-15 (user, CSI planning task, Q9, Q19 and Q22). Absorbed into
+[`specs/phase2-csi.md#6-genicam-features`](../../specs/phase2-csi.md#6-genicam-features),
+[`specs/phase2-csi.md#8-modes-and-the-encoder-budget`](../../specs/phase2-csi.md#8-modes-and-the-encoder-budget),
+[`specs/phase2-csi.md#11-build-steps`](../../specs/phase2-csi.md#11-build-steps),
+2026-12-27 (no PR yet).
 
 ## Decision
 

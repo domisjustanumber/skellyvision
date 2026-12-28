@@ -29,7 +29,7 @@ skip = [
 [values]
 DEFAULT_BRANCH_TEXT = "`main`"  # The branch that PRs target, as Markdown text, for example "upstream `development`".
 AREAS = "the code, the specs, the CI"  # What an agent must not change before it reads the decision log.
-NORMATIVE_DOCS = "[`specs/phase1-bridge.md`](../../../specs/phase1-bridge.md)"  # The binding documents, for example "the specs in `specs/`".
+NORMATIVE_DOCS = "[`specs/phase1-bridge.md`](../../../specs/phase1-bridge.md) and [`specs/phase2-csi.md`](../../../specs/phase2-csi.md)"  # The binding documents, for example "the specs in `specs/`".
 SIBLING_PATH = "../skellycam/"  # A path relative to the repository, as an example in AGENTS.md.
 PYTHON_VERSION = "3.13.18"  # The Python of the doc checks in CI. At least 3.13.
 SELF_TEST = "the self-test of the project"  # The self-test, as AGENTS.md and the skills name it, for example "package.certify".
@@ -85,12 +85,12 @@ skipped_folders = ["plans"]  # Folder names that the walk of tools/check_referen
 [kit]
 commit = "827a36dbf575ed85d10f0c561a9939a39bf538cf"
 version = "1.0.0-alpha.0"
-values = "f29e40a97126c97213429a51734fb9e21977bb93f748ef629f15f8aa0cc280db"
+values = "05936d9c966a56c0cf95ac9e12589933c969b6597a7fb23b38a655f511516300"
 
 [kit.hashes]
 ".agents/skills/add-change-note/SKILL.md" = "d4e48b0638780e3b333830fa9e05bdaaf1a31045ce68238f898f5e9718d34913"
-".agents/skills/change-decision-log/SIZE-LIMITS.md" = "fa5a6bbc81f2e6d81db0d967faf5abdcab7272ebd04a1f4c8b3896be35bc63d1"
-".agents/skills/change-decision-log/SKILL.md#log-change-rules" = "6b7da82b71145d3ca694ed11c0ec8f140e1dcf05d7c7b0fd8dccd70835765d01"
+".agents/skills/change-decision-log/SIZE-LIMITS.md" = "d69c46e499348b6657df80989db55eb9577cbdd47e9238e24871642895e719ee"
+".agents/skills/change-decision-log/SKILL.md#log-change-rules" = "d018bd24bcbfe3c844c10c7e9086803db4415d9c901ec579043e4ac9dcacda9c"
 ".agents/skills/change-decision-log/SKILL.md#log-change-steps" = "9ab1afc525de3134985ffd009f118bab01116743e0c1b77cfc82e317f3dbc8f1"
 ".agents/skills/commit-files/SKILL.md" = "64ef3370a9cdf7022be1ccef17560adb0a654de1257301fe372c9291b82b6910"
 ".agents/skills/kit-or-local/SKILL.md" = "b99c0688f7e6383ae7cd2984149951d0e8cacc068c8a59e05a9bb5128d73d431"

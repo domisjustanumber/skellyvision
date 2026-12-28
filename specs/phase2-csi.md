@@ -28,8 +28,8 @@ camera, beside USB cameras.
 - The Rockchip code is behind the cargo feature `rockchip`. A build without it runs on any
   system, as in Phase 1.
 - USB cameras stay MJPEG with no decode (Phase 1). The bridge encodes only raw frames.
-- Phase 3 adds GPIO triggers from the Aura to the camera modules. Phase 2 keeps the hooks for it
-  (section 5 and section 9).
+- Phase 3 adds GPIO triggers from the Aura to the camera modules, strobe and action commands. Phase 2
+  keeps the hooks for it (section 5 and section 9).
 
 Out of scope for Phase 2:
 
@@ -51,6 +51,15 @@ GMAX4002M.
 The Aura has two 4-lane CSI ports with the 22-pin pinout of the Raspberry Pi 5. Each port can
 split into 2+2 lanes (verify). The bridge uses the 4-lane ports first, for 2 CSI cameras. The 2+2
 split comes later. The bridge has at most 4 stream channels in total, USB and CSI together.
+
+The drivers ([ADR-9RMD](../decisions/entries/9RMD-csi-sensor-drivers-and-the-gpl-folder.md)):
+
+- The kernel parts (driver copies and ports, device tree and config fragments) are in
+  [`kernel/`](../kernel/README.md). Each file there is GPL-2.0-only, with an SPDX tag. The bridge
+  program stays MIT.
+- The port of `mvcam` keeps the trigger mode and trigger source controls working, for Phase 3. Phase 3
+  also documents the FSIN wiring of the OV9281.
+- Offer the port to VEYE only on the word of the user.
 
 ## 3. Capture path
 

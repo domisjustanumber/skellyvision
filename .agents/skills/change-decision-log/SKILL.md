@@ -41,7 +41,7 @@ the rules for a change to a log.
   documents, the Rules of the index with [template.md](../../../decisions/template.md), and the
   docstring of a tool in `tools/` for the rules that it checks, or the header comment of a tool or a
   test in a language with no docstrings. The normative documents of this
-  repository are these: [`specs/phase1-bridge.md`](../../../specs/phase1-bridge.md). A test in `tools/tests/` or in the
+  repository are these: [`specs/phase1-bridge.md`](../../../specs/phase1-bridge.md) and [`specs/phase2-csi.md`](../../../specs/phase2-csi.md). A test in `tools/tests/` or in the
   tests of the package is a tool here: its docstring states the rules that it checks.
   `pyproject.toml` is an absorb document for a rule that a test checks. Its `absorbed into` link
   stands beside the link of that test. An accepted entry is absorbed when the absorb
