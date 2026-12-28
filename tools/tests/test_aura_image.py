@@ -525,24 +525,26 @@ WIFI_FILES = [
 ]
 
 
+# Functions, not files in PATH: the busybox shell of Ubuntu runs its own insmod and logger before PATH.
+FAKE_PROGRAMS = """
+insmod() { echo "${1##*/}" >>"$LOG"; }
+wpa_supplicant() { echo wpa >>"$LOG"; }
+logger() { cat >"$SAID"; echo end >>"$LOG"; }
+. "$0"
+"""
+
+
 def _start_modules(shell: list[str], tmp_path: Path) -> list[str]:
     """Run S21appinit with programs that only write their names. Return the modules it loaded."""
-    bin_dir, log = tmp_path / "bin", tmp_path / "log"
-    bin_dir.mkdir(exist_ok=True)
+    log = tmp_path / "log"
     log.write_text("")
-    for name, body in [
-        ("insmod", f'echo "${{1##*/}}" >>"{log}"'),
-        ("wpa_supplicant", f'echo wpa >>"{log}"'),
-        ("logger", f'cat >"{tmp_path}/said"; echo end >>"{log}"'),
-    ]:
-        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
-        (bin_dir / name).chmod(0o755)
     uevent = tmp_path / "sys" / "bus" / "sdio" / "devices" / "mmc1" / "uevent"
     uevent.parent.mkdir(parents=True, exist_ok=True)
     uevent.write_text("DRIVER=x\nSDIO_ID=1FFE:6621\n")
     env = {
         **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "LOG": str(log),
+        "SAID": str(tmp_path / "said"),
         "KO_DIR": str(tmp_path / "ko"),
         "WIFI_FIRMWARE": str(tmp_path / "firmware"),
         "FIRMWARE_DIR": str(tmp_path / "run"),
@@ -551,7 +553,7 @@ def _start_modules(shell: list[str], tmp_path: Path) -> list[str]:
         "WIFI_WAIT": "0",
     }
     script = INIT_DIR / "S21appinit"
-    subprocess.run([*shell, str(script), "start"], env=env, check=True, timeout=10)
+    subprocess.run([*shell, "-c", FAKE_PROGRAMS, str(script), "start"], env=env, check=True, timeout=10)
     _wait_for(lambda: "end" in log.read_text())
     return log.read_text().split()[:-1]
 
