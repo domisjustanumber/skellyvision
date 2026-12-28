@@ -198,6 +198,9 @@ Must have:
 - Chunks:
   - ChunkModeActive, ChunkSelector, ChunkEnable, ChunkTimestamp, ChunkExposureTime, ChunkGain.
   - A custom ChunkBridgeTimestampSource: 0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure (last commanded value), 3 = CSI frame start ([ADR-4CFV](../decisions/entries/4CFV-csi-timestamps-from-frame-start.md)).
+- Sensors of the board, read-only, only on a Linux device that has them. The bridge reads them from sysfs, with no library of the maker ([ADR-R3P5](../decisions/entries/R3P5-the-bridge-shows-the-sensors-of-the-board.md)). A receiver can ignore them.
+  - DeviceTemperature: the temperature of the main chip, in degrees Celsius.
+  - BridgeAnalogInputSelector and BridgeAnalogInputVoltage (custom): the voltage at the selected analogue input.
 - Bridge statistics (custom, read-only, per source): measured bitrate, frames captured, frames sent, frames dropped at the bridge, and timestamp fallbacks.
 
 Nice to have:

@@ -16,4 +16,5 @@ pub mod net;
 pub mod ptp;
 pub mod record;
 pub mod rx;
+pub mod sensors;
 pub mod usb_slots;

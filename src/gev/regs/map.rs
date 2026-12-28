@@ -36,6 +36,12 @@ pub mod feat {
     pub const PTP_CLOCK_ID: u32 = 0x0001_00A0;
     pub const PTP_CLOCK_ID_END: u32 = 0x0001_00A7;
 
+    /// DeviceTemperature in degrees Celsius, a big-endian f64. Only a device with this sensor has it.
+    pub const TEMPERATURE: u32 = 0x0001_00B0;
+    /// BridgeAnalogInputVoltage of input `i`, a big-endian f64, is at `ANALOG_INPUT_BASE + 8 * i`.
+    pub const ANALOG_INPUT_BASE: u32 = 0x0001_0100;
+    pub const ANALOG_INPUT_STRIDE: u32 = 8;
+
     /// The first per-source block. Source `i` starts at `SOURCE_BASE + i * SOURCE_STRIDE`.
     pub const SOURCE_BASE: u32 = 0x0002_0000;
     pub const SOURCE_STRIDE: u32 = 0x0000_1000;

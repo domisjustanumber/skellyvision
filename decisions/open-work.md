@@ -14,13 +14,12 @@ task. Delete an item when its work is done. The PR that closes an item records t
 - Before the first release: make a permanent RAUC key, put it in the secrets `AURA_RAUC_KEY` and
   `AURA_RAUC_CERT`, and keep a safe copy. Without it, each CI run makes a new key, and a device takes no
   bundle of a later run ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
-- Before the first release
-  ([ADR-613B](entries/613B-licences-of-the-aura-image-and-the-programs.md)): build the image without the
-  Rockchip parts that the bridge does not need, and make the source files of the release.
+- Before the first release ([ADR-QVN7](entries/QVN7-the-user-adds-the-parts-with-no-licence.md)): make the
+  source files of the release.
+- Ask SeekWave or LuckFox for a licence of the Wi-Fi firmware. With it, the image can hold the firmware
+  ([ADR-QVN7](entries/QVN7-the-user-adds-the-parts-with-no-licence.md)).
 - A service on the device that gets new signed bundles from the GitHub releases and gives them to
   RAUC ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
-- Start a board from an image with the default config and with no `/userdata/bridge.toml`
-  ([ADR-4W2G](entries/4W2G-a-new-aura-streams-with-no-login.md)).
 - Test channels with `usb = "any"` with two USB cameras and a real move of a cable, on the Aura and on
   Windows ([ADR-H7MK](entries/H7MK-a-usb-camera-on-any-port.md)).
 

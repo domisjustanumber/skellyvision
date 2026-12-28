@@ -15,6 +15,7 @@ pub enum Index {
     Source,
     Channel,
     Chunk,
+    AnalogInput,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -223,9 +224,20 @@ pub fn table(state: &DeviceState) -> Table {
     // The SFNC and the GEV names of the device time use the same registers.
     let control = device(reg::TIMESTAMP_CONTROL).wo().named("TimestampControlReg");
     let latched = device(reg::TIMESTAMP_VALUE_HIGH).len(8).ro().named("TimestampValueReg");
+    if state.sensors.has_temperature() {
+        t.add("DeviceTemperature", "The temperature of the main chip of the device.", Float(device(feat::TEMPERATURE).len(8).ro())).unit("C");
+    }
     t.add("TimestampLatch", "Latches the device time into TimestampLatchValue.", Command(control.clone(), TIMESTAMP_CONTROL_LATCH));
     t.add("TimestampReset", "Sets the device time to zero.", Command(control.clone(), TIMESTAMP_CONTROL_RESET));
     t.add("TimestampLatchValue", "The latched device time, in ticks.", Integer(latched.clone()));
+
+    let inputs = state.sensors.analog_inputs() as u32;
+    if inputs > 0 {
+        t.category("BridgeAnalogInputs", "The analogue inputs of the board.");
+        t.add("BridgeAnalogInputSelector", "The analogue input that BridgeAnalogInputVoltage reads.", NumberSelector(inputs - 1));
+        t.add("BridgeAnalogInputVoltage", "The voltage at the selected analogue input. An input with no wire has no useful value.",
+            Float(Reg::at(feat::ANALOG_INPUT_BASE, Index::AnalogInput).len(8).ro())).unit("V");
+    }
 
     t.category("SourceControl", "The camera that the per-source features address.");
     t.add("SourceSelector", "The camera that the per-source features address. Source i streams on channel i.",
@@ -361,6 +373,8 @@ mod tests {
         // QP min can take its whole range only when QP max is at its limit.
         st.sources[0].encoder.qp_max = MAX_QP;
         st.ptp.clock_id = Some(1);
+        let sys = crate::sensors::tests::aura_sys();
+        st.sensors = crate::sensors::BoardSensors::find(sys.path());
         for f in table(&st).features {
             let Some(r) = f.reg() else { continue };
             let last = r.addr + r.len - 4;

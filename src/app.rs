@@ -341,6 +341,10 @@ impl Device {
             cfg.throughput_limit_mbps.saturating_mul(1_000_000),
         );
         #[cfg(target_os = "linux")]
+        {
+            st.sensors = crate::sensors::BoardSensors::find(std::path::Path::new("/sys"));
+        }
+        #[cfg(target_os = "linux")]
         let ptp_clock = interface.as_deref().and_then(|i| {
             crate::ptp::PtpClock::open(i)
                 .inspect_err(|e| log::info!("this device has no PTP features: {e:#}"))

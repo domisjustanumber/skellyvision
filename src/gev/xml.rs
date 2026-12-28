@@ -109,6 +109,7 @@ impl Doc {
             Index::Source => Some((feat::SOURCE_STRIDE, "SourceSelectorValue")),
             Index::Channel => Some((reg::STREAM_CHANNEL_STRIDE, "GevStreamChannelSelector")),
             Index::Chunk => Some((4, "ChunkSelectorValue")),
+            Index::AnalogInput => Some((feat::ANALOG_INPUT_STRIDE, "BridgeAnalogInputSelector")),
         };
         if let Some((stride, name)) = selector {
             self.line(&format!("  <pIndex Offset=\"{stride}\">{name}</pIndex>"));
@@ -535,6 +536,19 @@ mod tests {
             }
         }
         assert!(checked > 40);
+    }
+
+    #[test]
+    fn only_a_board_with_sensors_has_their_features() {
+        let mut st = sample_state(1);
+        let has = |st: &DeviceState, name: &str| nodes(&generate(st)).0.contains_key(name);
+        assert!(!has(&st, "DeviceTemperature") && !has(&st, "BridgeAnalogInputVoltage"));
+        let sys = crate::sensors::tests::aura_sys();
+        st.sensors = crate::sensors::BoardSensors::find(sys.path());
+        let (names, refs) = nodes(&generate(&st));
+        assert_eq!(names["DeviceTemperature"], "Float");
+        assert_eq!(names["BridgeAnalogInputVoltage"], "Float");
+        assert!(refs.iter().all(|r| names.contains_key(r)), "{refs:?}");
     }
 
     #[test]

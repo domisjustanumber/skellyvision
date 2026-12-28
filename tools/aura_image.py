@@ -16,6 +16,8 @@ needs:
   The SDK copies it in each build, after the packaging step that writes some files itself, for
   example `S21appinit`. It is one folder, because the SDK skips `RK_POST_OVERLAY` when it has more
   than one name;
+- the script `images/luckfox-aura/leave-out.sh` and its list of files next to the BoardConfig. The SDK
+  runs it in each build. It leaves out the parts that the bridge does not need;
 - the option `-all-root` in the squashfs script of the SDK, so each file has the owner root.
 
 The tool prints the name of the new BoardConfig. Give it to `./build.sh lunch`.
@@ -43,6 +45,10 @@ BOARD_DTSI = [
 ]
 # The overlay that the SDK copies last, in the folder `overlay` next to the BoardConfig.
 POST_OVERLAY = "overlay-skellyvision"
+# The files of `images/luckfox-aura` that go next to the BoardConfig, with this prefix. `board.mk` has the
+# name of the script, and the script has the name of the list.
+BOARD_FILES = ["leave-out.sh", "oem-files.txt"]
+BOARD_FILE_PREFIX = "skellyvision-"
 SQUASHFS_SCRIPT = "sysdrv/tools/pc/mksquashfs/mkfs_squashfs.sh"
 DEFAULT_BUILDROOT_DEFCONFIG = "luckfox_defconfig"
 BEGIN_MARK = "# >>> skellyvision image (tools/aura_image.py)"
@@ -318,6 +324,9 @@ def prepare(
     board.write_text(
         render_board_config(base_text, (image_dir / "board.mk").read_text())
     )
+
+    for name in BOARD_FILES:
+        shutil.copyfile(image_dir / name, base.parent / f"{BOARD_FILE_PREFIX}{name}")
 
     stage_overlay(
         base.parent / "overlay",

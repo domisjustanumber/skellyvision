@@ -61,6 +61,10 @@ REQUIRED_FILES = [
 ]
 
 
+# Files outside /oem that `leave-out.sh` removes.
+LEFT_OUT = ["usr/bin/rkwifi_server", "usr/lib/librkwifibt.so", "rockchip_test"]
+
+
 class BuildError(Exception):
     """The image cannot be built. The text tells what to do."""
 
@@ -125,14 +129,31 @@ def manifest(label: str) -> str:
     )
 
 
-def missing_files(listing: str) -> list[str]:
-    """Return the required files that a listing of `unsquashfs -ll` does not have."""
-    have = {
+def listed_files(listing: str) -> set[str]:
+    """Return the files, not the folders, of a listing of `unsquashfs -ll`."""
+    return {
         line.split(" squashfs-root/", 1)[1].split(" -> ")[0]
         for line in listing.splitlines()
-        if " squashfs-root/" in line
+        if " squashfs-root/" in line and not line.startswith("d")
     }
-    return [name for name in REQUIRED_FILES if name not in have]
+
+
+def missing_files(listing: str, oem: list[str]) -> list[str]:
+    """Return the required files that the image does not have."""
+    have = listed_files(listing)
+    return [name for name in [*REQUIRED_FILES, *(f"oem/{f}" for f in oem)] if name not in have]
+
+
+def extra_files(listing: str, oem: list[str]) -> list[str]:
+    """Return the files that the image must not have. Their licence does not permit a copy, or the
+    bridge does not need them."""
+    allowed = {f"oem/{f}" for f in oem}
+    return sorted(
+        name
+        for name in listed_files(listing)
+        if (name.startswith("oem/") and name not in allowed)
+        or any(name == f or name.startswith(f"{f}/") for f in LEFT_OUT)
+    )
 
 
 def file_sha256(path: Path) -> str:
@@ -317,8 +338,11 @@ class Builder:
             command = ["unsquashfs", option, system]
             return self.container(*command, stdout=subprocess.PIPE).stdout
 
-        if missing := missing_files(listing("-ll")):
+        files_of_image, oem = listing("-ll"), (image / "oem-files.txt").read_text().split()
+        if missing := missing_files(files_of_image, oem):
             raise BuildError(f"the image does not have {', '.join(missing)}")
+        if extra := extra_files(files_of_image, oem):
+            raise BuildError(f"the image must not have {', '.join(extra[:10])}")
         owners, files = self.work / "owners.txt", self.work / "rootfs-check"
         owners.write_text(listing("-lln"))
         shutil.rmtree(files, ignore_errors=True)
