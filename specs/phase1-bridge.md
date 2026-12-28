@@ -237,7 +237,7 @@ Capture warnings ([ADR-2P2H](../decisions/entries/2P2H-warnings-for-a-slow-usb-l
 
 Camera mapping and config:
 
-- A camera entry with `usb = "any"` takes a USB camera on any port ([ADR-H7MK](../decisions/entries/H7MK-a-usb-camera-on-any-port.md)). The bridge remembers which camera had which channel, so a camera keeps its channel after a restart. A new camera gets a channel that no camera had, and only when there is none the channel of a camera that is not there.
+- A camera entry with `usb = "any"` takes a USB camera on any port ([ADR-H7MK](../decisions/entries/H7MK-a-usb-camera-on-any-port.md)). The bridge gives it a camera that no other entry names. The bridge writes which camera had which channel in the file `usb_memory`, by default next to the config file, so a camera keeps its channel after a restart. A camera is the same one when its port and its serial number are the same, or on a new port when only one connected camera and only one channel have its serial number. A new camera gets a channel that no camera had, and only when there is none the channel of a camera that is not there.
 - A camera entry can also name a USB port path. The serial number is used only where it is unique (cheap cameras often share serials).
 - On Windows, an entry names a camera by its camera ID: the first 2 bytes of the SHA-256 of the lower-case symbolic link of the camera, as 4 hex digits, as in SkellyCam ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The link holds the USB port, so the ID stays the same on the same port. Virtual cameras are refused.
 - A small config file holds:
@@ -273,7 +273,7 @@ SkellyCam plans this work. These are the requirements its side must meet to use 
 2. Read the XML, enumerate sources, and configure each one: mode, exposure, gain, chunks on.
 3. Run the automatic packet size test per stream, then open one stream per source.
    - Before the packet size test of each stream channel, read the SCSP register (`GevSCSP`). When it is not 0, send one UDP packet from the stream socket to that port of the bridge. A stateful firewall on the receiver then lets the stream in ([ADR-RZB5](../decisions/entries/RZB5-the-receiver-opens-its-firewall-for-the-stream.md)).
-   - While the stream socket is open, send the same packet again at least each 30 s, also when no frame comes. Windows Firewall closes the way after 60 s to 120 s with no packet ([ADR-4ZE9](../decisions/entries/4ZE9-the-receiver-keeps-its-firewall-open.md)).
+   - While the stream socket is open, send the same packet again at least each 30 s, also when no frame comes. Windows Firewall closes the way after 60 s to 120 s with no packet. The `rx` and `record` commands do this each 20 s ([ADR-4ZE9](../decisions/entries/4ZE9-the-receiver-keeps-its-firewall-open.md)).
 4. Accept GVSP JPEG payloads with extended chunks, including resend requests and extended IDs.
    - Route ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)): SkellyCam receives with viva-genicam (Rust, MIT, with Python wheels), from a fork under Dom's account until the author accepts the fixes.
    - The fork adds JPEG frame assembly with chunks, resend and extended IDs, keeps the leader timestamp, and adds a stream channel option to the Python API.

@@ -1,7 +1,9 @@
 # H7MK — A USB camera works on any port, and it keeps its channel
 
-**Status:** proposed, 2026-12-27 (user: the bridge must accept a camera on any USB port, as SkellyCam does. The
-agent chose the rules for the channels. Built, waits for the user).
+**Status:** accepted, 2026-12-27 (user: the bridge must accept a camera on any USB port, as SkellyCam does; the user
+also accepted the rules for the channels, which the agent chose). Absorbed into
+[`specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug`](../../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug),
+2026-12-27 (no PR yet).
 
 ## Decision
 

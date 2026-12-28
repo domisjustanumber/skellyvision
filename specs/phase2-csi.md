@@ -94,10 +94,20 @@ The Y8 replay source (section 9) gives the same NV12 pictures from PGM files on 
   and no AUD.
 - The SPS names full range (`video_full_range_flag` 1) and the BT.601 matrix (`matrix_coefficients` 5). It
   names no primaries and no transfer ([ADR-TT2S](../decisions/entries/TT2S-the-h264-stream-names-its-range-and-matrix.md)).
+- The bridge reads only the start of an access unit, up to its first slice, to check its form and to get
+  the fields of the GVSP leader ([ADR-VYB4](../decisions/entries/VYB4-the-encoder-budget-of-the-aura.md)).
 - GOP length is a GenICam feature, default 1 (all-intra).
 - Rate control: a QP range and a highest bitrate. With MPP, the bridge sets the QP of each frame, so
   that the frame stays under its share of the highest bitrate
-  ([ADR-5V0M](../decisions/entries/5V0M-the-bridge-sets-the-qp-of-each-frame.md)). The highest bitrate is the lower of
+  ([ADR-5V0M](../decisions/entries/5V0M-the-bridge-sets-the-qp-of-each-frame.md)):
+  - The rate control of MPP is off (mode `FIXQP`). The share is the highest bitrate divided by the frame
+    rate.
+  - When a frame is over its share, the next QP is higher by the steps that the size asks for, with 6 steps
+    for a factor of 2. When a frame is more than 3 steps under its share, the QP goes half of the way
+    down. Else it stays.
+  - The QP stays in the QP range. The first frame gets the middle of the range.
+  - The x264 encoder keeps its own rate control.
+- The highest bitrate is the lower of
   200 Mbit/s and the share of the stream of the 900 Mbit/s throughput limit.
 - Encoder back ends behind one interface:
   - MPP, the C library of Rockchip for its video codecs, with feature `rockchip`. The bridge loads
@@ -166,7 +176,8 @@ of each port.
   ([ADR-VYB4](../decisions/entries/VYB4-the-encoder-budget-of-the-aura.md)). The datasheet gives 4K30,
   about 249 Mpx/s. The measured limit for 4:2:0 all-intra is a little higher.
 - The bridge refuses a frame rate, a video mode or a start that would take the streams over the budget.
-  It counts each H.264 source that acquires. A CSI camera does not offer a rate that is over the budget
+  It counts each H.264 source that acquires. A frame rate or a video mode gets `INVALID_PARAMETER`, and a
+  start gets `ACCESS_DENIED`. The value stays as it was, and the log gives the reason. A CSI camera does not offer a rate that is over the budget
   by itself.
 
 ## 9. Tests and the timing rig

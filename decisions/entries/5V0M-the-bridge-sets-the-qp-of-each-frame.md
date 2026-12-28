@@ -1,6 +1,8 @@
 # 5V0M — The bridge sets the QP of each H.264 frame, not the rate control of MPP
 
-**Status:** proposed, 2026-12-27 (agent, from a task that the user asked for).
+**Status:** accepted, 2026-12-27 (user; from a task that the user asked for). Absorbed into
+[`specs/phase2-csi.md#4-encoding`](../../specs/phase2-csi.md#4-encoding),
+2026-12-27 (no PR yet).
 
 ## Decision
 

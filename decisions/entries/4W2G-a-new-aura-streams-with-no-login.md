@@ -1,6 +1,6 @@
 # 4W2G — A new Aura streams with a default config, and takes a USB camera on any port
 
-**Status:** proposed, 2026-12-27 (agent; not built, waits for the user).
+**Status:** accepted, 2026-12-27 (user). It is not absorbed: no normative document covers the image of the Aura.
 
 ## Decision
 
@@ -40,6 +40,10 @@
   ports. Each channel streamed alone for 3 s: channels 0 and 1 gave 423 complete frames each at 144 fps,
   and the USB camera gave 338 at 120 fps. No frame was lost. The empty USB port had the status `Absent`.
 - The same with channels that take any USB camera is in [ADR-H7MK](H7MK-a-usb-camera-on-any-port.md).
+- One run, 2026-12-27, on the same board: the new `S60gige-bridge` with no config file of the user started
+  the bridge with `default.toml`. A Windows computer received each channel for 3 s: 353, 353 and 338
+  complete frames on channels 0, 1 and 2, and none lost. Channel 3 had the status `Absent`. The script and
+  the config were in `/tmp`, so an image with them was not started.
 - With one CSI node and two USB ports that do not exist, the bridge started with 1 of 4 cameras.
 - The SkellyCam receiver leaves out a source with the status `Absent` (`read_sources` in
   `skellycam/core/camera/capture/gige/broker.py`, branch `dom/gige-h264`).
