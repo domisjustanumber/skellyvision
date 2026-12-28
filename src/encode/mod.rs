@@ -27,6 +27,9 @@ pub const FLAT_CHROMA: u8 = 128;
 /// The highest bitrate of the encoder, in bits per second (the VEPU511 rating, verify).
 pub const MAX_ENCODER_BITRATE_BPS: u64 = 200_000_000;
 pub const MIN_ENCODER_BITRATE_BPS: u64 = 1_000_000;
+/// The pixels in each second that the encoder takes, for all streams together. The encoder of the
+/// RV1126B took 271 to 297 million with one stream and 336 to 348 with two (ADR-VYB4).
+pub const ENCODER_BUDGET_PX_PER_S: f64 = 250e6;
 /// The highest GOP length and QP. The lowest of each is 1.
 pub const MAX_GOP: u32 = 1000;
 pub const MAX_QP: u32 = 51;

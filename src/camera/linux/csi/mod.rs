@@ -33,7 +33,7 @@ use crate::camera::encoded::{RawCamera, RawFrame};
 use crate::camera::{CameraInfo, Controls, StartParams};
 use crate::clock::{clock_ns, monotonic_ns};
 use crate::config::{CsiClock, CsiSource};
-use crate::encode::{Nv12Layout, PictureData};
+use crate::encode::{ENCODER_BUDGET_PX_PER_S, Nv12Layout, PictureData};
 use crate::frame::{PayloadKind, TimestampSource, VideoMode};
 use dma_heap::{allocate, open_heap};
 use sensor::{
@@ -173,7 +173,12 @@ impl CsiCamera {
                 width: w,
                 height: h,
                 fps: timing
-                    .map(|t| rates_up_to(t.max_fps(w, h)))
+                    .map(|t| {
+                        rates_up_to(
+                            t.max_fps(w, h)
+                                .min(ENCODER_BUDGET_PX_PER_S / (w * h) as f64),
+                        )
+                    })
                     .unwrap_or_else(|| vec![30.0]),
             });
         }

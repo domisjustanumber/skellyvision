@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use super::map::*;
 use super::source::{ModeEntry, SourceRegs, device_mode_list};
-use crate::encode::EncoderSettings;
-use crate::frame::{CameraStatus, SourceStats};
+use crate::encode::{ENCODER_BUDGET_PX_PER_S, EncoderSettings};
+use crate::frame::{CameraStatus, PayloadKind, SourceStats};
 use crate::gev::consts::*;
 use crate::ptp::{DeviceClock, PtpReport, PtpState};
 
@@ -497,7 +497,20 @@ impl DeviceState {
             a if a >= feat::SOURCE_BASE && a < feat::SOURCE_BASE + n * feat::SOURCE_STRIDE => {
                 let src = ((a - feat::SOURCE_BASE) / feat::SOURCE_STRIDE) as usize;
                 let off = (a - feat::SOURCE_BASE) % feat::SOURCE_STRIDE;
-                self.sources[src].write(src, off, v, &self.mode_list)
+                let before = self.sources[src].clone();
+                let effects = self.sources[src].write(src, off, v, &self.mode_list)?;
+                // A write of the size alone can go over the budget: the rate comes after it.
+                let starts = effects.contains(&Effect::StartAcquisition(src));
+                let new_rate = off == feat::VIDEO_MODE || off == feat::FRAME_RATE + 4;
+                if (starts || new_rate) && self.is_over_encoder_budget(src) {
+                    self.sources[src] = before;
+                    return Err(if starts {
+                        status::ACCESS_DENIED
+                    } else {
+                        status::INVALID_PARAMETER
+                    });
+                }
+                Ok(effects)
             }
             _ => Err(status::INVALID_ADDRESS),
         }
@@ -572,6 +585,30 @@ impl DeviceState {
             e.max_bitrate_bps = e.max_bitrate_bps.min(share * 8);
         }
         e
+    }
+
+    /// Whether this source and the encoding sources that acquire need more pixels in each second
+    /// than the encoder takes (spec phase2-csi.md, section 8).
+    fn is_over_encoder_budget(&self, source: usize) -> bool {
+        if self.sources[source].payload != PayloadKind::H264 {
+            return false;
+        }
+        let needed: f64 = self
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| *i == source || (s.acquiring && s.payload == PayloadKind::H264))
+            .map(|(_, s)| s.width as f64 * s.height as f64 * s.fps)
+            .sum();
+        let over = needed > ENCODER_BUDGET_PX_PER_S;
+        if over {
+            log::warn!(
+                "source {source}: refused, because the H.264 streams would need {:.0} million pixels in each second, and the encoder takes {:.0} million",
+                needed / 1e6,
+                ENCODER_BUDGET_PX_PER_S / 1e6
+            );
+        }
+        over
     }
 
     fn share_bytes_per_s(&self, streams: impl Fn(&SourceRegs) -> bool) -> Option<u64> {
@@ -721,6 +758,36 @@ pub(crate) mod tests {
             (0..n).map(|_| Arc::new(AtomicU32::new(1))).collect(),
             900_000_000,
         )
+    }
+
+    #[test]
+    fn a_rate_or_a_start_over_the_encoder_budget_is_refused() {
+        let mut s = sample_state(3);
+        let reg = |i: u32, off: u32| feat::SOURCE_BASE + i * feat::SOURCE_STRIDE + off;
+        let rate = |s: &mut DeviceState, i: u32, fps: f64| {
+            s.write_mem(reg(i, feat::FRAME_RATE), &fps.to_be_bytes(), 0, &mut vec![])
+        };
+        for i in [0, 1] {
+            s.sources[i].payload = PayloadKind::H264;
+            s.write_u32(reg(i as u32, feat::WIDTH), 1920, 0).unwrap();
+        }
+        // 1920x1080 at 120 fps is 249 million pixels in each second: one stream fits, two do not.
+        assert!(s.write_u32(reg(0, feat::ACQUISITION_START), 1, 0).is_ok());
+        assert_eq!(
+            s.write_u32(reg(1, feat::ACQUISITION_START), 1, 0),
+            Err(status::ACCESS_DENIED)
+        );
+        assert!(!s.sources[1].acquiring);
+        assert_eq!(rate(&mut s, 1, 60.0), Err(status::INVALID_PARAMETER));
+        assert_eq!(s.sources[1].fps, 120.0);
+        // Smaller sizes and rates fit. A JPEG source never uses the encoder.
+        s.write_u32(reg(0, feat::ACQUISITION_STOP), 1, 0).unwrap();
+        rate(&mut s, 0, 60.0).unwrap();
+        assert!(s.write_u32(reg(0, feat::ACQUISITION_START), 1, 0).is_ok());
+        s.write_u32(reg(1, feat::WIDTH), 1280, 0).unwrap();
+        rate(&mut s, 1, 30.0).unwrap();
+        assert!(s.write_u32(reg(1, feat::ACQUISITION_START), 1, 0).is_ok());
+        assert!(s.write_u32(reg(2, feat::ACQUISITION_START), 1, 0).is_ok());
     }
 
     #[test]

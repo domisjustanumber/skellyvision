@@ -41,7 +41,14 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## Camera status
 
-- On Windows, find a camera that is unplugged while it does not stream ([ADR-RNW5](entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)).
+- On Windows, unplug a camera that does not stream, and check that its status becomes `Absent`. The check
+  is built and answers correctly for each USB camera that Windows knows, but no camera was unplugged in a test
+  ([ADR-RNW5](entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)).
+
+## Receiver
+
+- The viva-genicam fork and SkellyCam: send the packet to the stream port again while a stream is open
+  ([ADR-4ZE9](entries/4ZE9-the-receiver-keeps-its-firewall-open.md)).
 
 ## Hardware tests
 
@@ -61,4 +68,4 @@ task. Delete an item when its work is done. The PR that closes an item records t
 - Check the other facts of
   section 12 of the spec.
 - Add H.264 block assembly to the viva-genicam fork.
-- Build steps 2a, 2b, 3, 4 and 5 of the spec.
+- Build steps 2b, 3, 4 and 5 of the spec.

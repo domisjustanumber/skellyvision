@@ -257,7 +257,7 @@ Missing at the start ([ADR-8S6F](../decisions/entries/8S6F-a-missing-camera-keep
 Hot-plug:
 
 - If a camera disappears mid-stream, its channel stops and, with the event channel, sends a lost-camera event. Other channels keep running.
-- While a camera does not stream, the bridge asks each second if it is still there. When it is gone, or when the bridge cannot open it, its BridgeCameraStatus is Absent ([ADR-RNW5](../decisions/entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)). Today only the Linux module for USB cameras can tell.
+- While a camera does not stream, the bridge asks each second if it is still there. When it is gone, or when the bridge cannot open it, its BridgeCameraStatus is Absent ([ADR-RNW5](../decisions/entries/RNW5-find-an-unplugged-camera-that-does-not-stream.md)). The Linux and Windows modules for USB cameras can tell.
 - When a camera reappears on the same port, it reopens on the same channel with its last settings.
 - When a stream does not start, or gives no frame for 2 s and for 10 frame times, the bridge opens the camera again. It tries once each second ([ADR-ND1X](../decisions/entries/ND1X-linux-camera-control-and-frame-times.md)).
 - On Windows, a camera that does not answer a Media Foundation call in 5 s is lost in the same way. The bridge leaves its objects alone and opens the camera again.
@@ -271,6 +271,7 @@ SkellyCam plans this work. These are the requirements its side must meet to use 
 2. Read the XML, enumerate sources, and configure each one: mode, exposure, gain, chunks on.
 3. Run the automatic packet size test per stream, then open one stream per source.
    - Before the packet size test of each stream channel, read the SCSP register (`GevSCSP`). When it is not 0, send one UDP packet from the stream socket to that port of the bridge. A stateful firewall on the receiver then lets the stream in ([ADR-RZB5](../decisions/entries/RZB5-the-receiver-opens-its-firewall-for-the-stream.md)).
+   - While the stream socket is open, send the same packet again at least each 30 s, also when no frame comes. Windows Firewall closes the way after 60 s to 120 s with no packet ([ADR-4ZE9](../decisions/entries/4ZE9-the-receiver-keeps-its-firewall-open.md)).
 4. Accept GVSP JPEG payloads with extended chunks, including resend requests and extended IDs.
    - Route ([ADR-DVG3](../decisions/entries/DVG3-viva-genicam-receiver-and-no-aravis.md)): SkellyCam receives with viva-genicam (Rust, MIT, with Python wheels), from a fork under Dom's account until the author accepts the fixes.
    - The fork adds JPEG frame assembly with chunks, resend and extended IDs, keeps the leader timestamp, and adds a stream channel option to the Python API.

@@ -95,7 +95,9 @@ The Y8 replay source (section 9) gives the same NV12 pictures from PGM files on 
 - The SPS names full range (`video_full_range_flag` 1) and the BT.601 matrix (`matrix_coefficients` 5). It
   names no primaries and no transfer ([ADR-TT2S](../decisions/entries/TT2S-the-h264-stream-names-its-range-and-matrix.md)).
 - GOP length is a GenICam feature, default 1 (all-intra).
-- Rate control: VBR, with a QP range and a highest bitrate. The highest bitrate is the lower of
+- Rate control: a QP range and a highest bitrate. With MPP, the bridge sets the QP of each frame, so
+  that the frame stays under its share of the highest bitrate
+  ([ADR-5V0M](../decisions/entries/5V0M-the-bridge-sets-the-qp-of-each-frame.md)). The highest bitrate is the lower of
   200 Mbit/s and the share of the stream of the 900 Mbit/s throughput limit.
 - Encoder back ends behind one interface:
   - MPP, the C library of Rockchip for its video codecs, with feature `rockchip`. The bridge loads
@@ -139,7 +141,7 @@ For a CSI source or a Y8 replay source:
   `BridgeEncoderGopLength` (default 1), `BridgeEncoderQpMin`, `BridgeEncoderQpMax` and
   `BridgeEncoderMaxBitrate` (bits per second). They can change only while the source does not
   acquire. `BridgeMeasuredBitrate` stays the measured bitrate.
-- The default QP range is 10 to 40 until step 2a measures better values.
+- The default QP range is 10 to 40.
 - `OffsetX` and `OffsetY` (step 3) can change only while the source does not acquire.
 - No trigger feature shows in GenICam until Phase 3.
 
@@ -160,9 +162,12 @@ of each port.
 
 - Modes: the full sensor size, plus centred 1920x1080 and 1280x720 crops where the sensor
   allows them (step 3). The frame rates go from 30 fps up to the limit of the sensor.
-- The encoder of the RV1126B is rated 4K30, about 249 Mpx/s for all streams together (verify).
-  Step 2a measures the real budget for 4:2:0 all-intra at each mode, with one and two streams.
-- The bridge refuses a frame rate that would take the streams over the measured budget (step 2a).
+- The budget of the encoder of the RV1126B is 250 Mpx/s for all H.264 streams together, at each size
+  ([ADR-VYB4](../decisions/entries/VYB4-the-encoder-budget-of-the-aura.md)). The datasheet gives 4K30,
+  about 249 Mpx/s. The measured limit for 4:2:0 all-intra is a little higher.
+- The bridge refuses a frame rate, a video mode or a start that would take the streams over the budget.
+  It counts each H.264 source that acquires. A CSI camera does not offer a rate that is over the budget
+  by itself.
 
 ## 9. Tests and the timing rig
 
@@ -231,7 +236,6 @@ picks the device tree overlay and reboots once, only when the camera type change
   and a sensor driver with no private Rockchip ioctls.
 - MPP: the command values and config keys of the headers, and IDR output with SPS and PPS for
   each frame at GOP 1. Also `prep:colorrange` and `prep:colorspace` in a stream of the Aura.
-- The real encoder budget for 4:2:0 all-intra.
 - The GVSP H.264 payload type, leader layout and packetization mode.
 - The PWM of the Aura from Linux, and its clock source.
 - `mvcam` support of the GMAX4002M on Rockchip.
