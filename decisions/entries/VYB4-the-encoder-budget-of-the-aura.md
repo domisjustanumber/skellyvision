@@ -1,6 +1,9 @@
 # VYB4 — The encoder budget is 250 million pixels in each second
 
-**Status:** proposed, 2026-12-27 (agent; the rule to refuse is [ADR-X947](X947-encoder-budget-and-csi-modes.md), the number is new).
+**Status:** accepted, 2026-12-27 (user; the rule to refuse is [ADR-X947](X947-encoder-budget-and-csi-modes.md), the number is new). Absorbed into
+[`specs/phase2-csi.md#4-encoding`](../../specs/phase2-csi.md#4-encoding),
+[`specs/phase2-csi.md#8-modes-and-the-encoder-budget`](../../specs/phase2-csi.md#8-modes-and-the-encoder-budget),
+2026-12-27 (no PR yet).
 
 ## Decision
 

@@ -1,0 +1,33 @@
+# The config of a device that has no /userdata/bridge.toml. The receiver sets the cameras over GenICam.
+# To use a different config, copy this file to /userdata/bridge.toml, change the copy, and run
+#   /etc/init.d/S60gige-bridge restart
+interface = "eth0"
+# The bridge writes here which USB camera has which channel.
+usb_memory = "/userdata/usb-cameras.json"
+
+# The connector CSI0. 120 fps, because two cameras at 144 fps are too much for the encoder.
+[[camera]]
+channel = 0
+csi_video = "/dev/csi0-video"
+csi_subdev = "/dev/csi0-sensor"
+width = 1280
+height = 800
+fps = 120
+
+# The connector CSI1.
+[[camera]]
+channel = 1
+csi_video = "/dev/csi1-video"
+csi_subdev = "/dev/csi1-sensor"
+width = 1280
+height = 800
+fps = 120
+
+# Two USB cameras, on any port.
+[[camera]]
+channel = 2
+usb = "any"
+
+[[camera]]
+channel = 3
+usb = "any"

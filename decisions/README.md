@@ -29,6 +29,8 @@ These entries are `accepted`.
 | [S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md) | CI builds a LuckFox Aura eMMC image with read-only A/B root slots, U-Boot boot counting and signed RAUC bundles | accepted |
 | [Q5NX](entries/Q5NX-kernel-packet-pacing-in-the-aura-image.md) | The LuckFox Aura image has the fq qdisc and sets it at start-up; CI checks that the build kept each setting of the image | accepted |
 | [VC49](entries/VC49-csi-cameras-and-bridge-start-in-the-aura-image.md) | The LuckFox Aura image has an OV9281 on each CSI port, and starts the bridge when `/userdata/bridge.toml` is there | accepted |
+| [4W2G](entries/4W2G-a-new-aura-streams-with-no-login.md) | A new Aura streams with a default config in the image; two channels are for the CSI connectors and two take a USB camera on any port | accepted |
+| [613B](entries/613B-licences-of-the-aura-image-and-the-programs.md) | The archives hold the licence texts of the program; the Aura image leaves out the Rockchip parts that the bridge does not need | accepted |
 | [ZQB8](entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md) | PTP is an option next to the timestamp latch, off by default; an Aura can be the PTP master; the latch always runs | accepted |
 | [XH7J](entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md) | The Aura image sets the receive delay of its Ethernet driver to 33 µs; the latch then agrees with PTP to 4 µs, not 84 µs | accepted |
 | [Y0SC](entries/Y0SC-ci-builds-the-aura-image-with-the-local-tool.md) | CI builds the LuckFox Aura image with `tools/build_aura_image.py`, the tool of a local build; a change of a tool of the build starts the job | accepted |
@@ -40,11 +42,6 @@ These entries wait for a decision of the user. Section is the section or area of
 
 | # | Decision | Section | Status |
 |---|----------|---------|--------|
-| [4ZE9](entries/4ZE9-the-receiver-keeps-its-firewall-open.md) | The receiver sends its packet to the stream port again at least each 30 s, because Windows Firewall closes the way after 60 s to 120 s with no packet | none | proposed |
-| [5V0M](entries/5V0M-the-bridge-sets-the-qp-of-each-frame.md) | The bridge sets the QP of each H.264 frame from the size of the last one; the rate control of MPP is off | none | proposed |
-| [VYB4](entries/VYB4-the-encoder-budget-of-the-aura.md) | The encoder budget is 250 Mpx/s for all streams; the bridge refuses a rate, a mode or a start over it | none | proposed |
-| [613B](entries/613B-licences-of-the-aura-image-and-the-programs.md) | The archives hold the licence texts of the program; the Aura image leaves out the Rockchip parts that the bridge does not need | none | proposed |
-| [H7MK](entries/H7MK-a-usb-camera-on-any-port.md) | A channel with `usb = "any"` takes a USB camera on any port; the bridge remembers the channel of each camera | none | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).

@@ -1,6 +1,7 @@
 # 613B — Licences of the Aura image and of the programs, before the first release
 
-**Status:** proposed, 2026-12-27 (agent; rule 1 is built, rules 2 to 4 wait for the user).
+**Status:** accepted, 2026-12-27 (user; rule 1 is built, rules 2 to 4 are open work). It is not absorbed: no
+normative document covers the image of the Aura.
 
 ## Decision
 

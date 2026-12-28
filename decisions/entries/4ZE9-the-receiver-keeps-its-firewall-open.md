@@ -1,6 +1,8 @@
 # 4ZE9 — The receiver sends its packet to the stream port again while a stream is open
 
-**Status:** proposed, 2026-12-27 (agent, from a test that the user asked for).
+**Status:** accepted, 2026-12-27 (user; from a test that the user asked for). Absorbed into
+[`specs/phase1-bridge.md#10-receiver-requirements-for-skellycam`](../../specs/phase1-bridge.md#10-receiver-requirements-for-skellycam),
+2026-12-27 (no PR yet).
 
 ## Decision
 

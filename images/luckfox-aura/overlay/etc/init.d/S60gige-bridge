@@ -1,17 +1,17 @@
 #!/bin/sh
-# Starts gige-bridge when /userdata/bridge.toml is there. With no file, it does nothing.
-# /usr/share/gige-bridge has an example.
+# Starts gige-bridge with /userdata/bridge.toml, or with the default config of the image when that file
+# is not there.
 #
-# The bridge stops with an error when the network has no address yet or when a CSI camera is not
-# there. So this script starts it again after 5 s. The log of the bridge goes to syslog.
+# The bridge stops with an error when the network has no address yet. So this script starts it again after 5 s. The log of the bridge goes to syslog.
 #
 # This script always exits with 0: the start-up must get to S98rauc-mark-good.
 # It must run after S45fq-pacing, because the bridge reads the qdisc one time, at its start.
 #
-# BRIDGE_CONFIG, BRIDGE_PROGRAM and BRIDGE_PIDFILE change the paths, and BRIDGE_WAIT the seconds
-# between two starts, for tests.
+# BRIDGE_CONFIG, BRIDGE_DEFAULT, BRIDGE_PROGRAM and BRIDGE_PIDFILE change the paths, and BRIDGE_WAIT
+# the seconds between two starts, for tests.
 
 CONFIG="${BRIDGE_CONFIG:-/userdata/bridge.toml}"
+[ -f "$CONFIG" ] || CONFIG="${BRIDGE_DEFAULT:-/usr/share/gige-bridge/default.toml}"
 PROGRAM="${BRIDGE_PROGRAM:-/usr/bin/gige-bridge}"
 PIDFILE="${BRIDGE_PIDFILE:-/var/run/gige-bridge.pid}"
 WAIT="${BRIDGE_WAIT:-5}"

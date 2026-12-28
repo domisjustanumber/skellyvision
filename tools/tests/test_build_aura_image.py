@@ -109,6 +109,24 @@ def test_a_missing_file_in_the_image_is_found() -> None:
     assert bai.missing_files("\n".join(lines[1:])) == ["sbin/tc"]
 
 
+def test_an_image_with_files_of_an_earlier_build_is_found(tmp_path: Path) -> None:
+    root, keys = tmp_path / "root", tmp_path / "keys"
+    for folder in (root / "etc/rauc", root / "usr/bin", keys):
+        folder.mkdir(parents=True)
+    (tmp_path / "gige-bridge").write_bytes(b"new")
+    (keys / "cert.pem").write_bytes(b"new")
+    (root / "etc/skellyvision-release").write_bytes(b"1.2.3\n")
+    (root / "usr/bin/gige-bridge").write_bytes(b"new")
+    builder = bai.Builder(tmp_path, keys, "1.2.3")
+    assert builder.stale_files(root) == ["certificate"]
+    (root / "etc/rauc/keyring.pem").write_bytes(b"old")
+    assert builder.stale_files(root) == ["certificate"]
+    (root / "etc/rauc/keyring.pem").write_bytes(b"new")
+    assert builder.stale_files(root) == []
+    (root / "usr/bin/gige-bridge").write_bytes(b"old")
+    assert builder.stale_files(root) == ["program"]
+
+
 def test_the_work_folder_cannot_be_in_the_repository(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(bai.BuildError, match="outside the repository"):
         bai.check_computer(ROOT / "target" / "aura")

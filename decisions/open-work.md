@@ -14,16 +14,13 @@ task. Delete an item when its work is done. The PR that closes an item records t
 - Before the first release: make a permanent RAUC key, put it in the secrets `AURA_RAUC_KEY` and
   `AURA_RAUC_CERT`, and keep a safe copy. Without it, each CI run makes a new key, and a device takes no
   bundle of a later run ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
-- Before the first release, and after the user decides on
-  [ADR-613B](entries/613B-licences-of-the-aura-image-and-the-programs.md): build the image without the
+- Before the first release
+  ([ADR-613B](entries/613B-licences-of-the-aura-image-and-the-programs.md)): build the image without the
   Rockchip parts that the bridge does not need, and make the source files of the release.
 - A service on the device that gets new signed bundles from the GitHub releases and gives them to
   RAUC ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
-- Find why the Aura starts again after `poweroff`. With a computer on the USB-C port, it was back on USB
-  approximately 11 s after the command, in 4 of 4 tries. With no computer on that port, it answered a
-  ping again after 27 s, in 1 of 1 try. The Wi-Fi driver and `CONFIG_PANIC_TIMEOUT` are not the cause.
-  Look at the power chip (RK801) and its start when the supply is connected. `halt` stops the board, and
-  it stays stopped.
+- Start a board from an image with the default config and with no `/userdata/bridge.toml`
+  ([ADR-4W2G](entries/4W2G-a-new-aura-streams-with-no-login.md)).
 - Test channels with `usb = "any"` with two USB cameras and a real move of a cable, on the Aura and on
   Windows ([ADR-H7MK](entries/H7MK-a-usb-camera-on-any-port.md)).
 
