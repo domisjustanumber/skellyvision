@@ -73,7 +73,7 @@ system in WSL is not necessary. The first build took 53 minutes on one Windows 1
 - The Buildroot system of LuckFox, with these changes:
   - The root file system is read-only squashfs.
   - RAUC updates the system.
-  - The program `gige-bridge` is in `/usr/bin`. The image starts it when it has a config file
+  - The program `gige-bridge` is in `/usr/bin`. The image starts it
     ([section Start the bridge](#start-the-bridge)).
   - The demo camera program `rkipc` of LuckFox does not start, because it takes the CSI cameras.
 - The kernel has an OV9281 camera on each of the two CSI connectors.
@@ -96,16 +96,29 @@ The eMMC partitions, in sequence:
 
 ## Start the bridge
 
-The start-up script `S60gige-bridge` starts the bridge when `/userdata/bridge.toml` is there. For two
-OV9281 cameras on `CSI0` and `CSI1`:
+The start-up script `S60gige-bridge` starts the bridge. A new device needs no login and no config: connect
+the cameras, the Ethernet cable and the supply. The default config `/usr/share/gige-bridge/default.toml` has
+these channels ([ADR-4W2G](../../decisions/entries/4W2G-a-new-aura-streams-with-no-login.md)):
+
+| Channel | Camera |
+|---|---|
+| 0 | An OV9281 on `CSI0` |
+| 1 | An OV9281 on `CSI1` |
+| 2, 3 | A USB camera on any port |
+
+- A channel with no camera has the `BridgeCameraStatus` `Absent`.
+- A CSI camera that you connect while the device is on appears after a restart.
+- The file `/userdata/usb-cameras.json` holds which USB camera has which channel. To start again with the
+  channels, delete it and restart the bridge.
+- To use a different config, for example for three USB cameras, make `/userdata/bridge.toml`. It replaces
+  the default config as a whole:
 
 ```sh
-cp /usr/share/gige-bridge/two-csi-cameras.toml /userdata/bridge.toml
+cp /usr/share/gige-bridge/default.toml /userdata/bridge.toml
 /etc/init.d/S60gige-bridge restart
 ```
 
-- For USB cameras, add a `[[camera]]` block with `usb = "any"` for each camera. The port does not matter.
-- To stop the bridge at each start, delete or rename the file.
+- To stop the bridge until the next start of the device, run `/etc/init.d/S60gige-bridge stop`.
 - The script starts the bridge again 5 s after it stops with an error.
 - The log of the bridge is in `/var/log/messages`.
 - Before you disconnect the supply, use `halt`. After `poweroff`, the board starts again immediately
@@ -222,8 +235,8 @@ The CI build does not test the image on an Aura. Check these items on the first 
 - `tc qdisc show dev eth0` shows `qdisc fq` and `flow_limit 10000p`. `gige-bridge check-net -i eth0`
   shows `qdisc: fq (kernel pacing available)`.
 - While the bridge streams large frames, `tc -s qdisc show dev eth0` shows no `flows_plimit` drops.
-- With `/userdata/bridge.toml`, both CSI cameras stream after a start with no manual step. The board also
-  starts with one CSI camera or none.
+- With no `/userdata/bridge.toml`, both CSI cameras and a USB camera stream after a start with no manual
+  step. The board also starts with one CSI camera or none.
 - The Wi-Fi, camera and media modules of LuckFox load with the changed kernel.
 - SSH works, and its host keys stay the same after an update.
 - The root password is the LuckFox default. Set a new one before the devices go out.

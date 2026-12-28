@@ -1,0 +1,1 @@
+A LuckFox Aura with no config file streams with no login: channels 0 and 1 are the CSI connectors, and channels 2 and 3 take a USB camera on any port. The file `/usr/share/gige-bridge/default.toml` replaces the example `two-csi-cameras.toml`.

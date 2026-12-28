@@ -402,6 +402,7 @@ def _bridge_env(tmp_path: Path, program: str) -> dict[str, str]:
     return {
         **os.environ,
         "BRIDGE_CONFIG": str(tmp_path / "bridge.toml"),
+        "BRIDGE_DEFAULT": str(tmp_path / "default.toml"),
         "BRIDGE_PROGRAM": str(fake),
         "BRIDGE_PIDFILE": str(tmp_path / "pid"),
         "BRIDGE_LOG": str(tmp_path / "log"),
@@ -460,6 +461,22 @@ def test_bridge_does_not_start_without_a_config(
     assert "not started" in out
     assert not (tmp_path / "pid").exists()
     assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.usefixtures("ends_loop")
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_bridge_uses_the_default_config_only_without_a_config_of_the_user(
+    shell: list[str], tmp_path: Path
+) -> None:
+    env = _bridge_env(tmp_path, "sleep 5")
+    calls = tmp_path / "calls"
+    for name in ("default.toml", "bridge.toml"):
+        (tmp_path / name).touch()
+        _bridge(shell, "start", env)
+        _wait_for(calls.exists)
+        _bridge(shell, "stop", env)
+        assert calls.read_text() == f"run -c {tmp_path / name}\n"
+        calls.unlink()
 
 
 @pytest.mark.usefixtures("ends_loop")
@@ -662,13 +679,13 @@ def test_ci_builds_only_for_main_a_tag_and_a_manual_run() -> None:
     ]
 
 
-def test_example_config_uses_the_names_of_the_udev_rules() -> None:
+def test_default_config_uses_the_names_of_the_udev_rules() -> None:
     overlay = IMAGE_DIR / "overlay"
     rules = (overlay / "lib/udev/rules.d/70-csi-cameras.rules").read_text()
-    example = overlay / "usr/share/gige-bridge/two-csi-cameras.toml"
-    cameras = tomllib.loads(example.read_text())["camera"]
-    assert [c["channel"] for c in cameras] == [0, 1]
-    for camera in cameras:
+    default = overlay / "usr/share/gige-bridge/default.toml"
+    cameras = tomllib.loads(default.read_text())["camera"]
+    assert [c["channel"] for c in cameras] == [0, 1, 2, 3]
+    for camera in cameras[:2]:
         for key in ("csi_video", "csi_subdev"):
             name = camera[key].removeprefix("/dev/")
             assert f'SYMLINK+="{name}"' in rules
