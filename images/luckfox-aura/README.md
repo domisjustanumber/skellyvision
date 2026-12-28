@@ -147,6 +147,16 @@ permits a copy of it. Without the firmware, Wi-Fi and Bluetooth are off. To turn
 - The messages are in `/var/log/messages`, with the name `wifi`.
 - Use the Ethernet cable for the streams.
 
+## Sensors of the board
+
+The bridge shows the temperature of the chip as `DeviceTemperature`, and the voltages of the 8 analogue inputs as
+`BridgeAnalogInputVoltage`, with `BridgeAnalogInputSelector`
+([ADR-R3P5](../../decisions/entries/R3P5-the-bridge-shows-the-sensors-of-the-board.md)).
+
+- Input 0 is the key `Home` of the board. An input with no wire has no useful value.
+- An input takes 0 V to 1.8 V. Do not connect a higher voltage.
+- The board has no sensor of motion, light or humidity.
+
 ## Packet pacing
 
 The bridge spreads the packets of each frame over the frame interval. The kernel does this when the

@@ -11,6 +11,7 @@ use crate::encode::{ENCODER_BUDGET_PX_PER_S, EncoderSettings};
 use crate::frame::{CameraStatus, PayloadKind, SourceStats};
 use crate::gev::consts::*;
 use crate::ptp::{DeviceClock, PtpReport, PtpState};
+use crate::sensors::{BoardSensors, MAX_ANALOG_INPUTS};
 
 /// What the device tells the rest of the bridge after a write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,7 @@ pub struct DeviceState {
     /// The device clock. TimestampReset sets it to zero, and PTP moves it.
     pub clock: DeviceClock,
     pub ptp: PtpState,
+    pub sensors: BoardSensors,
     pub channels: Vec<ChannelRegs>,
     pub sources: Vec<SourceRegs>,
     pub chunk_mode_active: bool,
@@ -120,6 +122,7 @@ impl DeviceState {
             latched_timestamp: 0,
             clock: DeviceClock::monotonic_from(0),
             ptp: PtpState::default(),
+            sensors: BoardSensors::default(),
             channels: (0..n)
                 .map(|_| ChannelRegs {
                     host_port: 0,
@@ -296,6 +299,20 @@ impl DeviceState {
             feat::THROUGHPUT_LIMIT_MODE => self.throughput_limit_on as u32,
             feat::CHUNK_MODE_ACTIVE => self.chunk_mode_active as u32,
             feat::PTP_ENABLE..=feat::PTP_CLOCK_ID_END => self.read_ptp(addr)?,
+            a if a & !7 == feat::TEMPERATURE && self.sensors.has_temperature() => {
+                sensor_word(self.sensors.temperature_c(), a)?
+            }
+            a if (feat::ANALOG_INPUT_BASE
+                ..feat::ANALOG_INPUT_BASE
+                    + MAX_ANALOG_INPUTS as u32 * feat::ANALOG_INPUT_STRIDE)
+                .contains(&a) =>
+            {
+                let input = ((a - feat::ANALOG_INPUT_BASE) / feat::ANALOG_INPUT_STRIDE) as usize;
+                if input >= self.sensors.analog_inputs() {
+                    return Err(status::INVALID_ADDRESS);
+                }
+                sensor_word(self.sensors.analog_input_v(input), a)?
+            }
             a if (feat::CHUNK_ENABLE_BASE..feat::CHUNK_ENABLE_BASE + 4 * chunk::COUNT as u32)
                 .contains(&a)
                 && a % 4 == 0 =>
@@ -629,6 +646,18 @@ impl DeviceState {
     }
 }
 
+/// The high or the low word of a sensor value, which is an f64. Each word comes from a new read of the
+/// sensor. The high word has the first 20 bits of the number, so a change between the two reads moves the
+/// value by less than one part in a million.
+fn sensor_word(value: Option<f64>, addr: u32) -> RegResult<u32> {
+    let bits = value.ok_or(status::ERROR)?.to_bits();
+    Ok(if addr & 4 == 0 {
+        (bits >> 32) as u32
+    } else {
+        bits as u32
+    })
+}
+
 /// The 32-bit word at byte `off` of a string register of `size` bytes, zero-padded.
 pub(super) fn string_word(s: &str, size: u32, off: u32) -> u32 {
     let bytes = s.as_bytes();
@@ -647,6 +676,29 @@ pub(super) fn string_word(s: &str, size: u32, off: u32) -> u32 {
 pub(crate) mod tests {
     use super::*;
     use crate::frame::VideoMode;
+
+    #[test]
+    fn the_sensor_registers_have_the_values_of_the_board() {
+        let mut st = sample_state(1);
+        let input = |i| feat::ANALOG_INPUT_BASE + i * feat::ANALOG_INPUT_STRIDE;
+        for addr in [feat::TEMPERATURE, input(0)] {
+            assert_eq!(st.read_u32(addr), Err(status::INVALID_ADDRESS));
+        }
+        let sys = crate::sensors::tests::aura_sys();
+        st.sensors = BoardSensors::find(sys.path());
+        let read = |st: &DeviceState, addr| {
+            st.read_mem(addr, 8)
+                .map(|b| f64::from_be_bytes(b.try_into().unwrap()))
+        };
+        assert_eq!(read(&st, feat::TEMPERATURE), Ok(50.27));
+        assert_eq!(read(&st, input(1)), Ok(0.1));
+        assert_eq!(read(&st, input(2)), Err(status::INVALID_ADDRESS));
+        let write = st.write_u32(feat::TEMPERATURE, 0, 0);
+        assert_eq!(write, Err(status::WRITE_PROTECT));
+        // A sensor that stops is an error, not a wrong value.
+        std::fs::remove_dir_all(sys.path().join("class")).unwrap();
+        assert_eq!(read(&st, feat::TEMPERATURE), Err(status::ERROR));
+    }
 
     #[test]
     fn a_device_with_no_ptp_clock_has_no_ptp_registers() {
