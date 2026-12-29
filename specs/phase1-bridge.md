@@ -194,7 +194,7 @@ Must have:
 - Transport: GevStreamChannelSelector, GevSCPSPacketSize (with the fire-test-packet and do-not-fragment bits), GevSCPD, GevSCPHostPort, GevSCDA, GevHeartbeatTimeout.
 - Time: GevTimestampTickFrequency, TimestampLatch, TimestampLatchValue, TimestampReset. Also publish the older Gev names where they differ, for wider receiver compatibility.
 - PTP, only on a device with a PTP clock (section 6): PtpEnable, PtpDataSetLatch, PtpStatus, PtpServoStatus, PtpOffsetFromMaster, PtpClockID and PtpGrandmasterClockID. A receiver writes PtpDataSetLatch before it reads the values.
-- Throughput: DeviceLinkThroughputLimit and DeviceLinkThroughputLimitMode.
+- Throughput: DeviceLinkThroughputLimit and DeviceLinkThroughputLimitMode. BridgeThroughputSplitByNeed (custom, read-only) is 1: the bridge splits the limit by need (section 8). A bridge without this feature gives each stream an equal part.
 - Chunks:
   - ChunkModeActive, ChunkSelector, ChunkEnable, ChunkTimestamp, ChunkExposureTime, ChunkGain.
   - A custom ChunkBridgeTimestampSource: 0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure (last commanded value), 3 = CSI frame start ([ADR-4CFV](../decisions/entries/4CFV-csi-timestamps-from-frame-start.md)).
@@ -218,10 +218,18 @@ Nice to have:
   - After each frame, the bridge waits for the send time of the last packet, so late frames stay in the queue of the bridge and not in the kernel.
   - Without fq, or when SO\_TXTIME fails, the bridge gives a warning and paces in userspace with the same token bucket.
   - The bridge checks for fq at start-up and warns if it is missing. Setting fq needs root, which belongs in the deployment notes.
-  - Pacing rate = a high percentile of recent frame sizes ÷ (0.7 × frame interval), capped by the stream's share of the throughput limit.
+  - Pacing rate = a high percentile of recent frame sizes ÷ (0.7 × frame interval), capped by the stream's part of the throughput limit.
 - On Windows, pacing is in userspace only, because Windows has no equal of SO\_TXTIME with fq ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The user adds a firewall rule for UDP 3956.
 - GevSCPD is honoured as an extra inter-packet gap on top of the pacing rate. The gap is part of the send time.
-- DeviceLinkThroughputLimit defaults to 900 Mbit/s and is split across active streams. A channel with an absent camera takes no share. Each stream's measured bitrate is readable, so headroom is visible.
+- DeviceLinkThroughputLimit defaults to 900 Mbit/s. The bridge splits it between the active streams by the rate that each one needs ([ADR-DQG1](../decisions/entries/DQG1-the-streams-share-the-throughput-limit-by-need.md)). The need of a stream is its pacing rate without a limit.
+  - When the sum of the needs is not above the limit, each stream gets its need.
+  - When the needs do not fit, but each frame fits in its frame interval (0.7 × the sum of the needs), each part goes down by the same factor. The frames then spread over more than 70% of the interval, and none is lost.
+  - When the frames do not fit, the largest streams get less than they need. The other streams get what one frame interval needs.
+  - The sum of the send rates of all streams is never above the limit. A stream takes its rate for each frame, and only from what the other streams do not use at that moment. It waits when that is less than half of its part. A lower limit applies from the next frame of each stream.
+  - A stream that starts has no need until its first frame. The bridge knows the size of that frame before it sends it.
+  - A channel whose camera is absent or off takes no part.
+  - The short bursts of the token bucket (100 µs) and the resent packets are not in the sum.
+  - Each stream's measured bitrate is readable, so headroom is visible.
 - Jumbo frames: default packets are 1500 bytes; up to 9000 are allowed once the receiver's test packet passes. The gain is mostly CPU: at 400 Mbit/s, 1500-byte packets are about 34,000 per second against about 5,600 at 9000. Every hop must support the size, and a mismatch silently drops large packets, which is why the test packet is a must-have.
 - The bridge uses SO\_TXTIME with fq only, in software. ETF and hardware offload are not available on Rockchip's stmmac glue, so they are not used.
 

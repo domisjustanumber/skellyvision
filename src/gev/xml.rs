@@ -449,6 +449,7 @@ mod tests {
             "GevTimestampValue",
             "DeviceLinkThroughputLimit",
             "DeviceLinkThroughputLimitMode",
+            "BridgeThroughputSplitByNeed",
             "ChunkModeActive",
             "ChunkSelector",
             "ChunkEnable",

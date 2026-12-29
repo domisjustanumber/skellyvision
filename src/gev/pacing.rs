@@ -2,7 +2,7 @@
 //!
 //! Each stream spreads one frame over about 70% of the frame interval. The rate is a high
 //! percentile of recent frame sizes on the wire divided by 0.7 x the frame interval, capped by
-//! the share of the throughput limit of the stream. A token bucket gives each packet a send time.
+//! the part of the throughput limit that [`split_limit`] gives the stream. A token bucket gives each packet a send time.
 //! When the egress interface uses the fq qdisc, the bridge gives the packets of a frame to the
 //! kernel with these times (`SO_TXTIME`), and fq sends each one at its time. Otherwise the bridge
 //! sleeps until each time. Windows has no kernel pacing, so there the bridge always sleeps.
@@ -66,22 +66,47 @@ impl SizeWindow {
     }
 }
 
-/// The pacing rate in bytes per second.
+/// The pacing rate that a stream needs, in bytes per second.
 ///
-/// `frame_bytes` is the high percentile of the frame size on the wire, `fps` the frame rate and
-/// `share` the share of the throughput limit of this stream in bytes per second.
-pub fn target_rate(frame_bytes: usize, fps: f64, share: Option<u64>) -> u64 {
+/// `frame_bytes` is the high percentile of the frame size on the wire and `fps` the frame rate.
+pub fn target_rate(frame_bytes: usize, fps: f64) -> u64 {
     let fps = if fps.is_finite() && fps > 0.0 {
         fps
     } else {
         30.0
     };
     let wanted = (frame_bytes as f64 * fps / SPREAD).ceil() as u64;
-    let wanted = wanted.max(1_000_000 / 8);
-    match share {
-        Some(s) => wanted.min(s.max(1)),
-        None => wanted,
+    wanted.max(1_000_000 / 8)
+}
+
+/// Splits the throughput limit between the streams by the rate that each one needs
+/// ([`target_rate`]). The sum of the parts is never above `limit`. All values have the same unit.
+///
+/// - The needs fit: each stream gets its need.
+/// - The needs do not fit, but each frame fits in its frame interval: each part goes down by the same
+///   factor, so the frames spread over more than 70% of the interval and none is lost.
+/// - The frames do not fit: the largest streams get less than they need, and the others lose nothing.
+pub fn split_limit(needs: &[u64], limit: u64) -> Vec<u64> {
+    let total: u128 = needs.iter().map(|n| *n as u128).sum();
+    if total <= limit as u128 {
+        return needs.to_vec();
     }
+    if total as f64 * SPREAD <= limit as f64 {
+        return needs
+            .iter()
+            .map(|n| (*n as u128 * limit as u128 / total) as u64)
+            .collect();
+    }
+    let mut order: Vec<usize> = (0..needs.len()).collect();
+    order.sort_by_key(|i| needs[*i]);
+    let mut parts = vec![0; needs.len()];
+    let mut left = limit;
+    for (done, i) in order.into_iter().enumerate() {
+        let whole_interval = (needs[i] as f64 * SPREAD).ceil() as u64;
+        parts[i] = whole_interval.min(left / (needs.len() - done) as u64);
+        left -= parts[i];
+    }
+    parts
 }
 
 /// Lets [`send_at`] give a send time to each datagram of the socket (`SO_TXTIME`).
@@ -289,11 +314,50 @@ mod tests {
     }
 
     #[test]
-    fn rate_spreads_a_frame_over_seventy_percent_and_respects_the_share() {
+    fn rate_spreads_a_frame_over_seventy_percent() {
         // 100 kB at 100 fps over 7 ms: about 14.3 MB/s.
-        let r = target_rate(100_000, 100.0, None);
-        assert_eq!(r, 14_285_715);
-        assert_eq!(target_rate(100_000, 100.0, Some(10_000_000)), 10_000_000);
+        assert_eq!(target_rate(100_000, 100.0), 14_285_715);
+    }
+
+    #[test]
+    fn the_limit_is_split_by_need() {
+        // An Aura with two CSI cameras and a USB camera, in Mbit/s: 26, 27 and 117 divided by 0.7.
+        let needs = [37, 39, 167];
+        assert_eq!(split_limit(&needs, 300), needs);
+        // Each frame still fits in its interval: 26, 27 and 117 is 170.
+        let parts = split_limit(&needs, 180);
+        assert!(
+            parts[0] >= 26 && parts[1] >= 27 && parts[2] >= 117,
+            "{parts:?}"
+        );
+        // Too little for all: the USB camera gets the rest.
+        assert_eq!(split_limit(&needs, 120), [26, 28, 66]);
+        // Equal needs get equal parts, and a stream with no need gets nothing.
+        assert_eq!(split_limit(&[100, 0, 100], 50), [25, 0, 25]);
+        assert_eq!(split_limit(&[], 50), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn the_parts_are_never_above_the_limit() {
+        let values = [0, 125_000, 4_600_000, 20_900_000, 36_000_000, 800_000_000];
+        for a in values {
+            for b in values {
+                for c in values {
+                    for limit in [125_000, 15_000_000, 37_500_000, 112_500_000, 500_000_000] {
+                        let needs = [a, b, c];
+                        let parts = split_limit(&needs, limit);
+                        assert!(parts.iter().sum::<u64>() <= limit, "{needs:?} {limit}");
+                        // A rate of 0 means no pacing.
+                        assert!(
+                            needs
+                                .iter()
+                                .zip(&parts)
+                                .all(|(n, p)| (*n == 0) == (*p == 0))
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
