@@ -43,8 +43,8 @@ because rules 3 and 4 change its item 4 (no ISP). The other rules of that entry 
 
 ## Consequences
 
-- The ISP values are found by trials on the board, because no public document describes the debayer
-  registers. If the colours stay wrong, ask the user before more work on them.
+- The ISP values are calculated
+  ([ADR-1JD7](1JD7-the-isp-applies-fixed-parameters-as-calculated.md)). If colours stay wrong, ask the user.
 - The colours are correct only for the light of the white-balance gains.
 - A Camera Module 2 with `IMX355` on its board has a different sensor
   [@raspberrypi-camera-module-2]. It needs a different driver.
@@ -78,8 +78,8 @@ Code facts, in the kernel 6.1.141 of the LuckFox SDK `Luckfox_Aura_SDK_202611`:
 - `drivers/media/i2c/imx219.c` has 8-bit Bayer output, 2 lanes and a clock of 24 MHz. It has no
   `g_frame_interval` and no `get_mbus_config`, and its `CROP_BOUNDS` is always 3280x2464 at 8,8. VICAP gives an error
   without the first one, and uses `CROP_BOUNDS` as the picture area (`cif/capture.c`).
-- `isp/isp_params_v35.c`: without a parameter buffer, the driver warns "no first iq setting" and leaves the modules
-  off.
+- `isp/isp_params_v35.c`: without a parameter buffer, black level, gains, matrix and gamma are off. The other
+  steps work.
 - The SDK has ISP35 tuning files for seven sensors. None is for the IMX219, and no licence text was found.
 - One line of the IMX219 takes 18.9 µs, thus 1080 lines take 20.4 ms.
 - Linux v6.18 uses a line of 3560 pixels for its binned modes
