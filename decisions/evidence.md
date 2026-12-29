@@ -28,3 +28,4 @@ accepted entry uses, or that a later measurement replaces, is in [historical.md]
 | [3K2Z](entries/3K2Z-first-start-of-an-aura-with-the-default-config.md) | An Aura image with the default config and no config file of the user starts and streams two CSI cameras and a USB camera at once for 30 s with no lost frame | evidence |
 | [27SF](entries/27SF-the-aura-image-without-the-parts-with-no-licence.md) | The Aura image without the unlicensed parts streams three cameras; Wi-Fi works with added firmware, and the board recovers from a bad file | evidence |
 | [1JD7](entries/1JD7-the-isp-applies-fixed-parameters-as-calculated.md) | The ISP of the Aura applies black level, gains, colour matrix and gamma as calculated (largest error 2.2 of 255); the IMX219 ran for 60 s with no lost picture | evidence |
+| [1KXF](entries/1KXF-the-bridge-streams-the-imx219-in-colour.md) | The bridge streams the IMX219 in colour with the frame-start time of the CSI-2 receiver | evidence |

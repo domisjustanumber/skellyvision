@@ -174,7 +174,8 @@ GVSP:
 - The jitter of the frame-start interrupt limits each frame until Phase 3. Then the bridge stamps
   each frame from the time of its trigger.
 - The capture sequence number comes from VICAP, so a frame that VICAP drops shows as a gap.
-- The buffer of a colour camera has the time of the frame start at the ISP (verify). The timing rig measures the
+- The buffer of a colour camera has the time of the same frame-start interrupt
+  ([ADR-1KXF](../decisions/entries/1KXF-the-bridge-streams-the-imx219-in-colour.md)). The timing rig measures the
   offset for this path ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
 - The IMX219 has a rolling shutter. Its start of exposure is the time of the first row. At 1920x1080, the last row
   starts about 20 ms later.
@@ -300,7 +301,6 @@ picks the device tree overlay and reboots once, only when the camera type change
 - The PWM of the Aura from Linux, and its clock source.
 - `mvcam` support of the GMAX4002M on Rockchip.
 - Strobe polarity and offset of each model.
-- The ISP: the clock and the offset of its frame-start time, and the values of its debayer.
 - The IMX219 on the D-PHY of the Aura: the mode of its clock lane.
 - Two sensor types on one CSI port, with one of them missing.
 
