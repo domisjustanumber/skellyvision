@@ -68,8 +68,7 @@ fps = 30
 "#,
         dir0.path().display(),
         dir1.path().display()
-    ))
-    .unwrap();
+    ));
     let bridge = Bridge::start(&cfg).unwrap();
     let gvcp = bridge.gvcp_addr();
 

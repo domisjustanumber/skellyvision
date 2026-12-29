@@ -40,7 +40,7 @@ impl UsbSlots {
         let slots: Vec<usize> = cfg
             .cameras
             .iter()
-            .filter(|c| address(&c.source) == Some(&UvcAddress::Any))
+            .filter(|c| c.source.usb_address() == Some(&UvcAddress::Any))
             .map(|c| c.channel)
             .collect();
         let file = cfg.usb_memory.clone().filter(|_| !slots.is_empty());
@@ -125,7 +125,7 @@ impl UsbSlots {
             .filter(|f| {
                 !cfg.cameras
                     .iter()
-                    .any(|c| address(&c.source) == Some(&f.address))
+                    .any(|c| c.source.usb_address() == Some(&f.address))
             })
             .collect()
     }
@@ -171,13 +171,6 @@ impl UsbSlots {
     }
 }
 
-fn address(source: &CameraSource) -> Option<&UvcAddress> {
-    match source {
-        CameraSource::Uvc(u) => Some(&u.address),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,8 +188,7 @@ mod tests {
         let mut c = Config::parse(
             "[[camera]]\nchannel = 0\nusb_port = \"9-1\"\n\
              [[camera]]\nchannel = 1\nusb = \"any\"\n[[camera]]\nchannel = 2\nusb = \"any\"\n",
-        )
-        .unwrap();
+        );
         c.usb_memory = file;
         c
     }
@@ -204,7 +196,7 @@ mod tests {
     fn ports(c: &Config) -> Vec<Option<&str>> {
         c.cameras[1..]
             .iter()
-            .map(|c| match address(&c.source) {
+            .map(|c| match c.source.usb_address() {
                 Some(UvcAddress::UsbPort(p)) => Some(p.as_str()),
                 _ => None,
             })

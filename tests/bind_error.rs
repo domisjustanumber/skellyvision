@@ -22,8 +22,7 @@ fn a_bind_error_leaves_no_thread() {
     let cfg = Config::parse(&format!(
         "gvcp_bind = \"192.0.2.1\"\n[[camera]]\nchannel = 0\nreplay = '{}'\n",
         dir.path().display()
-    ))
-    .unwrap();
+    ));
     let before = threads();
     let error = Bridge::start(&cfg).err().expect("a bind error");
     assert!(format!("{error:#}").contains("bind GVCP"), "{error:#}");

@@ -146,8 +146,7 @@ fps = 30
 "#,
         pgm.path().display(),
         jpg.path().display()
-    ))
-    .unwrap();
+    ));
     let bridge = Bridge::start(&cfg).unwrap();
     let gvcp = bridge.gvcp_addr();
 

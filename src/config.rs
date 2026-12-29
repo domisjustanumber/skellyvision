@@ -1,11 +1,19 @@
 //! The config file (spec section 9): the camera-to-channel mapping, the network interface,
 //! the default mode, exposure and gain of each channel, and the device name strings.
 //! Everything else is set live over GenICam.
+//!
+//! A problem in the file never stops the bridge (ADR-8F7C). The parser is strict for each setting
+//! alone: it leaves out a setting that it does not know, turns off a camera whose block it cannot
+//! use, and puts each problem in [`Config::problems`].
 
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use toml::{Table, Value};
 
 use crate::encode::{EncoderKind, EncoderSettings};
 use crate::gev::consts::GVCP_PORT;
@@ -48,9 +56,16 @@ pub struct Config {
     pub usb_memory: Option<PathBuf>,
     #[serde(default)]
     pub device: DeviceNames,
-    #[serde(rename = "camera", default)]
+    /// One for each channel, in the order of the channels.
+    #[serde(skip)]
     pub cameras: Vec<CameraConfig>,
+    /// What the bridge could not use in the file. `BridgeConfigProblems` reports it.
+    #[serde(skip)]
+    pub problems: Vec<String>,
 }
+
+/// The bridge takes 1 to 4 cameras (spec section 4).
+const MAX_CAMERAS: usize = 4;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,6 +148,9 @@ pub enum CameraSource {
         rates: Vec<f64>,
     },
     Csi(CsiSource),
+    /// The bridge cannot use the block of this camera. The channel stays, and does not open. The
+    /// address is known when only another setting is bad. No other channel takes that camera.
+    Off(Option<UvcAddress>),
 }
 
 impl CameraSource {
@@ -140,11 +158,19 @@ impl CameraSource {
     pub fn encodes(&self) -> bool {
         matches!(self, Self::Y8Replay { .. } | Self::Csi(_))
     }
+
+    /// The USB camera that the entry names.
+    pub fn usb_address(&self) -> Option<&UvcAddress> {
+        match self {
+            Self::Uvc(u) => Some(&u.address),
+            Self::Off(address) => address.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// One camera of the config, checked at the load.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(try_from = "CameraEntry")]
+#[derive(Debug, Clone)]
 pub struct CameraConfig {
     /// The stream channel, which is also the source index.
     pub channel: usize,
@@ -166,6 +192,20 @@ pub struct CameraConfig {
 #[serde(rename_all = "lowercase")]
 enum UsbAny {
     Any,
+}
+
+/// The PFNC value of a format that the bridge knows.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct PixelFormat(u32);
+
+impl TryFrom<String> for PixelFormat {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        let value = pfnc::from_name(&name).ok_or_else(|| format!("unknown format {name:?}"))?;
+        Ok(Self(value))
+    }
 }
 
 /// A `[[camera]]` block, as the file has it.
@@ -216,7 +256,7 @@ struct CameraEntry {
     fallback_latency_ns: u64,
     /// "YCbCr422_8" or "Mono8". The default is "YCbCr422_8" for a UVC camera or a replay, and
     /// "Mono8" for a CSI camera or a Y8 replay.
-    pixel_format: Option<String>,
+    pixel_format: Option<PixelFormat>,
     /// Replay only: the frame rates that the replay source offers.
     replay_rates: Option<Vec<f64>>,
 }
@@ -225,7 +265,6 @@ impl TryFrom<CameraEntry> for CameraConfig {
     type Error = anyhow::Error;
 
     fn try_from(c: CameraEntry) -> Result<Self> {
-        let channel = c.channel;
         let uvc = |address| {
             CameraSource::Uvc(UvcSource {
                 address,
@@ -234,7 +273,7 @@ impl TryFrom<CameraEntry> for CameraConfig {
             })
         };
         if c.csi_subdev.is_some() && c.csi_video.is_none() {
-            bail!("camera on channel {channel}: csi_subdev needs csi_video");
+            bail!("csi_subdev needs csi_video");
         }
         let rates = c.replay_rates.unwrap_or_default();
         let sources = [
@@ -261,17 +300,14 @@ impl TryFrom<CameraEntry> for CameraConfig {
         let mut sources = sources.into_iter().flatten();
         let (Some(source), None) = (sources.next(), sources.next()) else {
             bail!(
-                "camera on channel {channel}: set exactly one of usb, usb_port, device, camera_id, replay, y8_replay and csi_video"
+                "set exactly one of usb, usb_port, device, camera_id, replay, y8_replay and csi_video"
             );
         };
-        let format = c.pixel_format.as_deref().unwrap_or(if source.encodes() {
-            "Mono8"
-        } else {
-            "YCbCr422_8"
-        });
-        let pixel_format = pfnc::from_name(format).with_context(|| {
-            format!("camera on channel {channel}: unknown pixel_format {format:?}")
-        })?;
+        let pixel_format = match c.pixel_format {
+            Some(PixelFormat(value)) => value,
+            None if source.encodes() => pfnc::MONO8,
+            None => pfnc::YCBCR422_8,
+        };
         let d = EncoderSettings::default();
         let encoder_settings = EncoderSettings {
             gop: c.gop.unwrap_or(d.gop),
@@ -282,7 +318,7 @@ impl TryFrom<CameraEntry> for CameraConfig {
                 .map_or(d.max_bitrate_bps, |m| m as u64 * 1_000_000),
         };
         Ok(Self {
-            channel,
+            channel: c.channel,
             source,
             encoder: c.encoder,
             encoder_settings: encoder_settings.clamped(),
@@ -295,6 +331,85 @@ impl TryFrom<CameraEntry> for CameraConfig {
             pixel_format,
         })
     }
+}
+
+impl CameraConfig {
+    /// A channel whose block the bridge cannot use.
+    fn off(channel: usize) -> Self {
+        Self {
+            channel,
+            source: CameraSource::Off(None),
+            encoder: None,
+            encoder_settings: EncoderSettings::default(),
+            width: None,
+            height: None,
+            fps: None,
+            exposure_us: default_exposure(),
+            gain: 0.0,
+            exposure_auto: false,
+            pixel_format: pfnc::YCBCR422_8,
+        }
+    }
+
+    /// Reads the block of a channel.
+    fn read(channel: usize, block: Table, problems: &mut Vec<String>) -> Self {
+        let start = Table::from_iter([("channel".to_string(), Value::Integer(channel as i64))]);
+        let (good, bad) = usable(block, start, |t| read_as::<CameraEntry>(t).map(drop));
+        let mut off = false;
+        for (key, e) in bad {
+            problems.push(if is_unknown(&e) {
+                format!("channel {channel}: unknown setting {key}, ignored")
+            } else {
+                off = true;
+                format!("channel {channel}: the camera is off, because {key} is bad: {e}")
+            });
+        }
+        let camera = read_as::<CameraEntry>(&good)
+            .map_err(anyhow::Error::msg)
+            .and_then(Self::try_from);
+        match camera {
+            Ok(c) if off => Self {
+                source: CameraSource::Off(c.source.usb_address().cloned()),
+                ..c
+            },
+            Ok(c) => c,
+            Err(e) => {
+                if !off {
+                    problems.push(format!("channel {channel}: the camera is off: {e:#}"));
+                }
+                Self::off(channel)
+            }
+        }
+    }
+}
+
+fn read_as<T: DeserializeOwned>(table: &Table) -> Result<T, String> {
+    let read: Result<T, toml::de::Error> = table.clone().try_into();
+    read.map_err(|e| e.message().to_string())
+}
+
+/// Whether the error of [`read_as`] says that the struct does not have this field.
+fn is_unknown(error: &str) -> bool {
+    error.starts_with("unknown field")
+}
+
+/// Adds the settings of `table` to `start`, one at a time. Leaves out each one that `check` refuses,
+/// and gives it back with the error.
+fn usable(
+    table: Table,
+    start: Table,
+    check: impl Fn(&Table) -> Result<(), String>,
+) -> (Table, Vec<(String, String)>) {
+    let mut good = start;
+    let mut bad = Vec::new();
+    for (key, value) in table {
+        good.insert(key.clone(), value);
+        if let Err(e) = check(&good) {
+            good.remove(&key);
+            bad.push((key, e));
+        }
+    }
+    (good, bad)
 }
 
 /// The clock of the timestamps of the VICAP buffers.
@@ -341,9 +456,12 @@ fn default_exposure() -> f64 {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        let mut c = Self::parse(&text)?;
+        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let mut c = Self::parse(&text);
+        for p in &c.problems {
+            log::warn!("{}: {p}", path.display());
+        }
         // A relative replay folder is relative to the config file.
         let dir = path.parent().unwrap_or(Path::new("."));
         for cam in &mut c.cameras {
@@ -361,36 +479,124 @@ impl Config {
         Ok(c)
     }
 
-    pub fn parse(text: &str) -> Result<Self> {
-        let mut c: Config = toml::from_str(text).context("parse the config")?;
-        c.validate()?;
-        c.cameras.sort_by_key(|k| k.channel);
-        Ok(c)
+    /// Reads the text of a config file. What the bridge cannot use is in `problems`.
+    pub fn parse(text: &str) -> Self {
+        let mut problems = Vec::new();
+        let mut root = text.parse::<Table>().unwrap_or_else(|e| {
+            let at = e.span().map_or(0, |s| s.start);
+            let line = text.bytes().take(at).filter(|b| *b == b'\n').count() + 1;
+            problems.push(format!(
+                "all cameras are off, because line {line} is not TOML: {}",
+                e.message()
+            ));
+            // The network interface is necessary to reach the bridge. So use the lines above the first
+            // table that are correct alone. A camera block is never used in part.
+            let device: Vec<&str> = text
+                .lines()
+                .take_while(|l| !l.trim_start().starts_with('['))
+                .filter(|l| l.parse::<Table>().is_ok())
+                .collect();
+            device.join("\n").parse().unwrap_or_default()
+        });
+        let readable = problems.is_empty();
+
+        let mut blocks: BTreeMap<usize, Vec<Table>> = BTreeMap::new();
+        match root.remove("camera") {
+            Some(Value::Array(list)) => {
+                for (i, block) in list.into_iter().enumerate() {
+                    let mut block = match block {
+                        Value::Table(t) => t,
+                        _ => Table::new(),
+                    };
+                    let channel = block.remove("channel").and_then(|c| c.as_integer());
+                    match channel.and_then(|c| usize::try_from(c).ok()) {
+                        Some(c) if c < MAX_CAMERAS => blocks.entry(c).or_default().push(block),
+                        _ => problems.push(format!(
+                            "camera block {}: ignored, because its channel is not a number from 0 to {}",
+                            i + 1,
+                            MAX_CAMERAS - 1
+                        )),
+                    }
+                }
+            }
+            Some(_) => problems.push("camera: ignored, because it is not [[camera]]".into()),
+            None if readable => problems.push("the file has no [[camera]] block".into()),
+            None => {}
+        }
+        // A receiver knows a camera by its channel, so each channel below the highest one stays.
+        let count = blocks
+            .last_key_value()
+            .map_or(1, |(highest, _)| highest + 1);
+        let any_block = !blocks.is_empty();
+        let mut cameras: Vec<CameraConfig> = (0..count)
+            .map(|channel| {
+                let mut of_channel = blocks.remove(&channel).unwrap_or_default();
+                match (of_channel.pop(), of_channel.is_empty()) {
+                    (Some(block), true) => CameraConfig::read(channel, block, &mut problems),
+                    (Some(_), false) => {
+                        problems.push(format!(
+                            "channel {channel}: the camera is off, because the file has more than one block for it"
+                        ));
+                        CameraConfig::off(channel)
+                    }
+                    (None, _) => {
+                        if any_block {
+                            problems.push(format!("channel {channel}: the file has no block for it"));
+                        }
+                        CameraConfig::off(channel)
+                    }
+                }
+            })
+            .collect();
+        let names_a_node =
+            |c: &CameraConfig| matches!(c.source.usb_address(), Some(UvcAddress::Device(_)));
+        if cameras.iter().any(names_a_node) {
+            // The bridge cannot tell which USB camera has the node, so "any" could take it.
+            for c in &mut cameras {
+                if c.source.usb_address() == Some(&UvcAddress::Any) {
+                    problems.push(format!(
+                        "channel {}: the camera is off, because usb = \"any\" does not work together with device: use usb_port for the other camera",
+                        c.channel
+                    ));
+                    c.source = CameraSource::Off(None);
+                }
+            }
+        }
+
+        let mut ignore = |prefix: &str, bad: Vec<(String, String)>| {
+            for (key, e) in bad {
+                problems.push(if is_unknown(&e) {
+                    format!("unknown setting {prefix}{key}, ignored")
+                } else {
+                    format!("{prefix}{key}: ignored, because it is bad: {e}")
+                });
+            }
+        };
+        if let Some(Value::Table(names)) = root.get_mut("device") {
+            let (good, bad) = usable(std::mem::take(names), Table::new(), |t| {
+                read_as::<DeviceNames>(t).map(drop)
+            });
+            *names = good;
+            ignore("device.", bad);
+        }
+        let (root, bad) = usable(root, Table::new(), |t| {
+            read_as::<Self>(t).and_then(|c| c.check())
+        });
+        ignore("", bad);
+        let settings: Self = read_as(&root).expect("each setting was checked");
+        Self {
+            cameras,
+            problems,
+            ..settings
+        }
     }
 
-    fn validate(&self) -> Result<()> {
-        if self.cameras.is_empty() {
-            bail!("the config has no [[camera]]");
-        }
-        if self.cameras.len() > 4 {
-            bail!("the bridge takes 1 to 4 cameras (spec section 4)");
-        }
-        let mut channels: Vec<usize> = self.cameras.iter().map(|c| c.channel).collect();
-        channels.sort();
-        if channels != (0..self.cameras.len()).collect::<Vec<_>>() {
-            bail!("camera channels must be 0, 1, ... with no gaps or repeats");
-        }
-        let has = |test: fn(&UvcAddress) -> bool| {
-            self.cameras
-                .iter()
-                .any(|c| matches!(&c.source, CameraSource::Uvc(u) if test(&u.address)))
-        };
-        if has(|a| *a == UvcAddress::Any) && has(|a| matches!(a, UvcAddress::Device(_))) {
-            bail!("usb = \"any\" does not work together with device: use usb_port for that camera");
-        }
+    fn check(&self) -> Result<(), String> {
         if self.queue_frames == 0 || self.resend_frames == 0 {
-            bail!("queue_frames and resend_frames must be at least 1");
+            return Err("it must be at least 1".into());
         }
+        let address = self.gvcp_bind.parse::<Ipv4Addr>();
+        address.map_err(|_| "it is not an IPv4 address".to_string())?;
         Ok(())
     }
 }
@@ -412,8 +618,8 @@ channel = 0
 replay = "frames"
 replay_rates = [60.0]
 "#,
-        )
-        .unwrap();
+        );
+        assert_eq!(c.problems, [""; 0]);
         assert_eq!(c.gvcp_port, 3956);
         assert_eq!(c.throughput_limit_mbps, 900);
         assert_eq!(c.queue_frames, 2);
@@ -432,18 +638,23 @@ replay_rates = [60.0]
     #[test]
     fn any_usb_camera_parses_and_does_not_go_with_a_device_node() {
         let any = "[[camera]]\nchannel = 0\nusb = \"any\"\n";
-        let c = Config::parse(any).unwrap();
+        let c = Config::parse(any);
         assert!(
             matches!(&c.cameras[0].source, CameraSource::Uvc(u) if u.address == UvcAddress::Any)
         );
-        let mixed = format!("{any}[[camera]]\nchannel = 1\ndevice = \"/dev/video0\"\n");
-        assert!(Config::parse(&mixed).is_err());
-        assert!(Config::parse("[[camera]]\nchannel = 0\nusb = \"1-2\"\n").is_err());
+        // The bridge cannot tell which camera has the node, so only that channel works.
+        let c = Config::parse(&format!(
+            "{any}[[camera]]\nchannel = 1\ndevice = \"/dev/video0\"\n"
+        ));
+        assert_eq!(c.cameras[0].source, CameraSource::Off(None));
+        assert!(matches!(c.cameras[1].source, CameraSource::Uvc(_)));
+        assert!(c.problems[0].starts_with("channel 0: the camera is off"));
     }
 
     #[test]
     fn the_example_config_parses() {
-        let c = Config::parse(include_str!("../examples/bridge.toml")).unwrap();
+        let c = Config::parse(include_str!("../examples/bridge.toml"));
+        assert_eq!(c.problems, [""; 0]);
         assert!(!c.ptp, "PTP is off by default");
         assert_eq!(c.cameras.len(), 2);
         assert!(matches!(
@@ -468,8 +679,8 @@ channel = 1
 y8_replay = "pgm"
 encoder = "x264"
 "#,
-        )
-        .unwrap();
+        );
+        assert_eq!(c.problems, [""; 0]);
         assert_eq!(
             c.cameras[0].source,
             CameraSource::Csi(CsiSource {
@@ -483,30 +694,134 @@ encoder = "x264"
         let s = c.cameras[0].encoder_settings;
         assert_eq!((s.gop, s.qp_max, s.max_bitrate_bps), (1, 30, 120_000_000));
         assert_eq!(c.cameras[1].encoder, Some(EncoderKind::X264));
-        assert!(
-            Config::parse("[[camera]]\nchannel = 0\ncsi_subdev = \"/dev/v4l-subdev2\"\n").is_err()
-        );
+    }
+
+    /// Channel 0 is a good camera. `block` is the block of channel 1.
+    fn with_channel_1(block: &str) -> Config {
+        Config::parse(&format!(
+            "interface = \"eth0\"\n[[camera]]\nchannel = 0\nreplay = \"a\"\n[[camera]]\nchannel = 1\n{block}\n"
+        ))
     }
 
     #[test]
-    fn bad_configs_are_rejected() {
-        assert!(Config::parse("").is_err());
-        assert!(Config::parse("[[camera]]\nchannel = 1\ndevice = \"/dev/video0\"\n").is_err());
-        assert!(
-            Config::parse(
-                "[[camera]]\nchannel = 0\ndevice = \"/dev/video0\"\nusb_port = \"1-1\"\n"
-            )
-            .is_err()
+    fn an_unknown_setting_is_ignored_and_reported() {
+        let c = with_channel_1("usb_port = \"1-1\"\nexposur_us = 5.0\ngain = 2.0");
+        assert_eq!(
+            c.problems,
+            ["channel 1: unknown setting exposur_us, ignored"]
         );
-        assert!(
-            Config::parse("[[camera]]\nchannel = 0\ndevice = \"/dev/video0\"\nexposure = 3\n")
-                .is_err()
+        assert!(matches!(c.cameras[1].source, CameraSource::Uvc(_)));
+        assert_eq!((c.cameras[1].gain, c.cameras[1].exposure_us), (2.0, 1000.0));
+
+        let c = Config::parse(
+            "colour = 1\nqueue_frames = 0\ngvcp_bind = \"x\"\ngvcp_port = 5000\n\
+             [device]\nuser_name = \"left\"\nserial = 5\nplace = \"desk\"\n\
+             [[camera]]\nchannel = 0\nusb = \"any\"\n",
         );
+        assert_eq!((c.queue_frames, c.gvcp_port), (2, 5000));
+        assert_eq!((&*c.gvcp_bind, &*c.device.user_name), ("0.0.0.0", "left"));
+        assert_eq!(c.problems.len(), 5, "{:?}", c.problems);
+        for text in [
+            "unknown setting colour, ignored",
+            "unknown setting device.place, ignored",
+            "device.serial: ignored, because it is bad: invalid type",
+            "queue_frames: ignored, because it is bad: it must be at least 1",
+            "gvcp_bind: ignored, because it is bad",
+        ] {
+            assert!(
+                c.problems.iter().any(|p| p.starts_with(text)),
+                "{text} is not in {:?}",
+                c.problems
+            );
+        }
+    }
+
+    #[test]
+    fn a_camera_with_a_bad_value_is_off_and_the_others_work() {
+        let port = || Some(UvcAddress::UsbPort("1-1".into()));
+        for (block, address, text) in [
+            // Another channel must not take the camera of a channel that is off.
+            (
+                "usb_port = \"1-1\"\nwidth = \"big\"",
+                port(),
+                "width is bad: invalid type",
+            ),
+            (
+                "usb_port = \"1-1\"\npixel_format = \"RGB8\"",
+                port(),
+                "pixel_format is bad: unknown format \"RGB8\"",
+            ),
+            (
+                "usb_port = \"1-1\"\ndevice = \"/dev/video0\"",
+                None,
+                "set exactly one of usb,",
+            ),
+            (
+                "csi_subdev = \"/dev/v4l-subdev2\"",
+                None,
+                "csi_subdev needs csi_video",
+            ),
+            ("usb = \"1-2\"", None, "usb is bad: unknown variant"),
+            ("", None, "set exactly one of usb,"),
+        ] {
+            let c = with_channel_1(block);
+            assert_eq!(c.cameras[1].source, CameraSource::Off(address), "{block}");
+            assert!(matches!(c.cameras[0].source, CameraSource::Replay { .. }));
+            assert_eq!(c.problems.len(), 1, "{:?}", c.problems);
+            let p = &c.problems[0];
+            assert!(
+                p.starts_with("channel 1: the camera is off") && p.contains(text),
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_channel_keeps_its_number_when_a_block_is_bad() {
+        let block = |channel: &str| format!("[[camera]]\nchannel = {channel}\nreplay = \"a\"\n");
+        let off = |text: &str| {
+            let c = Config::parse(text);
+            let off = |c: &CameraConfig| matches!(c.source, CameraSource::Off(_));
+            (c.cameras.iter().map(off).collect::<Vec<_>>(), c.problems)
+        };
+        // A gap, two blocks for one channel, and a channel that does not exist.
+        let (cameras, problems) = off(&(block("0") + &block("2")));
+        assert_eq!(cameras, [false, true, false]);
+        assert_eq!(problems, ["channel 1: the file has no block for it"]);
+        let (cameras, problems) = off(&(block("0") + &block("1") + &block("0")));
+        assert_eq!((cameras, problems.len()), (vec![true, false], 1));
+        for bad in ["4", "-1", "\"0\""] {
+            let (cameras, problems) = off(&(block("0") + &block(bad)));
+            assert_eq!(cameras, [false]);
+            assert!(
+                problems[0].starts_with("camera block 2: ignored"),
+                "{problems:?}"
+            );
+        }
+        for (text, problem) in [
+            ("", "the file has no [[camera]] block"),
+            (
+                "[camera]\nchannel = 0\n",
+                "camera: ignored, because it is not [[camera]]",
+            ),
+        ] {
+            assert_eq!(off(text), (vec![true], vec![problem.to_string()]));
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_turns_all_cameras_off_and_keeps_the_interface() {
+        let c = Config::parse(
+            "interface = \"eth0\"\nptp = \"\n[[camera]]\nchannel = 0\nusb = \"any\"\n",
+        );
+        assert_eq!(c.interface.as_deref(), Some("eth0"));
+        assert_eq!(c.cameras.len(), 1);
+        assert_eq!(c.cameras[0].source, CameraSource::Off(None));
+        assert_eq!(c.problems.len(), 1);
         assert!(
-            Config::parse(
-                "[[camera]]\nchannel = 0\ndevice = \"/dev/video0\"\npixel_format = \"RGB8\"\n"
-            )
-            .is_err()
+            c.problems[0].starts_with("all cameras are off, because line 2 is not TOML"),
+            "{:?}",
+            c.problems
         );
     }
 }

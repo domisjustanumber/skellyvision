@@ -42,6 +42,10 @@ pub mod feat {
     pub const ANALOG_INPUT_BASE: u32 = 0x0001_0100;
     pub const ANALOG_INPUT_STRIDE: u32 = 8;
 
+    /// BridgeConfigProblems, a string. It is empty when the bridge uses all of the config file.
+    pub const CONFIG_PROBLEMS: u32 = 0x0001_0400;
+    pub const CONFIG_PROBLEMS_LEN: u32 = 1024;
+
     /// The first per-source block. Source `i` starts at `SOURCE_BASE + i * SOURCE_STRIDE`.
     pub const SOURCE_BASE: u32 = 0x0002_0000;
     pub const SOURCE_STRIDE: u32 = 0x0000_1000;
