@@ -42,6 +42,7 @@ These entries wait for a decision of the user. Section is the section or area of
 
 | # | Decision | Section | Status |
 |---|----------|---------|--------|
+| [8WXC](entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md) | A colour CSI camera (IMX219, for tests) goes through the ISP with fixed parameters and no `rkaiq`; its chroma is real | `none` | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).

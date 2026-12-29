@@ -289,7 +289,7 @@ SkellyCam plans this work. These are the requirements its side must meet to use 
 7. Detect block ID gaps and report dropped frames per camera.
 8. Decode JPEG with SkellyCam's existing decode path. The bridge never decodes.
 9. Show per-camera stats: fps, bitrate, drops and the timestamp source mix.
-10. For a CSI source (Phase 2, [ADR-7CBK](../decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md)): accept the GVSP H.264 payload type with extended chunks, take the timestamp of each frame from ChunkTimestamp (the H.264 leader has none), and decode each access unit as standard 4:2:0 H.264. A `Mono8` source has flat chroma, so the receiver uses the luma plane.
+10. For a CSI source (Phase 2, [ADR-7CBK](../decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md)): accept the GVSP H.264 payload type with extended chunks, take the timestamp of each frame from ChunkTimestamp (the H.264 leader has none), and decode each access unit as standard 4:2:0 H.264. A `Mono8` source has flat chroma, so the receiver uses the luma plane. For a different `PixelFormat`, the chroma is real. Take the range and the matrix from the SPS ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
 
 This receiver code should be generic enough to grow into support for other GigE Vision cameras later.
 
