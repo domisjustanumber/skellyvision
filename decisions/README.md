@@ -42,6 +42,7 @@ These entries wait for a decision of the user. Section is the section or area of
 
 | # | Decision | Section | Status |
 |---|----------|---------|--------|
+| [GMB2](entries/GMB2-the-aura-installs-its-own-updates.md) | The Aura finds, installs and tests its own updates, and goes back when the cameras stop; SSH takes a key only | none | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).

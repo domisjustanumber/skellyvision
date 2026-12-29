@@ -58,6 +58,8 @@ REQUIRED_FILES = [
     "etc/init.d/S45fq-pacing",
     "etc/init.d/S60gige-bridge",
     "usr/bin/gige-bridge",
+    "usr/bin/python3",
+    "usr/sbin/iptables-restore",
 ]
 
 
@@ -119,10 +121,11 @@ def release_label(version: str, commit: str, dirty: bool) -> str:
     return f"{version}+g{commit}{'.dirty' if dirty else ''}"
 
 
-def manifest(label: str) -> str:
-    """Return the RAUC manifest of the bundle."""
+def manifest(label: str, build: str) -> str:
+    """Return the RAUC manifest of the bundle. A device compares its version and build time, which
+    are signed, with its own (skellyvision-update)."""
     return (
-        f"[update]\ncompatible=skellyvision-luckfox-aura-emmc\nversion={label}\n\n"
+        f"[update]\ncompatible=skellyvision-luckfox-aura-emmc\nversion={label}\nbuild={build}\n\n"
         "[bundle]\nformat=verity\n\n"
         "[image.rootfs]\nfilename=system.img\n\n"
         "[image.boot]\nfilename=boot.img\n"
@@ -180,8 +183,9 @@ def git(*args: str) -> str:
 
 
 class Builder:
-    def __init__(self, work: Path, keys: Path, label: str) -> None:
+    def __init__(self, work: Path, keys: Path, label: str, build_time: str) -> None:
         self.work, self.keys, self.label = work, keys, label
+        self.build_time = build_time
         self.logs = work / "logs"
 
     def inside(self, path: Path) -> Path:
@@ -273,7 +277,8 @@ class Builder:
         self.container(
             *["python3", "tools/aura_image.py", "--sdk", self.inside(sdk)],
             *["--bridge", self.inside(program), "--keyring", "/keys/cert.pem"],
-            *["--label", self.label, "--base-config", BASE_CONFIG],
+            *["--label", self.label, "--build-time", self.build_time],
+            *["--base-config", BASE_CONFIG],
             cwd=Path("/repo"),
             stdout=subprocess.DEVNULL,
         )
@@ -308,7 +313,7 @@ class Builder:
         """Return which of the label, the program and the certificate the extracted image does not
         have as in this build. A device with an old certificate refuses the bundle."""
         wanted = {
-            "label": ("etc/skellyvision-release", f"{self.label}\n".encode()),
+            "label": ("etc/skellyvision-release", f"{self.label}\n{self.build_time}\n".encode()),
             "program": ("usr/bin/gige-bridge", (self.work / "gige-bridge").read_bytes()),
             "certificate": ("etc/rauc/keyring.pem", (self.keys / "cert.pem").read_bytes()),
         }
@@ -366,7 +371,7 @@ class Builder:
         folder.mkdir()
         for name in ("system.img", "boot.img"):
             shutil.copy2(images / name, folder)
-        (folder / "manifest.raucm").write_text(manifest(self.label))
+        (folder / "manifest.raucm").write_text(manifest(self.label, self.build_time))
         program, target = self.inside(rauc), self.inside(bundle)
         sign = ["--cert", "/keys/cert.pem", "--key", "/keys/key.pem"]
         quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
@@ -380,6 +385,14 @@ class Builder:
         for name in ("update.img", "bundle.raucb"):
             lines.append(f"{file_sha256(out / name)}  {name}\n")
         (out / "SHA256SUMS").write_text("".join(lines))
+        # A device reads this file to find a new bundle.
+        offer = {
+            "version": self.label,
+            "build": self.build_time,
+            "sha256": file_sha256(out / "bundle.raucb"),
+            "size": (out / "bundle.raucb").stat().st_size,
+        }
+        (out / "update.json").write_text(json.dumps(offer) + "\n")
         shutil.rmtree(folder)
         bundle.unlink()
         return out
@@ -453,7 +466,8 @@ def main(argv: list[str] | None = None) -> int:
         bridge = args.bridge or build_program(work)
         if not bridge.is_file():
             raise BuildError(f"{bridge} is not a file")
-        builder = Builder(work, (args.keys or work / "keys").resolve(), label)
+        build_time = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        builder = Builder(work, (args.keys or work / "keys").resolve(), label, build_time)
         for name in ("home", "br-dl", "ccache", "logs"):
             (work / name).mkdir(exist_ok=True)
         cache = work / "home" / ".buildroot-ccache"

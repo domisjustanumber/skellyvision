@@ -1,0 +1,49 @@
+#!/bin/sh
+# Starts sshd. It replaces the script of Buildroot.
+#
+# A login needs a key of /etc/ssh/authorized_keys. That folder is on /userdata, so an update does not
+# change the sshd_config of a device. The options here come from the image, and sshd uses them before
+# its file.
+
+PIDFILE=/var/run/sshd.pid
+
+umask 077
+
+start() {
+	/usr/bin/ssh-keygen -A
+	printf "Starting sshd: "
+	if start-stop-daemon --start --pidfile "$PIDFILE" --exec /usr/sbin/sshd -- \
+		-o PasswordAuthentication=no \
+		-o KbdInteractiveAuthentication=no \
+		-o PermitEmptyPasswords=no \
+		-o PermitRootLogin=prohibit-password \
+		-o AuthorizedKeysFile=/etc/ssh/authorized_keys; then
+		echo "OK"
+	else
+		echo "FAIL"
+	fi
+}
+
+stop() {
+	start-stop-daemon --stop --pidfile "$PIDFILE" --exec /usr/sbin/sshd
+	# sshd removes its PID file at its end.
+	n=0
+	while [ -f "$PIDFILE" ] && [ "$n" -lt 50 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac
+exit 0

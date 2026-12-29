@@ -5,6 +5,8 @@
 # It also limits the time of the start-up. S98rauc-mark-good makes the file $STARTED at the end of
 # the start-up. With no such file $LIMIT s after the start of the kernel, the feeding stops. U-Boot
 # then counts one more failed start, and goes back to the other slot after 7 of them.
+# While an update is on trial (the file $TRIAL), skellyvision-update makes the file $STARTED when the
+# cameras work again. The limit is then $TRIAL_LIMIT s.
 #
 # On TERM, for example at a shutdown, it stops the watchdog, so that `halt` does not restart the board.
 #
@@ -15,6 +17,8 @@ STARTED="${WATCHDOG_STARTED:-/run/start-up-done}"
 UPTIME="${WATCHDOG_UPTIME:-/proc/uptime}"
 PIDFILE="${WATCHDOG_PIDFILE:-/run/watchdog.pid}"
 LIMIT="${WATCHDOG_LIMIT:-120}"
+TRIAL="${WATCHDOG_TRIAL:-/userdata/update/trial}"
+TRIAL_LIMIT=600
 INTERVAL="${WATCHDOG_INTERVAL:-5}"
 
 feed() {
@@ -23,8 +27,10 @@ feed() {
 	trap 'printf V >&3; exec 3>&-; exit 0' TERM
 	while :; do
 		read -r up _ <"$UPTIME"
-		if [ ! -e "$STARTED" ] && [ "${up%%.*}" -ge "$LIMIT" ]; then
-			logger -t watchdog "the start-up is not complete after $LIMIT s, the board resets"
+		limit="$LIMIT"
+		[ ! -e "$TRIAL" ] || limit="$TRIAL_LIMIT"
+		if [ ! -e "$STARTED" ] && [ "${up%%.*}" -ge "$limit" ]; then
+			logger -t watchdog "the start-up is not complete after $limit s, the board resets"
 			# Keep the device open and do not feed it.
 			trap '' TERM
 			while :; do sleep 60 3>&-; done

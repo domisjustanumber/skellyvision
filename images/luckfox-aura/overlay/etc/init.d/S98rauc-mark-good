@@ -3,16 +3,27 @@
 # boot tries for this slot. If the system fails before this script for 7 boots, U-Boot falls back
 # to the other slot.
 # The file /run/start-up-done tells S03watchdog that the start-up is complete.
+#
+# After an update by skellyvision-update, the file $TRIAL is there. Then that program does the two
+# steps, when the cameras work again.
+#
+# START_UP_TRIAL and START_UP_DONE change the paths, for tests.
+
+TRIAL="${START_UP_TRIAL:-/userdata/update/trial}"
 
 case "$1" in
 start)
+	if [ -e "$TRIAL" ]; then
+		echo "rauc: the update is on trial, the slot is not marked good"
+		exit 0
+	fi
 	mkdir -p /userdata/rauc
 	if rauc status mark-good booted; then
 		echo "rauc: booted slot marked good"
 	else
 		echo "rauc: could not mark the booted slot good" >&2
 	fi
-	: >/run/start-up-done
+	: >"${START_UP_DONE:-/run/start-up-done}"
 	;;
 stop | restart | reload) ;;
 *)

@@ -59,7 +59,7 @@ def test_the_label_shows_changes_that_are_not_committed() -> None:
 
 def test_the_manifest_is_for_the_devices_of_the_image() -> None:
     made = configparser.ConfigParser()
-    made.read_string(bai.manifest("0.1.0+gabc1234"))
+    made.read_string(bai.manifest("0.1.0+gabc1234", "20261229T201500Z"))
     assert made["update"]["version"] == "0.1.0+gabc1234"
     system = configparser.ConfigParser()
     conf = ROOT / bai.IMAGE_DIR / "overlay" / "etc" / "rauc" / "system.conf"
@@ -88,7 +88,7 @@ def test_the_label_of_the_command_line_wins(
 ) -> None:
     labels = []
 
-    def builder(_work: Path, _keys: Path, label: str) -> None:
+    def builder(_work: Path, _keys: Path, label: str, _build_time: str) -> None:
         labels.append(label)
         raise bai.BuildError("stop")
 
@@ -125,9 +125,9 @@ def test_an_image_with_files_of_an_earlier_build_is_found(tmp_path: Path) -> Non
         folder.mkdir(parents=True)
     (tmp_path / "gige-bridge").write_bytes(b"new")
     (keys / "cert.pem").write_bytes(b"new")
-    (root / "etc/skellyvision-release").write_bytes(b"1.2.3\n")
+    (root / "etc/skellyvision-release").write_bytes(b"1.2.3\n20261229T201500Z\n")
     (root / "usr/bin/gige-bridge").write_bytes(b"new")
-    builder = bai.Builder(tmp_path, keys, "1.2.3")
+    builder = bai.Builder(tmp_path, keys, "1.2.3", "20261229T201500Z")
     assert builder.stale_files(root) == ["certificate"]
     (root / "etc/rauc/keyring.pem").write_bytes(b"old")
     assert builder.stale_files(root) == ["certificate"]
@@ -145,14 +145,14 @@ def test_the_work_folder_cannot_be_in_the_repository(capsys: pytest.CaptureFixtu
 def test_half_a_key_pair_stops_the_build(tmp_path: Path) -> None:
     (tmp_path / "cert.pem").write_text("x")
     with pytest.raises(bai.BuildError, match="or none of them"):
-        bai.Builder(tmp_path, tmp_path, "x").make_keys()
+        bai.Builder(tmp_path, tmp_path, "x", "20261229T201500Z").make_keys()
 
 
 def test_a_wrong_sdk_archive_stops_the_build(tmp_path: Path) -> None:
     (tmp_path / "dl").mkdir()
     (tmp_path / "dl" / "sdk.tar.gz").write_text("not the SDK")
     with pytest.raises(bai.BuildError, match="is not the SDK of this build"):
-        bai.Builder(tmp_path, tmp_path, "x").get_sdk()
+        bai.Builder(tmp_path, tmp_path, "x", "20261229T201500Z").get_sdk()
     assert not (tmp_path / "sdk").exists()
 
 

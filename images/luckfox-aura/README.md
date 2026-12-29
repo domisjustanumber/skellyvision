@@ -222,7 +222,8 @@ The device can lose power at any time:
   slot as good. If the slot does not get to that script in 7 boot attempts, U-Boot boots the other
   slot.
 - The hardware watchdog resets a board that hangs. `S03watchdog` feeds it. When the start-up does not get
-  to `S98rauc-mark-good` in 120 s, the feeding stops, and U-Boot counts a failed start.
+  to `S98rauc-mark-good` in 120 s, the feeding stops, and U-Boot counts a failed start. While an update is on
+  trial, `skellyvision-update` marks the slot, and the limit is 600 s.
 - At each start, the start-up checks the data partition with `e2fsck`. If it cannot mount the
   partition, it formats the partition.
 
@@ -236,15 +237,60 @@ The image starts in slot A.
 
 ## Update
 
-Copy the bundle to the device, then install it:
+The device finds, installs and tests a new version by itself
+([ADR-GMB2](../../decisions/entries/GMB2-the-aura-installs-its-own-updates.md)). It looks 10 minutes after its start and
+then each day. It installs an update when no receiver had control of the bridge for 30 minutes. The new version must
+send frames from the same cameras. If it does not do this in 5 minutes, the device goes back to the old version, and it
+does not try that build again.
+
+On the device:
+
+| Command | Result |
+|---|---|
+| `skellyvision-update status` | Shows the version, the state and the last failure |
+| `skellyvision-update now` | Looks now and installs at once, but not while a receiver has control. It also tries a failed build again. |
+| `touch /userdata/update/off` | Turns the automatic updates off. Delete the file to turn them on. |
+| `echo https://<address> >/userdata/update/source` | Gets the updates from a web address with the files `update.json` and `bundle.raucb`. Delete the file to use the source of the image. |
+
+The log is in `/var/log/messages`.
+
+### Updates from your computer
+
+The source of the image is `local`: a computer on the same network, or on the direct cable. Each local build has the
+files that a device needs.
+
+1. Build the image ([section Build on Windows](#build-on-windows)).
+2. Permit port 8477 in the firewall of the computer. On Windows, run these commands one time in PowerShell as
+   administrator. They permit only devices of the same network:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "SkellyVision updates (TCP)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8477 -RemoteAddress LocalSubnet
+   New-NetFirewallRule -DisplayName "SkellyVision updates (UDP)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 8477 -RemoteAddress LocalSubnet
+   ```
+
+3. In the repository, run `uv run --no-sync python tools/serve_updates.py`. It gives the newest build of `aura-out` to
+   each device that asks, and no other file.
+
+Do not stop the server until the device has the new version and `skellyvision-update status` shows no trial. The device
+takes only a bundle that the key of its image signed.
+
+### Update by hand
+
+A device with no update service needs this step one time. This way has no trial. Copy the bundle to the device, then
+install it:
 
 ```sh
 rauc install /userdata/gige-bridge-<label>-luckfox-aura-emmc.raucb
 reboot
 ```
 
-`rauc status` shows the slots and the slot that is in use. A service that gets new bundles from the
-GitHub releases is open work.
+`rauc status` shows the slots and the slot that is in use.
+
+## Access over the network
+
+- SSH takes a key only, also on a device with an older `sshd_config`. The keys are in
+  `/userdata/etc/ssh/authorized_keys`. An update keeps them.
+- adb works over the USB-C cable only. It has no password.
 
 ## Signing key
 
@@ -293,4 +339,9 @@ The CI build does not test the image on an Aura. Check these items on the first 
   again by itself.
 - With the firmware in `/userdata/firmware`, `iw dev wlan0 scan` finds networks.
 - SSH works, and its host keys stay the same after an update.
-- The root password is the LuckFox default. Set a new one before the devices go out.
+- The root password is the LuckFox default. SSH does not take it.
+- `ssh -o PubkeyAuthentication=no` gets no password question. `adb connect <address>` gets no answer, and adb over the
+  USB-C cable works. `iptables -S INPUT` shows the rule for port 5555.
+- A new build comes to the device by itself, and `skellyvision-update status` shows no trial after it.
+- A build whose bridge does not start goes back to the old version. `skellyvision-update status` shows the failure.
+- `skellyvision-update now` installs nothing while a receiver has control.

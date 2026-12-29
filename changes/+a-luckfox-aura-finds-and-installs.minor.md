@@ -1,0 +1,1 @@
+A LuckFox Aura finds and installs new versions by itself, from a computer on the same network that runs `tools/serve_updates.py` or from a web address. When its cameras do not send frames after an update, it goes back to the old version. See `skellyvision-update status`.
