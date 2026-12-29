@@ -1,11 +1,8 @@
 # 9RMD — CSI sensor drivers, and one GPL-2.0 folder for the kernel parts
 
-**Status:** accepted, 2026-12-15 (user, CSI planning task, Q6, Q10, Q17 and Q18), with a driver
-correction at landing, 2026-12-21. Absorbed into
-[`specs/phase2-csi.md#1-goal-and-scope`](../../specs/phase2-csi.md#1-goal-and-scope),
-[`specs/phase2-csi.md#2-cameras-and-hardware`](../../specs/phase2-csi.md#2-cameras-and-hardware),
-[`specs/phase2-csi.md#11-build-steps`](../../specs/phase2-csi.md#11-build-steps),
-2026-12-27 (no PR yet).
+**Status:** superseded by [8WXC](8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md), 2026-12-29 (no
+PR yet). It was accepted on 2026-12-15 (user, CSI planning task, Q6, Q10, Q17 and Q18), with a driver
+correction at landing, 2026-12-21, and absorbed on 2026-12-27.
 
 ## Decision
 

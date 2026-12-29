@@ -351,7 +351,7 @@ impl Encoder for X264Encoder {
 mod tests {
     use super::*;
     use crate::encode::h264::{is_self_contained_idr, sps_info};
-    use crate::encode::{EncoderSettings, FLAT_CHROMA};
+    use crate::encode::{EncoderSettings, FLAT_CHROMA, colour_patches};
 
     fn au(units: &[&[u8]]) -> Vec<u8> {
         let mut v = Vec::new();
@@ -415,6 +415,33 @@ mod tests {
         ] {
             assert!(a.contains(want), "{want} not in {a}");
         }
+    }
+
+    /// Runs `ffmpeg` when it is there with libx264.
+    #[test]
+    fn keeps_the_colours_of_a_picture() {
+        if !available() {
+            eprintln!("skip: no ffmpeg with libx264");
+            return;
+        }
+        let layout = Nv12Layout::new(320, 240, 336);
+        let mut picture = layout.blank();
+        colour_patches::paint(&layout, &mut picture);
+        let mut e = X264Encoder::new();
+        e.start(&EncodeParams {
+            layout,
+            fps: 30.0,
+            settings: EncoderSettings::default(),
+        })
+        .unwrap();
+        for tag in 0..2 {
+            let data = PictureData::Cpu(&picture);
+            assert!(e.encode(Picture { tag, data }).unwrap().is_empty());
+        }
+        let units = e.flush().unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), [&units[0].data[..], &units[1].data].concat()).unwrap();
+        colour_patches::check_file(&layout, file.path(), 2);
     }
 
     /// Runs `ffmpeg` when it is there with libx264.

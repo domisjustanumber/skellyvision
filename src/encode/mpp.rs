@@ -244,7 +244,7 @@ pub fn config_values(p: &EncodeParams) -> Vec<(&'static str, i32, bool)> {
         ("prep:hor_stride", l.hor_stride as i32, true),
         ("prep:ver_stride", l.ver_stride as i32, true),
         ("prep:format", MPP_FMT_YUV420SP, true),
-        ("prep:fix_chroma_en", 1, false),
+        ("prep:fix_chroma_en", !l.colour as i32, false),
         ("prep:fix_chroma_u", FLAT_CHROMA as i32, false),
         ("prep:fix_chroma_v", FLAT_CHROMA as i32, false),
         // The luma is the full range of the sensor. The primaries and the transfer stay unset:
@@ -555,6 +555,13 @@ impl Encoder for MppEncoder {
             (m.packet_deinit)(&mut packet);
             data
         };
+        if data.is_empty() {
+            // The output buffer of MPP has one byte for each pixel, and a larger frame comes back
+            // empty. `next_qp` takes that for a small frame, and the next one is larger still.
+            s.qp = s.params.settings.qp_max;
+            log::warn!("frame {} is too large for the encoder", picture.tag);
+            return Ok(Vec::new());
+        }
         s.qp = next_qp(s.qp, data.len(), &s.params);
         if s.params.settings.gop == 1 && !s.warned_form && !is_self_contained_idr(&data) {
             log::warn!("MPP gave a unit that is not SPS, PPS and IDR; check the header mode");

@@ -54,6 +54,11 @@ module_logs = ["research/decisions"]  # The folder of each module log.
 # sha256 = "<64 hex characters>"
 # reason = "upstream author credit"
 # allowed_term_urls = ["https://models.example.org/project-models/"]  # Reviewed public addresses that the term check skips.
+[[check_private_data.allowed_lines]]
+path = "kernel/drivers/media/i2c/imx219.c"
+line = 1606
+sha256 = "b7ec5da479fcdc63136b5f35d1aa8387ef384606530880b079d3ad07f3447fe4"
+reason = "upstream author credit in the Linux driver"
 
 [check_links]
 # doc_paths = ["specs/", "notes/"]  # The docs that the link check covers: a folder ends with /, else a file.

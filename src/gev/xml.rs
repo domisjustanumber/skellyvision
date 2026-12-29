@@ -15,11 +15,14 @@ use super::regs::{DeviceState, feat};
 pub mod pfnc {
     pub const MONO8: u32 = 0x0108_0001;
     pub const YCBCR422_8: u32 = 0x0210_003B;
+    /// NV12 with real chroma: a colour CSI camera.
+    pub const YCBCR420_8_SEMIPLANAR: u32 = 0x020C_0112;
 
     pub fn name(v: u32) -> &'static str {
         match v {
             MONO8 => "Mono8",
             YCBCR422_8 => "YCbCr422_8",
+            YCBCR420_8_SEMIPLANAR => "YCbCr420_8_YY_CbCr_Semiplanar",
             _ => "Unknown",
         }
     }
@@ -28,6 +31,7 @@ pub mod pfnc {
         match s {
             "Mono8" => Some(MONO8),
             "YCbCr422_8" => Some(YCBCR422_8),
+            "YCbCr420_8_YY_CbCr_Semiplanar" => Some(YCBCR420_8_SEMIPLANAR),
             _ => None,
         }
     }
