@@ -1,1 +1,1 @@
-The LuckFox Aura image has no login over the network with a password: SSH takes a key only, and adb works over the USB-C cable only.
+The LuckFox Aura image has no login over the network with a password: SSH takes a key only, and adb works over the USB-C cable only. To give a device your key over that cable, run `tools/add_ssh_key.py`.

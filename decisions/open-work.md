@@ -19,7 +19,7 @@ task. Delete an item when its work is done. The PR that closes an item records t
 - Ask SeekWave or LuckFox for a licence of the Wi-Fi firmware. With it, the image can hold the firmware
   ([ADR-QVN7](entries/QVN7-the-user-adds-the-parts-with-no-licence.md)).
 - Test the update service on an Aura: a good update, a broken one, and an update while a receiver has control. Also
-  test that adb works over USB-C and not over the network, and that SSH refuses a password
+  test that adb works over USB-C and not over the network, that SSH refuses a password, and `tools/add_ssh_key.py`
   ([ADR-GMB2](entries/GMB2-the-aura-installs-its-own-updates.md)).
 - Before the first release: put `update.json` and `bundle.raucb` in the release, and set the source of the image to its
   address ([ADR-GMB2](entries/GMB2-the-aura-installs-its-own-updates.md)).

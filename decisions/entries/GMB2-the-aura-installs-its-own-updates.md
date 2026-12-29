@@ -23,6 +23,8 @@ the old version and with no login over the network that uses a password. The det
 6. The device trusts the signature of the bundle only. It does not trust the source.
 7. SSH takes a key only. The start-up script gives the options to `sshd`, because `sshd_config` is on `/userdata` and an
    update does not change it. A firewall rule of the device stops adb over the network. adb over the USB-C cable stays.
+8. The image has no SSH key. `tools/add_ssh_key.py` writes the public key of the user to the device over the USB-C cable.
+   The user selected this way: "Yes, use USB-C".
 
 ## Reason
 
@@ -41,7 +43,9 @@ the old version and with no login over the network that uses a password. The det
   ([ADR-8F7C](8F7C-a-config-problem-stops-only-its-own-camera.md)).
 - A manual `rauc install` has no trial, as before.
 - A release on GitHub can be a source when it has the two files with these names, and when the image has the release key.
-- A device with no key in `/userdata/etc/ssh/authorized_keys` has no login over the network.
+- A device with no key in `/userdata/etc/ssh/authorized_keys` has no login over the network. A full flash removes the key,
+  because `update.img` has a new `userdata` partition. The person must then run the tool again.
+- A person with the USB-C cable can control the device.
 
 ## Evidence
 

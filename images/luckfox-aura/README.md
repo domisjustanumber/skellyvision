@@ -233,7 +233,11 @@ The device can lose power at any time:
 2. Put the Aura in Maskrom or Loader mode. The LuckFox Aura documents tell how.
 3. Write `update.img` with RKDevTool (Windows) or `upgrade_tool` (Linux), as for a LuckFox image.
 
-The image starts in slot A.
+The image starts in slot A. For a login over SSH, give the device your key
+([section Access over the network](#access-over-the-network)). The bridge needs no login.
+
+`update.img` also has a new data partition, so this install removes the SSH keys, the config and the Wi-Fi settings of the
+device.
 
 ## Update
 
@@ -288,9 +292,30 @@ reboot
 
 ## Access over the network
 
-- SSH takes a key only, also on a device with an older `sshd_config`. The keys are in
-  `/userdata/etc/ssh/authorized_keys`. An update keeps them.
+- SSH takes a key only, also on a device with an older `sshd_config`. The image has no key, so a new device takes no SSH
+  login.
 - adb works over the USB-C cable only. It has no password.
+
+To give the device your key, on your computer:
+
+1. Install adb, the program of Google for the USB-C cable. On Windows: `winget install --id Google.PlatformTools` (8 MB).
+   Then open a new terminal.
+2. Connect the USB-C cable, and wait until the device started.
+3. In the repository, run this command with your public key:
+
+   ```sh
+   uv run --no-sync python tools/add_ssh_key.py ~/.ssh/id_ed25519.pub
+   ```
+
+The key is in `/userdata/etc/ssh/authorized_keys`. An update keeps it. After a first install or when the key is lost, run the
+command again.
+
+A first install also gives the device a new host key. Then `ssh` shows `REMOTE HOST IDENTIFICATION HAS CHANGED`. This is
+normal after a first install only. Remove the old host key, then connect again:
+
+```sh
+ssh-keygen -R <address of the device>
+```
 
 ## Signing key
 
