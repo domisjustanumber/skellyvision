@@ -1,0 +1,1 @@
+A sudden change from a dark to a bright picture no longer makes a USB camera lose most of its frames for a moment: the bridge sends a frame that is larger than the frames before it at the rate that this frame needs
