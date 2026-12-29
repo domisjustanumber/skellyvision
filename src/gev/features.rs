@@ -221,6 +221,7 @@ pub fn table(state: &DeviceState) -> Table {
         Enumeration(device(feat::THROUGHPUT_LIMIT_MODE), entries(&[("Off", 0), ("On", 1)])));
     t.add("DeviceLinkThroughputLimit", "The bandwidth that all streams share, in bits per second.", Integer(device(feat::THROUGHPUT_LIMIT)))
         .range(MIN_THROUGHPUT_BPS, MAX_THROUGHPUT_BPS).unit("bps");
+    t.add("BridgeThroughputSplitByNeed", "1: the bridge splits DeviceLinkThroughputLimit by the rate that each stream needs. A bridge without this feature gives each stream an equal part.", Constant(1));
     // The SFNC and the GEV names of the device time use the same registers.
     let control = device(reg::TIMESTAMP_CONTROL).wo().named("TimestampControlReg");
     let latched = device(reg::TIMESTAMP_VALUE_HIGH).len(8).ro().named("TimestampValueReg");

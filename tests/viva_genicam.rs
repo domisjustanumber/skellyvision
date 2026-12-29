@@ -106,6 +106,7 @@ fps = 30
         let mut cam = blocking::connect(&device).unwrap();
         assert_eq!(cam.get_integer("GevStreamChannelCount").unwrap(), 2);
         assert_eq!(cam.get_integer("SourceCount").unwrap(), 2);
+        assert_eq!(cam.get_integer("BridgeThroughputSplitByNeed").unwrap(), 1);
 
         // Each source has its own mode under SourceSelector.
         cam.set_enum("SourceSelector", "Source0").unwrap();

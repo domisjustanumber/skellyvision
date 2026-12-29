@@ -31,6 +31,11 @@ pub struct SourceRegs {
     pub pixel_format: u32,
     pub payload_size: u32,
     pub acquiring: bool,
+    /// The send rate that the frames of the stream need, in bytes per second. 0 before the first
+    /// frame of an acquisition.
+    pub need_bytes_per_s: u64,
+    /// The send rate of the frame that is on its way, in bytes per second. 0 between two frames.
+    pub sending_bytes_per_s: u64,
     /// JPEG from a UVC camera, or H.264 from an encoder.
     pub payload: PayloadKind,
     /// The encoder settings of an encoding source.
@@ -66,6 +71,8 @@ impl SourceRegs {
             pixel_format,
             payload_size: 0,
             acquiring: false,
+            need_bytes_per_s: 0,
+            sending_bytes_per_s: 0,
             payload: PayloadKind::Jpeg,
             encoder: EncoderSettings::default(),
             pending_high: None,
@@ -291,6 +298,7 @@ impl SourceRegs {
             feat::ACQUISITION_START | feat::ACQUISITION_STOP if v == 0 => Ok(vec![]),
             feat::ACQUISITION_START => {
                 self.acquiring = true;
+                self.need_bytes_per_s = 0;
                 Ok(vec![Effect::StartAcquisition(src)])
             }
             feat::ACQUISITION_STOP => {

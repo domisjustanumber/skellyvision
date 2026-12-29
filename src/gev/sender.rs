@@ -37,7 +37,6 @@ pub struct Snapshot {
     pub pixel_format: u32,
     pub clock: DeviceClock,
     pub fps: f64,
-    pub share_bytes_per_s: Option<u64>,
 }
 
 impl Snapshot {
@@ -54,7 +53,6 @@ impl Snapshot {
             pixel_format: s.pixel_format,
             clock: state.clock,
             fps: s.fps,
-            share_bytes_per_s: state.stream_share_bytes_per_s(),
         }
     }
 }
@@ -370,6 +368,8 @@ impl Channel {
             // A new acquisition restarts the sequence: move the base up.
             if last_seq.is_some_and(|s| frame.sequence <= s) {
                 base = last_block_id;
+                // The mode can be a different one.
+                sizes = SizeWindow::new(60);
             }
             last_seq = Some(frame.sequence);
             let block_id = base + frame.sequence + 1;
@@ -390,11 +390,10 @@ impl Channel {
             self.keep(block.clone(), dest);
             let wire = block.wire_bytes();
             sizes.push(wire);
-            let rate = target_rate(
-                sizes.p90().unwrap_or(wire),
-                snap.fps,
-                snap.share_bytes_per_s,
-            );
+            let need = target_rate(sizes.p90().unwrap_or(wire), snap.fps);
+            let Some(rate) = self.take_rate(&state, need) else {
+                continue;
+            };
             // GevSCPD is in ticks, and a tick is 1 ns.
             pacer.configure(rate, snap.packet_delay_ticks as u64);
             self.stats.pacing_rate_bps.store(rate, Ordering::Relaxed);
@@ -416,6 +415,7 @@ impl Channel {
             // The kernel can still hold the last packets. Wait for them, so that late frames stay
             // in the queue of the bridge, which drops the old ones.
             sleep_until_ns(last_time);
+            state.lock().unwrap().release_rate(self.index);
             let done = monotonic_ns();
             self.stats.packets_sent.fetch_add(sent, Ordering::Relaxed);
             self.stats.frames_sent.fetch_add(1, Ordering::Relaxed);
@@ -423,6 +423,19 @@ impl Channel {
                 .add_latency(done.saturating_sub(frame.arrival_ns));
             self.update_bitrate(&mut window_start, &mut window_bytes, wire as u64);
         }
+    }
+
+    /// Takes the send rate for one frame. It waits while the other streams still use it, which is at
+    /// most until the end of the frame that each one sends now. `None`: the stream stopped.
+    fn take_rate(&self, state: &Mutex<DeviceState>, need: u64) -> Option<u64> {
+        while !self.stop.load(Ordering::Relaxed) && self.acquiring.load(Ordering::Relaxed) {
+            let rate = state.lock().unwrap().take_rate(self.index, need);
+            if rate.is_some() {
+                return rate;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        None
     }
 
     fn update_bitrate(&self, start: &mut u64, bytes: &mut u64, add: u64) {
@@ -677,6 +690,59 @@ mod tests {
         assert_eq!(ch.stats.frames_sent.load(Ordering::Relaxed), 2);
         ch.stop();
         t.join().unwrap();
+    }
+
+    #[test]
+    fn a_stream_with_large_frames_loses_none_next_to_small_streams() {
+        // The rates of an Aura divided by 10: 26, 27 and 117 Mbit/s with a limit of 300 Mbit/s. A
+        // third of the limit is not enough for the largest stream.
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(rx_addr) = rx.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let sizes = [2_600, 2_700, 11_700];
+        let mut s = sample_state(sizes.len());
+        s.throughput_limit_bps = 30_000_000;
+        for c in &mut s.channels {
+            c.dest = *rx_addr.ip();
+            c.host_port = rx_addr.port();
+        }
+        for source in &mut s.sources {
+            source.acquiring = true;
+        }
+        let state = Arc::new(Mutex::new(s));
+        let channels: Vec<_> = (0..sizes.len())
+            .map(|i| {
+                let ch = Channel::open(
+                    i,
+                    "127.0.0.1:0".parse().unwrap(),
+                    Arc::new(FrameQueue::new(2)),
+                    Arc::new(SourceStats::default()),
+                    4,
+                    PacingMode::Userspace,
+                    None,
+                )
+                .unwrap();
+                ch.set_acquiring(true);
+                let t = ch.spawn(state.clone());
+                (ch, t)
+            })
+            .collect();
+        let mut dropped = 0;
+        for seq in 0..120 {
+            // A late wake-up of this thread must not bring the next frames closer together.
+            let next = monotonic_ns() + 1_000_000_000 / 120;
+            for ((ch, _), len) in channels.iter().zip(sizes) {
+                dropped += ch.queue.push(frame(seq, len)).is_some() as u32;
+            }
+            sleep_until_ns(next);
+        }
+        for (ch, t) in channels {
+            ch.stop();
+            t.join().unwrap();
+        }
+        // An equal split loses 16. A late wake-up of a thread on a busy computer can lose one.
+        assert!(dropped <= 4, "{dropped} frames lost");
     }
 
     #[test]

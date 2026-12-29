@@ -108,7 +108,9 @@ The Y8 replay source (section 9) gives the same NV12 pictures from PGM files on 
   - The QP stays in the QP range. The first frame gets the middle of the range.
   - The x264 encoder keeps its own rate control.
 - The highest bitrate is the lower of
-  200 Mbit/s and the share of the stream of the 900 Mbit/s throughput limit.
+  200 Mbit/s and an equal part of the throughput limit (900 Mbit/s by default) for each present
+  camera. The bridge sets it when the stream starts. It does not use the need of the streams here, because
+  the other streams can start later ([ADR-DQG1](../decisions/entries/DQG1-the-streams-share-the-throughput-limit-by-need.md)).
 - Encoder back ends behind one interface:
   - MPP, the C library of Rockchip for its video codecs, with feature `rockchip`. The bridge loads
     `librockchip_mpp` at run time, through its own thin bindings. Where MPP has the config keys

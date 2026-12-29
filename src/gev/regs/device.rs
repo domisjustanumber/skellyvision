@@ -10,6 +10,7 @@ use super::source::{ModeEntry, SourceRegs, device_mode_list};
 use crate::encode::{ENCODER_BUDGET_PX_PER_S, EncoderSettings};
 use crate::frame::{CameraStatus, PayloadKind, SourceStats};
 use crate::gev::consts::*;
+use crate::gev::pacing::split_limit;
 use crate::ptp::{DeviceClock, PtpReport, PtpState};
 use crate::sensors::{BoardSensors, MAX_ANALOG_INPUTS};
 
@@ -587,19 +588,65 @@ impl DeviceState {
         e
     }
 
-    /// The share of the throughput limit for one stream, in bytes per second, or `None` when
-    /// the limit is off.
-    pub fn stream_share_bytes_per_s(&self) -> Option<u64> {
-        self.share_bytes_per_s(|s| s.acquiring)
+    /// Takes the send rate for one frame of a source, in bytes per second. `need` is the rate that
+    /// its frames need. The source holds the rate until [`Self::release_rate`].
+    ///
+    /// `None`: the other streams still use the part of this one, with the frames that they started
+    /// before the need or the limit changed. The caller tries again.
+    pub fn take_rate(&mut self, source: usize, need: u64) -> Option<u64> {
+        self.sources[source].need_bytes_per_s = need;
+        let rate = if self.throughput_limit_on {
+            let limit = self.throughput_limit_bps as u64 / 8;
+            // A receiver can start a channel whose camera is absent. That channel sends nothing.
+            let needs: Vec<u64> = (0..self.sources.len())
+                .map(|i| {
+                    let s = &self.sources[i];
+                    let sends = i == source || (s.acquiring && !self.is_absent(i));
+                    if sends { s.need_bytes_per_s } else { 0 }
+                })
+                .collect();
+            let part = split_limit(&needs, limit)[source];
+            let others = self.sources.iter().enumerate();
+            let used: u64 = others
+                .filter(|(i, _)| *i != source)
+                .map(|(_, s)| s.sending_bytes_per_s)
+                .sum();
+            let free = limit.saturating_sub(used);
+            // At less than half of its part, a frame takes longer than the wait.
+            if free < part.div_ceil(2) {
+                return None;
+            }
+            part.min(free)
+        } else {
+            need
+        };
+        self.sources[source].sending_bytes_per_s = rate;
+        Some(rate)
     }
 
-    /// The settings for the encoder of a source, with its bitrate not above the share of the
-    /// stream (spec phase2-csi.md, section 4). An encoder keeps its settings while it runs, and a
-    /// receiver starts the streams one after the other, so this is the share with all of them.
+    /// Gives back the rate of [`Self::take_rate`], when the frame is sent.
+    pub fn release_rate(&mut self, source: usize) {
+        self.sources[source].sending_bytes_per_s = 0;
+    }
+
+    fn is_absent(&self, source: usize) -> bool {
+        self.camera_status[source].load(Ordering::Relaxed) == CameraStatus::Absent as u32
+    }
+
+    /// The settings for the encoder of a source, with its bitrate not above an equal part of the
+    /// throughput limit (spec phase2-csi.md, section 4). An encoder keeps its settings while it
+    /// runs, and a receiver starts the streams one after the other. So the needs are not known yet,
+    /// and with equal parts for all present cameras the H.264 streams always fit.
     pub fn encoder_settings(&self, source: usize) -> EncoderSettings {
         let mut e = self.sources[source].encoder;
-        if let Some(share) = self.share_bytes_per_s(|_| true) {
-            e.max_bitrate_bps = e.max_bitrate_bps.min(share * 8);
+        if self.throughput_limit_on {
+            let present = (0..self.sources.len())
+                .filter(|i| !self.is_absent(*i))
+                .count()
+                .max(1);
+            e.max_bitrate_bps = e
+                .max_bitrate_bps
+                .min(self.throughput_limit_bps as u64 / present as u64);
         }
         e
     }
@@ -626,23 +673,6 @@ impl DeviceState {
             );
         }
         over
-    }
-
-    fn share_bytes_per_s(&self, streams: impl Fn(&SourceRegs) -> bool) -> Option<u64> {
-        if !self.throughput_limit_on {
-            return None;
-        }
-        // A receiver can start a channel whose camera is absent. That channel sends nothing.
-        let active = self
-            .sources
-            .iter()
-            .zip(&self.camera_status)
-            .filter(|(s, status)| {
-                streams(s) && status.load(Ordering::Relaxed) != CameraStatus::Absent as u32
-            })
-            .count()
-            .max(1);
-        Some(self.throughput_limit_bps as u64 / 8 / active as u64)
     }
 }
 
@@ -858,20 +888,79 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_channel_with_an_absent_camera_takes_no_share_of_the_limit() {
+    fn a_channel_with_an_absent_camera_takes_no_part_of_the_limit() {
+        let mut s = sample_state(3);
+        s.write_u32(feat::THROUGHPUT_LIMIT, 80_000_000, 0).unwrap(); // 10 MB/s
+        for source in &mut s.sources {
+            source.acquiring = true;
+            source.need_bytes_per_s = 10_000_000;
+        }
+        s.camera_status[2].store(CameraStatus::Absent as u32, Ordering::Relaxed);
+        assert_eq!(s.take_rate(0, 10_000_000), Some(5_000_000));
+        s.camera_status[1].store(CameraStatus::Absent as u32, Ordering::Relaxed);
+        assert_eq!(s.take_rate(0, 10_000_000), Some(10_000_000));
+        // A source that does not acquire has no part.
+        s.camera_status[1].store(CameraStatus::Ready as u32, Ordering::Relaxed);
+        s.sources[1].acquiring = false;
+        assert_eq!(s.take_rate(0, 10_000_000), Some(10_000_000));
+        s.throughput_limit_on = false;
+        assert_eq!(s.take_rate(0, 90_000_000), Some(90_000_000));
+    }
+
+    #[test]
+    fn a_stream_that_starts_waits_for_the_frame_of_the_other_stream() {
+        let start = |i: u32| feat::SOURCE_BASE + i * feat::SOURCE_STRIDE + feat::ACQUISITION_START;
+        let mut s = sample_state(2);
+        s.write_u32(feat::THROUGHPUT_LIMIT, 80_000_000, 0).unwrap(); // 10 MB/s
+        s.write_u32(start(0), 1, 0).unwrap();
+        assert_eq!(s.take_rate(0, 12_000_000), Some(10_000_000));
+        s.sources[1].need_bytes_per_s = 9_000_000; // from an earlier acquisition
+        s.write_u32(start(1), 1, 0).unwrap();
+        // With no frame yet, the new stream takes nothing from the running one.
+        s.release_rate(0);
+        assert_eq!(s.take_rate(0, 12_000_000), Some(10_000_000));
+        // The running stream still has a frame on its way with the full limit.
+        assert_eq!(s.take_rate(1, 2_000_000), None);
+        s.release_rate(0);
+        // Both fit at 10/14 of their needs, which is more than 0.7.
+        assert_eq!(s.take_rate(1, 2_000_000), Some(1_428_571));
+        assert_eq!(s.take_rate(0, 12_000_000), Some(8_571_428));
+    }
+
+    #[test]
+    fn the_streams_together_never_send_above_the_limit() {
         let mut s = sample_state(4);
         for source in &mut s.sources {
             source.acquiring = true;
         }
-        assert_eq!(s.stream_share_bytes_per_s(), Some(900_000_000 / 8 / 4));
-        for status in &s.camera_status[2..] {
-            status.store(CameraStatus::Absent as u32, Ordering::Relaxed);
+        // A simple random sequence of starts and ends of frames, with needs and limits that jump.
+        let mut x = 1u64;
+        let mut next = |n: u64| {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (x >> 33) % n
+        };
+        let (mut taken, mut refused) = (0, 0);
+        for step in 0..100_000 {
+            let i = next(4) as usize;
+            if s.sources[i].sending_bytes_per_s > 0 {
+                s.release_rate(i);
+            } else {
+                let limit = s.throughput_limit_bps as u64 / 8;
+                match s.take_rate(i, 125_000 + next(60_000_000)) {
+                    Some(rate) => {
+                        assert!(rate > 0);
+                        let sum: u64 = s.sources.iter().map(|s| s.sending_bytes_per_s).sum();
+                        assert!(sum <= limit, "{sum} above {limit}");
+                        taken += 1;
+                    }
+                    None => refused += 1,
+                }
+            }
+            if step % 50 == 0 {
+                s.throughput_limit_bps = 100_000_000 + next(800_000_000) as u32;
+            }
         }
-        assert_eq!(s.stream_share_bytes_per_s(), Some(900_000_000 / 8 / 2));
-        for status in &s.camera_status {
-            status.store(CameraStatus::Absent as u32, Ordering::Relaxed);
-        }
-        assert_eq!(s.stream_share_bytes_per_s(), Some(900_000_000 / 8));
+        assert!(taken > 10_000 && refused > 100, "{taken} {refused}");
     }
 
     #[test]
