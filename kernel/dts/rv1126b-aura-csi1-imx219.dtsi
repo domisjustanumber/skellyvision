@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * A Raspberry Pi Camera Module 2 (IMX219, colour, 2 lanes, own 24 MHz oscillator) on the second CSI
+ * port of the LuckFox Aura (RV1126B), captured by VICAP and the ISP
+ * (spec specs/phase2-csi.md, section 3, "Colour cameras").
+ *
+ * Include this file after rv1126b-aura-csi1-ov9281.dtsi, which turns on the port. The port then
+ * has the two cameras, and each driver looks for its own chip at the start (decision K1FC). VICAP
+ * can still write the frames of the OV9281 to memory with no ISP.
+ */
+
+/ {
+	imx219_csi1_osc: imx219-csi1-osc {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+};
+
+&i2c3 {
+	imx219_csi1: camera@10 {
+		compatible = "sony,imx219";
+		reg = <0x10>;
+		clocks = <&imx219_csi1_osc>;
+		/*
+		 * The same pin as the OV9281. A driver that does not find its chip gives the pin back.
+		 */
+		reset-gpios = <&gpio4 RK_PB1 GPIO_ACTIVE_HIGH>;
+
+		port {
+			imx219_csi1_out: endpoint {
+				remote-endpoint = <&csi_dphy3_input_imx219>;
+				data-lanes = <1 2>;
+				clock-noncontinuous;
+				link-frequencies = /bits/ 64 <456000000>;
+			};
+		};
+	};
+};
+
+&csi2_dphy3 {
+	ports {
+		port@0 {
+			csi_dphy3_input_imx219: endpoint@2 {
+				reg = <2>;
+				remote-endpoint = <&imx219_csi1_out>;
+				data-lanes = <1 2>;
+			};
+		};
+	};
+};
+
+/* The link from VICAP to the ISP. */
+&rkcif_mipi_lvds2_sditf {
+	status = "okay";
+
+	port {
+		mipi_lvds2_sditf: endpoint {
+			remote-endpoint = <&isp_vir1_in>;
+		};
+	};
+};
+
+&rkisp {
+	status = "okay";
+};
+
+&rkisp_mmu {
+	status = "okay";
+};
+
+/* The bridge reads the main path of the ISP, so the VPSS stays off: no rkisp_vir1_sditf. */
+&rkisp_vir1 {
+	status = "okay";
+
+	port {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		isp_vir1_in: endpoint@0 {
+			reg = <0>;
+			remote-endpoint = <&mipi_lvds2_sditf>;
+		};
+	};
+};

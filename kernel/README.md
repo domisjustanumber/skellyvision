@@ -9,11 +9,13 @@ MIT and does not include these files.
 | File | What it is |
 |---|---|
 | `drivers/media/i2c/ov9282.c` | The `ov9282` sensor driver of Linux v6.6, with the changes below. It also drives the OV9281. |
+| `drivers/media/i2c/imx219.c` | The `imx219` sensor driver of the Rockchip kernel, with the changes below |
 | `dts/rv1126b-aura-stock-cameras-off.dtsi` | Removes the two cameras of the LuckFox board DTS from the first CSI port |
 | `dts/rv1126b-aura-csi0-ov9281.dtsi` | The device tree of one OV9281 module on the first CSI port, captured by VICAP with no ISP |
 | `dts/rv1126b-aura-csi1-ov9281.dtsi` | The same for the second CSI port. The two files can be used together. |
+| `dts/rv1126b-aura-csi1-imx219.dtsi` | Adds one Raspberry Pi Camera Module 2 to the second CSI port, through the ISP. Include it after the file above. |
 | `dts/rv1126b-aura-watchdog.dtsi` | Turns on the hardware watchdog |
-| `config/csi.config` | The kernel config fragment that builds the driver |
+| `config/csi.config` | The kernel config fragment that builds the drivers |
 
 ## The OV9281 driver
 
@@ -44,14 +46,28 @@ The driver must be built into the kernel. When the device tree has the sensor at
 does not link a sensor whose driver loads later. A device tree overlay that turns on the whole CSI port
 after the driver is loaded does work ([ADR-B3K8](../decisions/entries/B3K8-two-ov9281-over-csi-at-once.md)).
 
+## The IMX219 driver
+
+The source is `drivers/media/i2c/imx219.c` of the Rockchip kernel (6.1.141) in the LuckFox SDK `Luckfox_Aura_SDK_202611`, with
+the SHA-256 `357f80c87de6eea2644610c281a558f12609a975d33ac393100bee0430f6f243`. It has 8-bit Bayer
+output, 2 lanes and a clock of 24 MHz. The changes
+([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)):
+
+- `get_mbus_config` and `g_frame_interval` are new, as in the OV9281 driver. The clock mode comes from the
+  property `clock-noncontinuous` of the device tree.
+- `V4L2_SEL_TGT_CROP_BOUNDS` gives the size of the picture, as in the OV9281 driver.
+
+Use only the mode 1920x1080. The mode 1640x1232 needs a longer line, which this driver does not set.
+The driver must also be built into the kernel.
+
 ## Use with the Aura SDK
 
 `tools/aura_image.py` does steps 1 to 3 for the image of
 [`images/luckfox-aura`](../images/luckfox-aura/README.md). Do them by hand for another image.
 
-1. Copy `drivers/media/i2c/ov9282.c` over the file of the same path in the kernel of the SDK.
+1. Copy the two drivers of `drivers/media/i2c/` over the files of the same path in the kernel of the SDK.
 2. Add the lines of `config/csi.config` to the kernel config of the SDK.
-3. Include `dts/rv1126b-aura-stock-cameras-off.dtsi`, and then `dts/rv1126b-aura-csi0-ov9281.dtsi`, `dts/rv1126b-aura-csi1-ov9281.dtsi` or both at the end of the board DTS of the Aura.
+3. Include `dts/rv1126b-aura-stock-cameras-off.dtsi`, and then `dts/rv1126b-aura-csi0-ov9281.dtsi`, `dts/rv1126b-aura-csi1-ov9281.dtsi` or both at the end of the board DTS of the Aura. For the IMX219, include `dts/rv1126b-aura-csi1-imx219.dtsi` after the file of the second port.
 4. Build the image, then run `gige-bridge record --csi-video /dev/videoN --frames 30 --out DIR`
    on the Aura. `media-ctl -p` shows which video node is `stream_cif_mipi_id0`.
 

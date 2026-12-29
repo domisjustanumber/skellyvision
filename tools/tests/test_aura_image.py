@@ -131,7 +131,8 @@ def _fake_sdk(root: Path) -> Path:
     (kernel / "arch" / "arm64" / "configs").mkdir(parents=True)
     (kernel / "arch" / "arm64" / "Kconfig").write_text("")
     (kernel / "drivers" / "media" / "i2c").mkdir(parents=True)
-    (kernel / ai.KERNEL_DRIVER).write_text("/* the driver of the SDK */\n")
+    for name in ai.KERNEL_DRIVERS:
+        (kernel / name).write_text("/* the driver of the SDK */\n")
     (kernel / ai.KERNEL_DTS_DIR).mkdir(parents=True)
     (kernel / ai.KERNEL_DTS_DIR / "rv1126b-luckfox-aura.dts").write_text("/dts-v1/;\n")
     luckfox = cfg / "overlay" / "overlay-luckfox-buildroot-64bit" / "etc"
@@ -167,9 +168,9 @@ def test_prepare_changes_the_sdk(tmp_path: Path) -> None:
     fragment = (kernel / "arch/arm64/configs" / ai.KERNEL_FRAGMENT).read_text()
     assert "CONFIG_NET_SCH_FQ=y\n" in fragment
     assert "CONFIG_VIDEO_OV9282=y\n" in fragment
-    assert (kernel / ai.KERNEL_DRIVER).read_text() == (
-        KERNEL_PARTS / ai.KERNEL_DRIVER
-    ).read_text()
+    assert "CONFIG_VIDEO_IMX219=y\n" in fragment
+    for name in ai.KERNEL_DRIVERS:
+        assert (kernel / name).read_bytes() == (KERNEL_PARTS / name).read_bytes()
     dts = kernel / ai.KERNEL_DTS_DIR / "rv1126b-luckfox-aura.dts"
     wanted = [f'#include "{name}"' for name in ai.BOARD_DTSI]
     assert [x for x in dts.read_text().splitlines() if "#include" in x] == wanted
