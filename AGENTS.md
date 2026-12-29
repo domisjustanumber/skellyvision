@@ -102,7 +102,7 @@ A blocked request fails the test.
 - The bridge encodes only the raw frames of a CSI camera or a Y8 replay, to H.264 ([ADR-7CBK](decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md)).
 - Put Rockchip code only behind the cargo feature `rockchip`. A build without it must run on a Linux laptop ([ADR-6C6V](decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md)).
 - Keep x264 only behind the feature `test-x264`. A release build must not have it, because x264 is GPL-2.0.
-- Put each kernel part in `kernel/`, with a GPL-2.0-only SPDX tag ([ADR-9RMD](decisions/entries/9RMD-csi-sensor-drivers-and-the-gpl-folder.md)).
+- Put each kernel part in `kernel/`, with a GPL-2.0-only SPDX tag ([ADR-8WXC](decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
 - Keep the Phase 3 action registers free in the register map (Phase 1 spec section 5).
 - Mark a fact from a public source "verify" until the implementation checks it.
 Do not change code that your task does not need.

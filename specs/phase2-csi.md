@@ -6,7 +6,6 @@ This spec is a normative document of this repository ([`AGENTS.md`](../AGENTS.md
 change to it needs a decision entry. The entries that record the Phase 2 decisions are in the
 [decision log](../decisions/README.md): [ADR-6C6V](../decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md),
 [ADR-7CBK](../decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md),
-[ADR-9RMD](../decisions/entries/9RMD-csi-sensor-drivers-and-the-gpl-folder.md),
 [ADR-4CFV](../decisions/entries/4CFV-csi-timestamps-from-frame-start.md),
 [ADR-X947](../decisions/entries/X947-encoder-budget-and-csi-modes.md),
 [ADR-K1FC](../decisions/entries/K1FC-csi-sensor-detection-at-boot.md),
@@ -60,7 +59,7 @@ The Aura has two 4-lane CSI ports with the 22-pin pinout of the Raspberry Pi 5. 
 split into 2+2 lanes (verify). The bridge uses the 4-lane ports first, for 2 CSI cameras. The 2+2
 split comes later. The bridge has at most 4 stream channels in total, USB and CSI together.
 
-The drivers ([ADR-9RMD](../decisions/entries/9RMD-csi-sensor-drivers-and-the-gpl-folder.md)):
+The drivers ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)):
 
 - The kernel parts (driver copies and ports, device tree and config fragments) are in
   [`kernel/`](../kernel/README.md). Each file there is GPL-2.0-only, with an SPDX tag. The bridge
@@ -283,7 +282,7 @@ Aura before the next step starts.
 | 3 | The `mvcam` port with exposure and gain controls, and the AR0234M | The AR0234M streams at full size and with both crops |
 | 4 | The GMAX4002M | The GMAX4002M streams through the ADP-MV1-V2 |
 | 5 | Sensor detection at boot | A change of camera on an Aura that is off needs no change of config |
-| 6 | The IMX219 through the ISP, in colour. This step does not wait for steps 2b to 5. | A decoded picture of a colour chart has the correct colours, a bright area is white, and the OV9281 on the other port does not change |
+| 6 | The IMX219 through the ISP, in colour. This step does not wait for steps 2b to 5. | The user accepts the colours of a decoded picture, a bright area is white, and the OV9281 on the other port does not change |
 
 Sensor detection (step 5): the device tree describes each sensor type on each CSI port, and each
 driver probes for its own chip. The bridge reads the model and the lanes from the driver. If VICAP

@@ -1,7 +1,8 @@
 # 8WXC — Use the ISP with fixed parameters for a colour CSI camera
 
-**Status:** proposed, 2026-12-29 (user, colour camera task). The user chose the route and approved the
-rules. The entry stays proposed until the camera test on the LuckFox Aura.
+**Status:** accepted, 2026-12-29 (user, colour camera task). Absorbed into
+[`specs/phase2-csi.md`](../../specs/phase2-csi.md#csi-cameras-and-hardware-h264-phase-2-spec) and
+[`specs/phase1-bridge.md#10-receiver-requirements-for-skellycam`](../../specs/phase1-bridge.md#10-receiver-requirements-for-skellycam), 2026-12-29 (at landing; no PR yet).
 
 ## Decision
 
@@ -17,8 +18,7 @@ rules. The entry stays proposed until the camera test on the LuckFox Aura.
 5. The kernel gets the `imx219` driver of the SDK kernel with three additions: `g_frame_interval`,
    `get_mbus_config`, and the size of the mode at 0,0 as `CROP_BOUNDS`. It goes in `kernel/`, as each driver.
 6. The device tree describes the IMX219 and the OV9281 on the same port, by the rule of
-   [ADR-K1FC](K1FC-csi-sensor-detection-at-boot.md). If this does not work, a test image has only the IMX219
-   on that port.
+   [ADR-K1FC](K1FC-csi-sensor-detection-at-boot.md).
 7. The first mode is 1920x1080. It is a crop with no binning. The mode 1640x1232 needs a longer line first.
 8. `PixelFormat` of a colour source is `YCbCr420_8_YY_CbCr_Semiplanar` (0x020C0112). The config value of
    `pixel_format` chooses the colour path. The default stays `Mono8`, and a `Mono8` source does not change.
@@ -26,32 +26,33 @@ rules. The entry stays proposed until the camera test on the LuckFox Aura.
    [ADR-7CBK](7CBK-flat-chroma-all-intra-h264-for-csi.md) applies only to `Mono8`. The contract with the
    receiver gets one sentence for this.
 10. The timestamp of a colour frame comes from the frame start at the ISP. It is the time of the first row.
-    The offset of the model is measured for this path.
+    Measure the offset of the model for this path.
 11. When MPP returns an empty frame, the bridge drops that frame, sets the QP to the highest value of its
     range, and goes on. This applies to each camera.
 
-When this entry is accepted, it supersedes [ADR-9RMD](9RMD-csi-sensor-drivers-and-the-gpl-folder.md),
+This entry supersedes [ADR-9RMD](9RMD-csi-sensor-drivers-and-the-gpl-folder.md),
 because rules 3 and 4 change its item 4 (no ISP). The other rules of that entry stay, as these headings state them:
 [cameras and hardware](../../specs/phase2-csi.md#2-cameras-and-hardware) and
 [build steps](../../specs/phase2-csi.md#11-build-steps).
 
 ## Reason
 
-- No camera tested colour H.264 yet.
+- No camera tested colour H.264.
 - The ISP makes the picture in hardware. A conversion on the CPU is less work now, but it uses CPU time
   for each frame, gives less detail, and is no base for a colour product.
 
 ## Consequences
 
-- The ISP values are calculated
-  ([ADR-1JD7](1JD7-the-isp-applies-fixed-parameters-as-calculated.md)). If colours stay wrong, ask the user.
+- The colour matrix and the default gains are the values of Raspberry Pi. The ISP applies them as calculated
+  ([ADR-1JD7](1JD7-the-isp-applies-fixed-parameters-as-calculated.md)). The user accepted the colours
+  with no check against a correct colour chart.
 - The colours are correct only for the light of the white-balance gains.
 - A Camera Module 2 with `IMX355` on its board has a different sensor
   [@raspberrypi-camera-module-2]. It needs a different driver.
 
 ## Evidence
 
-The encoder, 2026-12-29, on one LuckFox Aura, MPP `060aa300`, `gige-bridge` in release mode with the feature
+Camera: [ADR-1KXF](1KXF-the-bridge-streams-the-imx219-in-colour.md). Encoder, 2026-12-29, on one LuckFox Aura, MPP `060aa300`, `gige-bridge` in release mode with the feature
 `rockchip`, no camera stream:
 
 - Colour: the test `encodes_colour` of `src/camera/linux/csi/dma_heap.rs` encodes a synthetic picture of 12
@@ -59,7 +60,7 @@ The encoder, 2026-12-29, on one LuckFox Aura, MPP `060aa300`, `gige-bridge` in r
   middle of each patch is within 2 of 255. One run of 10 pictures.
 - Speed at 1920x1080: the test `encoder_budget`, as in
   [ADR-VYB4](VYB4-the-encoder-budget-of-the-aura.md), in Mpx/s for all streams together. Two runs.
-  The first run stopped at the first case with noise 256 in the chroma, so the values after it have one run.
+  The first run stopped at noise 256 in the chroma. The values after it have one run.
 
 | Chroma | Streams | Noise 4 | Noise 16 | Noise 256 |
 |---|---|---|---|---|
@@ -80,8 +81,8 @@ Code facts, in the kernel 6.1.141 of the LuckFox SDK `Luckfox_Aura_SDK_202611`:
   without the first one, and uses `CROP_BOUNDS` as the picture area (`cif/capture.c`).
 - `isp/isp_params_v35.c`: without a parameter buffer, black level, gains, matrix and gamma are off. The other
   steps work.
-- The SDK has ISP35 tuning files for seven sensors. None is for the IMX219, and no licence text was found.
-- One line of the IMX219 takes 18.9 µs, thus 1080 lines take 20.4 ms.
+- The SDK has ISP35 tuning files for seven sensors, none for the IMX219. No licence text was found.
+- One line of the IMX219 takes 18.9 µs, 1080 lines 20.4 ms.
 - Linux v6.18 uses a line of 3560 pixels for its binned modes
   ([`imx219.c`](https://github.com/torvalds/linux/blob/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/media/i2c/imx219.c#L77-L78)).
   The SDK driver uses 3448 for them.

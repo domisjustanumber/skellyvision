@@ -1,6 +1,6 @@
 # 1JD7 — The ISP applies fixed parameters as calculated
 
-**Status:** evidence, 2026-12-29 (colour camera task).
+**Status:** evidence; used by [8WXC](8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md) (2026-12-29, no PR yet), 2026-12-29 (colour camera task).
 
 ## Measurement
 

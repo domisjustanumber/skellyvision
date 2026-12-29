@@ -1,6 +1,6 @@
 # 1KXF — The bridge streams the IMX219 in colour with the frame-start time of the CSI-2 receiver
 
-**Status:** evidence, 2026-12-29 (colour camera task).
+**Status:** evidence; used by [8WXC](8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md) (2026-12-29, no PR yet), 2026-12-29 (colour camera task).
 
 ## Measurement
 
