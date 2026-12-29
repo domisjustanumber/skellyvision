@@ -14,6 +14,8 @@ use super::ioctl::{vioctl, zeroed};
 pub const BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
 pub const BUF_TYPE_VIDEO_CAPTURE_MPLANE: u32 = 9;
 pub const BUF_TYPE_META_CAPTURE: u32 = 13;
+#[cfg(feature = "rockchip")]
+pub const BUF_TYPE_META_OUTPUT: u32 = 14;
 const MEMORY_MMAP: u32 = 1;
 #[cfg(feature = "rockchip")]
 const MEMORY_DMABUF: u32 = 4;
@@ -141,6 +143,12 @@ impl CaptureQueue {
             b.m.fd = d.fd.as_raw_fd();
             b.length = d.len as u32;
         }
+        #[cfg(feature = "rockchip")]
+        if let (BUF_TYPE_META_OUTPUT, Some(Buffer::Mapped(_, len))) =
+            (self.typ, index.map(|i| &self.buffers[i]))
+        {
+            b.bytesused = *len as u32;
+        }
         if self.typ == BUF_TYPE_VIDEO_CAPTURE_MPLANE {
             b.m.planes = &mut plane;
             b.length = 1;
@@ -212,6 +220,16 @@ impl CaptureQueue {
             },
             #[cfg(feature = "rockchip")]
             Buffer::Dma(_) => &[],
+        }
+    }
+
+    /// The bytes of a buffer that the bridge fills for the driver, before the start.
+    #[cfg(feature = "rockchip")]
+    pub fn data_mut(&mut self, index: usize) -> &mut [u8] {
+        match self.buffers[index] {
+            // SAFETY: the mapping lives as long as the queue, and the queue is borrowed.
+            Buffer::Mapped(start, len) => unsafe { std::slice::from_raw_parts_mut(start, len) },
+            Buffer::Dma(_) => &mut [],
         }
     }
 

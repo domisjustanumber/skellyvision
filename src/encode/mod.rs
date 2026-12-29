@@ -2,7 +2,7 @@
 //! (spec `phase2-csi.md`, section 4).
 //!
 //! Each source gives the encoder one NV12 picture for each frame: the sensor's 8-bit luma, and
-//! a chroma plane that is flat at 128. The encoder makes one access unit for each picture: an
+//! a chroma plane that is flat at 128, or the colour of a colour camera. The encoder makes one access unit for each picture: an
 //! SPS, a PPS and one IDR picture, so that each frame decodes alone.
 //!
 //! | Back end  | Feature     | Use                                                        |
@@ -49,6 +49,8 @@ pub struct Nv12Layout {
     pub hor_stride: u32,
     /// Rows of the luma plane, with the padding rows.
     pub ver_stride: u32,
+    /// The chroma is real. Without it, the picture is mono with flat chroma.
+    pub colour: bool,
 }
 
 impl Nv12Layout {
@@ -60,6 +62,17 @@ impl Nv12Layout {
             height,
             hor_stride: align_up(width.max(min_stride), 16),
             ver_stride: align_up(height, 16),
+            colour: false,
+        }
+    }
+
+    /// The layout of a colour picture of the ISP: the chroma plane starts immediately after the last
+    /// luma row.
+    pub fn colour(width: u32, height: u32, min_stride: u32) -> Self {
+        Self {
+            ver_stride: height,
+            colour: true,
+            ..Self::new(width, height, min_stride)
         }
     }
 
@@ -73,9 +86,10 @@ impl Nv12Layout {
         self.luma_size()
     }
 
-    /// Bytes of the whole picture.
+    /// Bytes of a buffer for the whole picture. The ISP driver refuses a buffer without room for a
+    /// multiple of 16 rows, also when the chroma starts after fewer rows.
     pub fn size(&self) -> usize {
-        self.luma_size() * 3 / 2
+        self.hor_stride as usize * align_up(self.ver_stride, 16) as usize * 3 / 2
     }
 
     /// A new picture: black luma and flat chroma.
@@ -343,6 +357,10 @@ mod tests {
         let l = Nv12Layout::new(1280, 800, 1344);
         assert_eq!(l.hor_stride, 1344);
         assert_eq!(l.chroma_offset(), 1344 * 800);
+        // The chroma of the ISP starts after the last row. The buffer still has room for 1088 rows.
+        let l = Nv12Layout::colour(1920, 1080, 0);
+        assert_eq!(l.chroma_offset(), 1920 * 1080);
+        assert_eq!(l.size(), 1920 * 1088 * 3 / 2);
     }
 
     #[test]

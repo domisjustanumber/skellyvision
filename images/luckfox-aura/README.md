@@ -128,7 +128,26 @@ cp /usr/share/gige-bridge/default.toml /userdata/bridge.toml
 - Before you disconnect the supply, use `halt`. After `poweroff`, the board starts again immediately
   ([ADR-T4K2](../../decisions/entries/T4K2-the-aura-starts-again-after-poweroff.md)).
 - The CSI cameras have fixed names: `/dev/csi0-video` and `/dev/csi0-sensor`, `/dev/csi1-video` and
-  `/dev/csi1-sensor`.
+  `/dev/csi1-sensor`. The path for a colour camera on `CSI1` is `/dev/csi1-isp`.
+- The default config takes an OV9281 on `CSI1`. For a Raspberry Pi Camera Module 2 (IMX219) on `CSI1`, use a
+  `/userdata/bridge.toml` with this block for channel 1:
+
+```toml
+[[camera]]
+channel = 1
+csi_video = "/dev/csi1-isp"
+csi_subdev = "/dev/csi1-sensor"
+pixel_format = "YCbCr420_8_YY_CbCr_Semiplanar"
+width = 1920
+height = 1080
+fps = 30
+exposure_us = 10000
+# The white balance is manual. These values are for light of 4600 K.
+white_balance_red = 1.65
+white_balance_blue = 1.49
+```
+
+- The IMX219 has a rolling shutter. Do not use it for motion capture.
 
 ## Wi-Fi
 

@@ -244,7 +244,7 @@ pub fn config_values(p: &EncodeParams) -> Vec<(&'static str, i32, bool)> {
         ("prep:hor_stride", l.hor_stride as i32, true),
         ("prep:ver_stride", l.ver_stride as i32, true),
         ("prep:format", MPP_FMT_YUV420SP, true),
-        ("prep:fix_chroma_en", 1, false),
+        ("prep:fix_chroma_en", !l.colour as i32, false),
         ("prep:fix_chroma_u", FLAT_CHROMA as i32, false),
         ("prep:fix_chroma_v", FLAT_CHROMA as i32, false),
         // The luma is the full range of the sensor. The primaries and the transfer stay unset:

@@ -105,9 +105,9 @@ pub struct UvcSource {
 }
 
 /// A CSI camera (spec `phase2-csi.md`, section 3).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CsiSource {
-    /// The VICAP video node.
+    /// The VICAP video node, or the main path of the ISP for a colour camera.
     pub video: PathBuf,
     /// The sensor subdevice node, when the bridge sets the sensor controls there. Without it,
     /// the bridge looks for the sensor subdevice in sysfs.
@@ -115,6 +115,11 @@ pub struct CsiSource {
     pub clock: CsiClock,
     pub dma_heap: Option<PathBuf>,
     pub model_offset_ns: i64,
+    /// A colour camera, through the ISP.
+    pub colour: bool,
+    /// The white-balance gains of red and blue of a colour camera. The default is in the values of
+    /// its sensor.
+    pub white_balance: [Option<f64>; 2],
 }
 
 /// Where the frames of a channel come from, with the settings of that kind of source.
@@ -182,7 +187,8 @@ struct CameraEntry {
     replay: Option<PathBuf>,
     /// A folder of 8-bit PGM files, encoded to H.264 like a CSI camera.
     y8_replay: Option<PathBuf>,
-    /// The VICAP video node of a CSI camera, for example "/dev/video0".
+    /// The VICAP video node of a CSI camera, for example "/dev/video0". For a colour camera, the main
+    /// path of the ISP.
     csi_video: Option<PathBuf>,
     /// The sensor subdevice node of a CSI camera, for example "/dev/v4l-subdev2".
     csi_subdev: Option<PathBuf>,
@@ -215,8 +221,12 @@ struct CameraEntry {
     #[serde(default)]
     fallback_latency_ns: u64,
     /// "YCbCr422_8" or "Mono8". The default is "YCbCr422_8" for a UVC camera or a replay, and
-    /// "Mono8" for a CSI camera or a Y8 replay.
+    /// "Mono8" for a CSI camera or a Y8 replay. "YCbCr420_8_YY_CbCr_Semiplanar" makes a CSI camera a
+    /// colour camera.
     pixel_format: Option<String>,
+    /// The white-balance gains of a colour CSI camera.
+    white_balance_red: Option<f64>,
+    white_balance_blue: Option<f64>,
     /// Replay only: the frame rates that the replay source offers.
     replay_rates: Option<Vec<f64>>,
 }
@@ -235,6 +245,30 @@ impl TryFrom<CameraEntry> for CameraConfig {
         };
         if c.csi_subdev.is_some() && c.csi_video.is_none() {
             bail!("camera on channel {channel}: csi_subdev needs csi_video");
+        }
+        let encodes = c.csi_video.is_some() || c.y8_replay.is_some();
+        let format =
+            c.pixel_format
+                .as_deref()
+                .unwrap_or(if encodes { "Mono8" } else { "YCbCr422_8" });
+        let pixel_format = pfnc::from_name(format).with_context(|| {
+            format!("camera on channel {channel}: unknown pixel_format {format:?}")
+        })?;
+        let colour = pixel_format == pfnc::YCBCR420_8_SEMIPLANAR;
+        if colour && c.csi_video.is_none() {
+            bail!("camera on channel {channel}: pixel_format {format} needs csi_video");
+        }
+        let white_balance = [c.white_balance_red, c.white_balance_blue];
+        for gain in white_balance.into_iter().flatten() {
+            if !colour {
+                bail!(
+                    "camera on channel {channel}: white_balance_red and white_balance_blue need pixel_format {}",
+                    pfnc::name(pfnc::YCBCR420_8_SEMIPLANAR)
+                );
+            }
+            if !(0.1..=8.0).contains(&gain) {
+                bail!("camera on channel {channel}: a white-balance gain must be from 0.1 to 8");
+            }
         }
         let rates = c.replay_rates.unwrap_or_default();
         let sources = [
@@ -255,6 +289,8 @@ impl TryFrom<CameraEntry> for CameraConfig {
                     clock: c.csi_clock,
                     dma_heap: c.dma_heap,
                     model_offset_ns: c.model_offset_ns,
+                    colour,
+                    white_balance,
                 })
             }),
         ];
@@ -264,14 +300,6 @@ impl TryFrom<CameraEntry> for CameraConfig {
                 "camera on channel {channel}: set exactly one of usb, usb_port, device, camera_id, replay, y8_replay and csi_video"
             );
         };
-        let format = c.pixel_format.as_deref().unwrap_or(if source.encodes() {
-            "Mono8"
-        } else {
-            "YCbCr422_8"
-        });
-        let pixel_format = pfnc::from_name(format).with_context(|| {
-            format!("camera on channel {channel}: unknown pixel_format {format:?}")
-        })?;
         let d = EncoderSettings::default();
         let encoder_settings = EncoderSettings {
             gop: c.gop.unwrap_or(d.gop),
@@ -508,5 +536,35 @@ encoder = "x264"
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_colour_csi_camera_has_its_pixel_format_and_white_balance() {
+        let parse = |keys: &str| Config::parse(&format!("[[camera]]\nchannel = 0\n{keys}\n"));
+        let colour = "pixel_format = \"YCbCr420_8_YY_CbCr_Semiplanar\"";
+        let csi = "csi_video = \"/dev/csi1-isp\"";
+
+        let c = parse(&format!("{csi}\n{colour}\nwhite_balance_red = 1.2")).unwrap();
+        assert_eq!(c.cameras[0].pixel_format, pfnc::YCBCR420_8_SEMIPLANAR);
+        let CameraSource::Csi(source) = &c.cameras[0].source else {
+            panic!("not a CSI source");
+        };
+        assert!(source.colour);
+        assert_eq!(source.white_balance, [Some(1.2), None]);
+
+        for (keys, error) in [
+            (format!("usb = \"any\"\n{colour}"), "needs csi_video"),
+            (
+                format!("{csi}\nwhite_balance_blue = 1.2"),
+                "need pixel_format",
+            ),
+            (
+                format!("{csi}\n{colour}\nwhite_balance_red = 0.0"),
+                "0.1 to 8",
+            ),
+        ] {
+            let e = format!("{:#}", parse(&keys).unwrap_err());
+            assert!(e.contains(error), "{e}");
+        }
     }
 }
