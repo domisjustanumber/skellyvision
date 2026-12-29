@@ -217,6 +217,8 @@ pub fn table(state: &DeviceState) -> Table {
     t.add("DeviceSerialNumber", "The serial number of the device.", text(reg::SERIAL_NUMBER, 16));
     t.add("DeviceUserID", "A name that the user sets.", Text(device(reg::USER_DEFINED_NAME).len(16)));
     t.add("DeviceFirmwareVersion", "The version of the bridge software.", text(feat::FIRMWARE_VERSION, feat::FIRMWARE_VERSION_LEN));
+    t.add("BridgeConfigProblems", "What the bridge could not use in its config file. It is empty when there is no problem.",
+        text(feat::CONFIG_PROBLEMS, feat::CONFIG_PROBLEMS_LEN));
     t.add("DeviceLinkThroughputLimitMode", "Whether the throughput limit applies.",
         Enumeration(device(feat::THROUGHPUT_LIMIT_MODE), entries(&[("Off", 0), ("On", 1)])));
     t.add("DeviceLinkThroughputLimit", "The bandwidth that all streams share, in bits per second.", Integer(device(feat::THROUGHPUT_LIMIT)))
@@ -245,7 +247,7 @@ pub fn table(state: &DeviceState) -> Table {
         Selector((0..=last).map(|i| (format!("Source{i}"), i as u64)).collect()));
     t.add("SourceCount", "The number of cameras.", Constant(last as u64 + 1));
     t.add("BridgeCameraStatus", "The state of the camera of the selected source.",
-        Enumeration(source(feat::CAMERA_STATUS).ro(), entries(&[("Absent", 0), ("Ready", 1), ("Streaming", 2), ("WrongModel", 3), ("Error", 4)])));
+        Enumeration(source(feat::CAMERA_STATUS).ro(), entries(&[("Absent", 0), ("Ready", 1), ("Streaming", 2), ("WrongModel", 3), ("Error", 4), ("ConfigError", 5)])));
 
     t.category("ImageFormatControl", "The video mode of the selected source.");
     let modes = || state.sources.iter().flat_map(|s| &s.modes);

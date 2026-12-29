@@ -1,9 +1,10 @@
-//! CSI cameras on a Rockchip SoC: capture through VICAP (the `rkcif` driver) with no ISP, into
-//! NV12 DMA buffers with flat chroma (spec `phase2-csi.md`, sections 3 and 5).
+//! CSI cameras on a Rockchip SoC: capture into NV12 DMA buffers (spec `phase2-csi.md`, sections 3 and
+//! 5). A mono camera goes through VICAP (the `rkcif` driver) with no ISP, and its chroma is flat. A
+//! colour camera goes through the ISP ([`isp`]), which writes the luma and the chroma.
 //!
-//! The bridge allocates each capture buffer from a DMA heap at NV12 size: a luma plane of
-//! stride x aligned height, then a chroma plane of half that. It fills the chroma with 128
-//! once. VICAP writes only the 8-bit luma (`GREY`) at the start of the buffer, so each
+//! For a mono camera, the bridge allocates each capture buffer from a DMA heap at NV12 size: a
+//! luma plane of stride x aligned height, then a chroma plane of half that. It fills the chroma
+//! with 128 once. VICAP writes only the 8-bit luma (`GREY`) at the start of the buffer, so each
 //! filled buffer is an NV12 picture with flat chroma, and the encoder reads it with no copy.
 //!
 //! The sensor controls are on the sensor subdevice: exposure (`V4L2_CID_EXPOSURE`, in lines),
@@ -15,6 +16,7 @@
 //! spec still apply.
 
 mod dma_heap;
+mod isp;
 mod sensor;
 
 use std::ffi::CString;
@@ -24,10 +26,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use v4l::v4l_sys::{v4l2_capability, v4l2_format};
+use v4l::v4l_sys::{v4l2_capability, v4l2_format, v4l2_selection};
 use v4l::v4l2;
 
-use super::ioctl::{query_control, vioctl, zeroed};
+use super::ioctl::{query_control, vioctl, xioctl, zeroed};
 use super::queue::{BUF_TYPE_VIDEO_CAPTURE, BUF_TYPE_VIDEO_CAPTURE_MPLANE, CaptureQueue};
 use crate::camera::encoded::{RawCamera, RawFrame};
 use crate::camera::{CameraInfo, Controls, StartParams};
@@ -36,16 +38,22 @@ use crate::config::{CsiClock, CsiSource};
 use crate::encode::{ENCODER_BUDGET_PX_PER_S, Nv12Layout, PictureData};
 use crate::frame::{PayloadKind, TimestampSource, VideoMode};
 use dma_heap::{allocate, open_heap};
+use isp::Isp;
 use sensor::{
-    LineTiming, cid, enum_sizes, find_sensor_subdev, rates_up_to, read_timing, set_ctrl, set_rate,
-    set_sensor_format,
+    LineTiming, MBUS_Y8_1X8, cid, enum_sizes, find_sensor_subdev, rates_up_to, read_timing,
+    set_ctrl, set_rate, set_sensor_format,
 };
 
 const CAP_VIDEO_CAPTURE: u32 = 0x1;
 const CAP_VIDEO_CAPTURE_MPLANE: u32 = 0x1000;
 const CAP_DEVICE_CAPS: u32 = 0x8000_0000;
+/// `VIDIOC_S_SELECTION`, which the v4l crate does not have, for 64-bit Linux.
+const VIDIOC_S_SELECTION: u64 = 0xc040_565f;
 /// `V4L2_PIX_FMT_GREY`.
 const PIX_FMT_GREY: u32 = u32::from_le_bytes(*b"GREY");
+/// `V4L2_PIX_FMT_NV12`.
+const PIX_FMT_NV12: u32 = u32::from_le_bytes(*b"NV12");
+
 fn open_rw(path: &Path) -> Result<OwnedFd> {
     let c = CString::new(path.as_os_str().as_encoded_bytes())?;
     // SAFETY: a plain open of a device node.
@@ -70,7 +78,7 @@ pub fn boottime_offset_ns() -> i64 {
     b as i64 - (m0 / 2 + m1 / 2) as i64
 }
 
-/// Start of exposure from the frame-start time of VICAP (spec `phase2-csi.md`, section 5):
+/// Start of exposure from the frame-start time of VICAP or the ISP (spec `phase2-csi.md`, section 5):
 /// the frame start in CLOCK_MONOTONIC, minus the exposure, plus the per-model offset that the
 /// timing test measures.
 pub fn start_of_exposure_ns(
@@ -93,6 +101,8 @@ pub struct CsiCamera {
     video: OwnedFd,
     video_path: PathBuf,
     subdev: Option<OwnedFd>,
+    /// Only a colour camera has it.
+    isp: Option<Isp>,
     mplane: bool,
     timing: Option<LineTiming>,
     clock: CsiClock,
@@ -150,14 +160,23 @@ impl CsiCamera {
             },
         };
         let sfd = sub_path.as_deref().map(open_rw).transpose()?;
-        let sizes = sfd
+        let isp = source
+            .colour
+            .then(|| Isp::open(video, &sub_name, source.white_balance))
+            .transpose()?;
+        let mbus = isp.as_ref().map_or(MBUS_Y8_1X8, |i| i.sensor.mbus);
+        let mut sizes = sfd
             .as_ref()
-            .map(|s| enum_sizes(s.as_raw_fd()))
+            .map(|s| enum_sizes(s.as_raw_fd(), mbus))
             .unwrap_or_default();
+        if let Some(i) = &isp {
+            sizes.retain(|s| *s == i.sensor.size);
+        }
         if sizes.is_empty() {
             bail!(
-                "the sensor of {} gives no 8-bit mono frame size; check the device tree and csi_subdev",
-                video.display()
+                "the sensor of {} gives no frame size in 8-bit {}; check the device tree, csi_subdev and pixel_format",
+                video.display(),
+                if source.colour { "colour" } else { "mono" }
             );
         }
         // The pixel rate and the blanking depend on the format, so set each mode to read them. The
@@ -166,7 +185,7 @@ impl CsiCamera {
         let mut modes: Vec<VideoMode> = Vec::new();
         for &(w, h) in sizes.iter().rev() {
             if let Some(s) = &sfd {
-                set_sensor_format(s.as_raw_fd(), w, h)?;
+                set_sensor_format(s.as_raw_fd(), mbus, w, h)?;
                 timing = read_timing(s.as_raw_fd());
             }
             modes.push(VideoMode {
@@ -226,6 +245,7 @@ impl CsiCamera {
             video: vfd,
             video_path: video.to_path_buf(),
             subdev: sfd,
+            isp,
             mplane,
             timing,
             clock: source.clock,
@@ -251,12 +271,26 @@ impl CsiCamera {
         }
     }
 
-    /// Sets the format of the sensor and of the video node. Returns the bytes per line.
+    /// Sets the format of the sensor, of the ISP and of the video node. Returns the bytes per line.
     fn set_format(&mut self, width: u32, height: u32) -> Result<u32> {
         if let Some(s) = &self.subdev {
-            set_sensor_format(s.as_raw_fd(), width, height)?;
+            let mbus = self.isp.as_ref().map_or(MBUS_Y8_1X8, |i| i.sensor.mbus);
+            set_sensor_format(s.as_raw_fd(), mbus, width, height)?;
             self.timing = read_timing(s.as_raw_fd());
         }
+        let format = match &self.isp {
+            Some(isp) => {
+                isp.set_format(width, height)?;
+                let mut s: v4l2_selection = zeroed();
+                s.type_ = BUF_TYPE_VIDEO_CAPTURE;
+                s.r.width = width;
+                s.r.height = height;
+                xioctl(self.video.as_raw_fd(), VIDIOC_S_SELECTION, &mut s)
+                    .context("set the crop of the ISP main path")?;
+                PIX_FMT_NV12
+            }
+            None => PIX_FMT_GREY,
+        };
         let mut fmt: v4l2_format = zeroed();
         fmt.type_ = self.buf_type();
         // SAFETY: the union member matches the buffer type.
@@ -265,17 +299,17 @@ impl CsiCamera {
                 let p = &mut fmt.fmt.pix_mp;
                 p.width = width;
                 p.height = height;
-                p.pixelformat = PIX_FMT_GREY;
+                p.pixelformat = format;
                 p.num_planes = 1;
             } else {
                 let p = &mut fmt.fmt.pix;
                 p.width = width;
                 p.height = height;
-                p.pixelformat = PIX_FMT_GREY;
+                p.pixelformat = format;
             }
         }
         vioctl(self.video.as_raw_fd(), v4l2::vidioc::VIDIOC_S_FMT, &mut fmt)
-            .context("set the capture format to GREY")?;
+            .context("set the capture format")?;
         // SAFETY: as above.
         let (w, h, pf, bpl) = unsafe {
             if self.mplane {
@@ -291,8 +325,11 @@ impl CsiCamera {
                 (p.width, p.height, p.pixelformat, p.bytesperline)
             }
         };
-        if (w, h, pf) != (width, height, PIX_FMT_GREY) {
-            bail!("VICAP gave {w}x{h} in format {pf:#x}, not {width}x{height} GREY");
+        if (w, h, pf) != (width, height, format) {
+            bail!(
+                "{} gave {w}x{h} in format {pf:#x}, not {width}x{height} in format {format:#x}",
+                self.video_path.display()
+            );
         }
         Ok(bpl.max(width))
     }
@@ -308,13 +345,16 @@ impl RawCamera for CsiCamera {
         let bpl = self.set_format(params.width, params.height)?;
         if bpl % 16 != 0 {
             bail!(
-                "VICAP uses {bpl} bytes per line, which is not a multiple of 16; the encoder cannot read the buffer in place"
+                "the capture uses {bpl} bytes per line, which is not a multiple of 16; the encoder cannot read the buffer in place"
             );
         }
-        let layout = Nv12Layout::new(params.width, params.height, bpl);
+        let layout = match self.isp {
+            Some(_) => Nv12Layout::colour(params.width, params.height, bpl),
+            None => Nv12Layout::new(params.width, params.height, bpl),
+        };
         if layout.hor_stride != bpl {
             bail!(
-                "the NV12 stride {} differs from the VICAP stride {bpl}",
+                "the NV12 stride {} differs from the capture stride {bpl}",
                 layout.hor_stride
             );
         }
@@ -334,7 +374,10 @@ impl RawCamera for CsiCamera {
         let heap = open_heap(self.heap_path.as_ref())?;
         let new_buffer = || allocate(heap.as_raw_fd(), &layout);
         let mut queue = CaptureQueue::dma(self.video.as_fd(), self.buf_type(), 4, new_buffer)
-            .context("make the capture buffers of VICAP")?;
+            .context("make the capture buffers")?;
+        if let Some(isp) = &mut self.isp {
+            isp.send_parameters()?;
+        }
         queue
             .start()
             .with_context(|| format!("start streaming on {}", self.video_path.display()))?;
@@ -346,6 +389,9 @@ impl RawCamera for CsiCamera {
 
     fn stop(&mut self) {
         self.queue = None;
+        if let Some(isp) = &mut self.isp {
+            isp.stop();
+        }
     }
 
     fn apply(&mut self, controls: &Controls) -> Result<()> {
@@ -382,7 +428,7 @@ impl RawCamera for CsiCamera {
         let arrival = monotonic_ns();
         let buffer = queue.dma_buffer(d.index).context("not a DMA buffer")?;
         if d.bad {
-            log::warn!("VICAP marked a frame as bad; it is not sent");
+            log::warn!("the driver marked a frame as bad; it is not sent");
             queue.queue(d.index)?;
             return Ok(false);
         }

@@ -6,11 +6,11 @@ This spec is a normative document of this repository ([`AGENTS.md`](../AGENTS.md
 change to it needs a decision entry. The entries that record the Phase 2 decisions are in the
 [decision log](../decisions/README.md): [ADR-6C6V](../decisions/entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md),
 [ADR-7CBK](../decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md),
-[ADR-9RMD](../decisions/entries/9RMD-csi-sensor-drivers-and-the-gpl-folder.md),
 [ADR-4CFV](../decisions/entries/4CFV-csi-timestamps-from-frame-start.md),
 [ADR-X947](../decisions/entries/X947-encoder-budget-and-csi-modes.md),
-[ADR-K1FC](../decisions/entries/K1FC-csi-sensor-detection-at-boot.md) and
-[ADR-27A5](../decisions/entries/27A5-one-led-timing-rig.md).
+[ADR-K1FC](../decisions/entries/K1FC-csi-sensor-detection-at-boot.md),
+[ADR-27A5](../decisions/entries/27A5-one-led-timing-rig.md) and
+[ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md).
 
 Status: agreed with Dom over three rounds of questions on 2026-12-15 and 2026-12-16. Items
 marked "verify" come from public sources and must be checked on the Aura.
@@ -33,7 +33,9 @@ camera, beside USB cameras.
 
 Out of scope for Phase 2:
 
-- The ISP and its image processing (rkaiq). Exposure and gain are manual.
+- `rkaiq`, the image processing library of Rockchip, and its tuning files. Exposure, gain and white balance
+  are manual. Only a colour CSI camera uses the ISP, with fixed parameters
+  ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
 - JPEG encoding of CSI frames. The JPEG encoder of the SoC is a later fallback.
 - H.264 decode in SkellyCam. That is a separate task. Section 10 gives its requirements.
 
@@ -42,17 +44,22 @@ Out of scope for Phase 2:
 | Sensor | Full size | Lanes | Connector on the Aura | Driver |
 |---|---|---|---|---|
 | OV9281 | 1280x800 | 2 | 15-pin module, 15-to-22-pin cable | `ov9282` of Linux v6.6 ([`kernel/`](../kernel/README.md)) |
+| IMX219 (Raspberry Pi Camera Module 2) | 3280x2464, used at 1920x1080 | 2 | 15-pin module, 15-to-22-pin cable | `imx219` of the SDK kernel, with three additions (step 6) |
 | VEYE RAW-MIPI-AR0234M | 1920x1200 | 2 or 4 | J9 (22-pin), no adapter | VEYE `mvcam`, ported (step 3) |
 | VEYE MV-MIPI-GMAX4002M | 2048x1200 | 2 or 4 | 30-pin, through the ADP-MV1-V2 adapter | VEYE `mvcam`, ported (step 4) |
 
-All three sensors are global shutter and mono. The order of the work is OV9281, AR0234M,
-GMAX4002M.
+The OV9281, the AR0234M and the GMAX4002M are global shutter and mono. The order of the work is OV9281,
+AR0234M, GMAX4002M.
+
+The IMX219 is colour, with a rolling shutter. It is for tests of colour H.264
+([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)). Do not use
+it for motion capture or calibration.
 
 The Aura has two 4-lane CSI ports with the 22-pin pinout of the Raspberry Pi 5. Each port can
 split into 2+2 lanes (verify). The bridge uses the 4-lane ports first, for 2 CSI cameras. The 2+2
 split comes later. The bridge has at most 4 stream channels in total, USB and CSI together.
 
-The drivers ([ADR-9RMD](../decisions/entries/9RMD-csi-sensor-drivers-and-the-gpl-folder.md)):
+The drivers ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)):
 
 - The kernel parts (driver copies and ports, device tree and config fragments) are in
   [`kernel/`](../kernel/README.md). Each file there is GPL-2.0-only, with an SPDX tag. The bridge
@@ -85,11 +92,34 @@ Rules:
 
 The Y8 replay source (section 9) gives the same NV12 pictures from PGM files on any system.
 
+### Colour cameras
+
+These rules apply to a colour CSI camera
+([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)). The path of a mono camera does not change.
+
+1. The sensor sends 8-bit Bayer data. VICAP gives it to the ISP.
+2. The main path of the ISP writes NV12 pictures into the DMA buffers of the bridge. The stride is a multiple of 16.
+3. The encoder reads the same buffer, with no copy.
+
+The bridge sends one fixed set of parameters to the ISP before the stream starts:
+
+- black level;
+- white-balance gains for red and blue, from the config;
+- debayer;
+- colour matrix;
+- gamma;
+- RGB to Y'CbCr, BT.601 in full range, as the SPS names them (section 4).
+
+The values other than the gains are constants for each sensor. Do not take a value from a tuning file of
+Rockchip. The bridge does not convert a raw picture on the CPU.
+
 ## 4. Encoding
 
-- Codec: H.264 High profile, 4:2:0, with flat chroma planes (U = 128, V = 128). The picture is
+- Codec: H.264 High profile, 4:2:0. The chroma planes of a `Mono8` source are flat (U = 128, V = 128). Its picture is
   mono, and the stream is a standard 4:2:0 stream, so each decoder, hardware decoders too, takes
   it. The bridge does not use 4:0:0.
+- The chroma of a colour source is real
+  ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
 - Each access unit is SPS, PPS and one IDR picture, so each frame decodes alone. There is no SEI
   and no AUD.
 - The SPS names full range (`video_full_range_flag` 1) and the BT.601 matrix (`matrix_coefficients` 5). It
@@ -106,6 +136,9 @@ The Y8 replay source (section 9) gives the same NV12 pictures from PGM files on 
     for a factor of 2. When a frame is more than 3 steps under its share, the QP goes half of the way
     down. Else it stays.
   - The QP stays in the QP range. The first frame gets the middle of the range.
+  - MPP returns an empty frame when the frame is larger than its output buffer, which has one byte for each
+    pixel. The bridge then drops that frame, sets the QP to the highest value of the range, and goes on
+    ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
   - The x264 encoder keeps its own rate control.
 - The highest bitrate is the lower of
   200 Mbit/s and an equal part of the throughput limit (900 Mbit/s by default) for each present
@@ -114,7 +147,7 @@ The Y8 replay source (section 9) gives the same NV12 pictures from PGM files on 
 - Encoder back ends behind one interface:
   - MPP, the C library of Rockchip for its video codecs, with feature `rockchip`. The bridge loads
     `librockchip_mpp` at run time, through its own thin bindings. Where MPP has the config keys
-    `prep:fix_chroma_*`, the encoder also writes the chroma as 128 itself. There is no GStreamer
+    `prep:fix_chroma_*`, the encoder also writes the chroma of a `Mono8` source as 128 itself. There is no GStreamer
     and no rockit.
   - x264 through the `ffmpeg` program, with feature `test-x264`, for tests on any system. It
     matches the MPP settings as closely as x264 can: High profile, 4:2:0 with flat chroma, the
@@ -142,12 +175,18 @@ GVSP:
 - The jitter of the frame-start interrupt limits each frame until Phase 3. Then the bridge stamps
   each frame from the time of its trigger.
 - The capture sequence number comes from VICAP, so a frame that VICAP drops shows as a gap.
+- The buffer of a colour camera has the time of the same frame-start interrupt
+  ([ADR-1KXF](../decisions/entries/1KXF-the-bridge-streams-the-imx219-in-colour.md)). The timing rig measures the
+  offset for this path ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
+- The IMX219 has a rolling shutter. Its start of exposure is the time of the first row. At 1920x1080, the last row
+  starts about 20 ms later.
 
 ## 6. GenICam features
 
 For a CSI source or a Y8 replay source:
 
-- `PixelFormat` is `Mono8`.
+- `PixelFormat` is `Mono8`. For a colour source, it is `YCbCr420_8_YY_CbCr_Semiplanar`, 0x020C0112
+  ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
 - `ImageCompressionMode` is `H264` (value 2). A UVC source stays `JPEG` (value 1).
 - The encoder features are in the category `BridgeEncoderControl`, one value for each source:
   `BridgeEncoderGopLength` (default 1), `BridgeEncoderQpMin`, `BridgeEncoderQpMax` and
@@ -165,6 +204,12 @@ A camera entry takes one of these new source keys:
   bridge takes the first subdevice whose name holds a known sensor driver name.
 - `y8_replay`: a folder of 8-bit PGM files.
 
+For a colour camera ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)):
+
+- `pixel_format` is `YCbCr420_8_YY_CbCr_Semiplanar`. This value chooses the path through the ISP.
+- `csi_video` is the node of the ISP main path. The bridge finds the parameter node of the same ISP.
+- `white_balance_red` and `white_balance_blue` are the two gains. The defaults are constants of the sensor.
+
 The other new keys of a camera entry are `encoder` (`mpp` or `x264`), `gop`, `qp_min`,
 `qp_max`, `max_bitrate_mbps`, `csi_clock` and `dma_heap`. The default of `pixel_format` is
 `Mono8` for these sources. CSI cameras map to stream channels by CSI port, through the video node
@@ -174,6 +219,8 @@ of each port.
 
 - Modes: the full sensor size, plus centred 1920x1080 and 1280x720 crops where the sensor
   allows them (step 3). The frame rates go from 30 fps up to the limit of the sensor.
+- The IMX219 has only the 1920x1080 crop at first. Its mode 1640x1232 shows the full view, but it needs a longer
+  line in the driver ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
 - The budget of the encoder of the RV1126B is 250 Mpx/s for all H.264 streams together, at each size
   ([ADR-VYB4](../decisions/entries/VYB4-the-encoder-budget-of-the-aura.md)). The datasheet gives 4K30,
   about 249 Mpx/s. The measured limit for 4:2:0 all-intra is a little higher.
@@ -222,6 +269,7 @@ lists the requirements for H.264:
   blocks as it assembles JPEG blocks.
 - Take the timestamp of an H.264 frame from `ChunkTimestamp`.
 - Decode the access unit as standard H.264, and use the luma plane of a `Mono8` source.
+- For a different `PixelFormat`, the chroma is real. Take the range and the matrix from the SPS.
 
 ## 11. Build steps
 
@@ -236,6 +284,7 @@ Aura before the next step starts.
 | 3 | The `mvcam` port with exposure and gain controls, and the AR0234M | The AR0234M streams at full size and with both crops |
 | 4 | The GMAX4002M | The GMAX4002M streams through the ADP-MV1-V2 |
 | 5 | Sensor detection at boot | A change of camera on an Aura that is off needs no change of config |
+| 6 | The IMX219 through the ISP, in colour. This step does not wait for steps 2b to 5. | The user accepts the colours of a decoded picture, a bright area is white, and the OV9281 on the other port does not change |
 
 Sensor detection (step 5): the device tree describes each sensor type on each CSI port, and each
 driver probes for its own chip. The bridge reads the model and the lanes from the driver. If VICAP
@@ -253,6 +302,8 @@ picks the device tree overlay and reboots once, only when the camera type change
 - The PWM of the Aura from Linux, and its clock source.
 - `mvcam` support of the GMAX4002M on Rockchip.
 - Strobe polarity and offset of each model.
+- The IMX219 on the D-PHY of the Aura: the mode of its clock lane.
+- Two sensor types on one CSI port, with one of them missing.
 
 ## Sources
 

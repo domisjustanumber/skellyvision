@@ -198,6 +198,7 @@ Must have:
 - Chunks:
   - ChunkModeActive, ChunkSelector, ChunkEnable, ChunkTimestamp, ChunkExposureTime, ChunkGain.
   - A custom ChunkBridgeTimestampSource: 0 = recovered from the camera clock, 1 = first-packet fallback, 2 = auto exposure (last commanded value), 3 = CSI frame start ([ADR-4CFV](../decisions/entries/4CFV-csi-timestamps-from-frame-start.md)).
+- BridgeConfigProblems (custom, read-only): a text with what the bridge could not use in its config file, one problem after the other with ` | ` between them. It is empty when there is no problem ([ADR-8F7C](../decisions/entries/8F7C-a-config-problem-stops-only-its-own-camera.md)).
 - Sensors of the board, read-only, only on a Linux device that has them. The bridge reads them from sysfs, with no library of the maker ([ADR-R3P5](../decisions/entries/R3P5-the-bridge-shows-the-sensors-of-the-board.md)). A receiver can ignore them.
   - DeviceTemperature: the temperature of the main chip, in degrees Celsius.
   - BridgeAnalogInputSelector and BridgeAnalogInputVoltage (custom): the voltage at the selected analogue input.
@@ -226,7 +227,7 @@ Nice to have:
   - When the frames do not fit, the largest streams get less than they need. The other streams get what one frame interval needs.
   - The sum of the send rates of all streams is never above the limit. A stream takes its rate for each frame, and only from what the other streams do not use at that moment. It waits when that is less than half of its part. A lower limit applies from the next frame of each stream.
   - A stream that starts has no need until its first frame. The bridge knows the size of that frame before it sends it.
-  - A channel with an absent camera takes no part.
+  - A channel whose camera is absent or off takes no part.
   - The short bursts of the token bucket (100 µs) and the resent packets are not in the sum.
   - Each stream's measured bitrate is readable, so headroom is visible.
 - Jumbo frames: default packets are 1500 bytes; up to 9000 are allowed once the receiver's test packet passes. The gain is mostly CPU: at 400 Mbit/s, 1500-byte packets are about 34,000 per second against about 5,600 at 9000. Every hop must support the size, and a mismatch silently drops large packets, which is why the test packet is a must-have.
@@ -259,9 +260,19 @@ Camera mapping and config:
   - `ptp`, which turns PTP on at the start (section 6).
 - Everything else is set live over GenICam.
 
+Problems in the config file ([ADR-8F7C](../decisions/entries/8F7C-a-config-problem-stops-only-its-own-camera.md)):
+
+- A problem in the text of the config file does not stop the bridge. The bridge never uses a default config in place of the file.
+- The bridge ignores a setting that it does not know.
+- A camera entry with a bad value or a wrong combination of settings is off. Its channel stays, with the BridgeCameraStatus ConfigError (5), until a restart. The other cameras work. The same applies to a channel with no entry below the highest channel, and to a channel with two entries.
+- A channel with `usb = "any"` does not take the camera that a different entry names, also when that entry is off for a bad value of a different setting.
+- A bad value of a setting of the device is ignored, and the setting has its normal value.
+- When the file is not TOML, all cameras are off. The bridge uses only the settings of the device above the first table.
+- The log and the feature BridgeConfigProblems give each problem, with its channel and its setting.
+
 Missing at the start ([ADR-8S6F](../decisions/entries/8S6F-a-missing-camera-keeps-its-channel.md)):
 
-- The bridge starts when a camera of the config does not open, also when no camera opens. It logs a warning with the reason. An error in the config file stops the bridge.
+- The bridge starts when a camera of the config does not open, also when no camera opens. It logs a warning with the reason.
 - The channel of the missing camera stays, with the BridgeCameraStatus Absent (0) and one mode, from the config. Each other camera keeps its channel number and works.
 - The bridge looks for the missing camera each second. When the camera appears, the bridge starts again to use it, because the XML is built at start-up. It does this only when no application has control.
 - For the entries with `usb = "any"`, the bridge looks for new USB cameras each second while no application has control. When the change lasts 3 s, it starts again.
@@ -297,7 +308,7 @@ SkellyCam plans this work. These are the requirements its side must meet to use 
 7. Detect block ID gaps and report dropped frames per camera.
 8. Decode JPEG with SkellyCam's existing decode path. The bridge never decodes.
 9. Show per-camera stats: fps, bitrate, drops and the timestamp source mix.
-10. For a CSI source (Phase 2, [ADR-7CBK](../decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md)): accept the GVSP H.264 payload type with extended chunks, take the timestamp of each frame from ChunkTimestamp (the H.264 leader has none), and decode each access unit as standard 4:2:0 H.264. A `Mono8` source has flat chroma, so the receiver uses the luma plane.
+10. For a CSI source (Phase 2, [ADR-7CBK](../decisions/entries/7CBK-flat-chroma-all-intra-h264-for-csi.md)): accept the GVSP H.264 payload type with extended chunks, take the timestamp of each frame from ChunkTimestamp (the H.264 leader has none), and decode each access unit as standard 4:2:0 H.264. A `Mono8` source has flat chroma, so the receiver uses the luma plane. For a different `PixelFormat`, the chroma is real. Take the range and the matrix from the SPS ([ADR-8WXC](../decisions/entries/8WXC-the-isp-with-fixed-parameters-for-a-colour-csi-camera.md)).
 
 This receiver code should be generic enough to grow into support for other GigE Vision cameras later.
 

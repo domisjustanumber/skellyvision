@@ -43,7 +43,8 @@ gige-bridge record --csi-video /dev/video0 --frames 30 --out frames   # on the A
 
 The feature `rockchip` adds CSI capture through VICAP and the hardware encoder (MPP, loaded at
 run time). The Aura kernel needs the parts in [`kernel/`](kernel/README.md). A camera entry with
-`csi_video` in the config makes a CSI source. A camera entry with `y8_replay` (a folder of 8-bit
+`csi_video` in the config makes a CSI source. The [README of the image](images/luckfox-aura/README.md) gives the entry of a
+colour camera. A camera entry with `y8_replay` (a folder of 8-bit
 PGM files) runs the same encode path on any system. To test it without the Aura, build with the
 feature `test-x264`; it needs the `ffmpeg` program with libx264, and it is for tests only.
 

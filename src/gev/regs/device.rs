@@ -84,6 +84,8 @@ pub struct DeviceState {
     pub clock: DeviceClock,
     pub ptp: PtpState,
     pub sensors: BoardSensors,
+    /// What the bridge could not use in the config file.
+    pub config_problems: String,
     pub channels: Vec<ChannelRegs>,
     pub sources: Vec<SourceRegs>,
     pub chunk_mode_active: bool,
@@ -124,6 +126,7 @@ impl DeviceState {
             clock: DeviceClock::monotonic_from(0),
             ptp: PtpState::default(),
             sensors: BoardSensors::default(),
+            config_problems: String::new(),
             channels: (0..n)
                 .map(|_| ChannelRegs {
                     host_port: 0,
@@ -237,7 +240,7 @@ impl DeviceState {
     pub fn read_u32(&self, addr: u32) -> RegResult<u32> {
         let n = self.n_channels() as u32;
         // Strings of the bootstrap block and of the feature block.
-        let strings: [(u32, u32, &str); 8] = [
+        let strings: [(u32, u32, &str); 9] = [
             (reg::MANUFACTURER_NAME, 32, &self.identity.manufacturer),
             (reg::MODEL_NAME, 32, &self.identity.model),
             (reg::DEVICE_VERSION, 32, &self.identity.device_version),
@@ -248,6 +251,11 @@ impl DeviceState {
                 feat::FIRMWARE_VERSION,
                 feat::FIRMWARE_VERSION_LEN,
                 &self.identity.firmware_version,
+            ),
+            (
+                feat::CONFIG_PROBLEMS,
+                feat::CONFIG_PROBLEMS_LEN,
+                &self.config_problems,
             ),
             (reg::XML_URL_0, reg::XML_URL_SIZE, &self.xml_url),
         ];
@@ -601,7 +609,7 @@ impl DeviceState {
             let needs: Vec<u64> = (0..self.sources.len())
                 .map(|i| {
                     let s = &self.sources[i];
-                    let sends = i == source || (s.acquiring && !self.is_absent(i));
+                    let sends = i == source || (s.acquiring && !self.is_silent(i));
                     if sends { s.need_bytes_per_s } else { 0 }
                 })
                 .collect();
@@ -629,8 +637,10 @@ impl DeviceState {
         self.sources[source].sending_bytes_per_s = 0;
     }
 
-    fn is_absent(&self, source: usize) -> bool {
-        self.camera_status[source].load(Ordering::Relaxed) == CameraStatus::Absent as u32
+    /// A receiver can start a channel whose camera is absent or off. That channel sends nothing.
+    fn is_silent(&self, source: usize) -> bool {
+        let status = self.camera_status[source].load(Ordering::Relaxed);
+        status == CameraStatus::Absent as u32 || status == CameraStatus::ConfigError as u32
     }
 
     /// The settings for the encoder of a source, with its bitrate not above an equal part of the
@@ -641,7 +651,7 @@ impl DeviceState {
         let mut e = self.sources[source].encoder;
         if self.throughput_limit_on {
             let present = (0..self.sources.len())
-                .filter(|i| !self.is_absent(*i))
+                .filter(|i| !self.is_silent(*i))
                 .count()
                 .max(1);
             e.max_bitrate_bps = e
@@ -888,7 +898,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_channel_with_an_absent_camera_takes_no_part_of_the_limit() {
+    fn a_channel_whose_camera_is_absent_or_off_takes_no_part_of_the_limit() {
         let mut s = sample_state(3);
         s.write_u32(feat::THROUGHPUT_LIMIT, 80_000_000, 0).unwrap(); // 10 MB/s
         for source in &mut s.sources {
@@ -897,7 +907,7 @@ pub(crate) mod tests {
         }
         s.camera_status[2].store(CameraStatus::Absent as u32, Ordering::Relaxed);
         assert_eq!(s.take_rate(0, 10_000_000), Some(5_000_000));
-        s.camera_status[1].store(CameraStatus::Absent as u32, Ordering::Relaxed);
+        s.camera_status[1].store(CameraStatus::ConfigError as u32, Ordering::Relaxed);
         assert_eq!(s.take_rate(0, 10_000_000), Some(10_000_000));
         // A source that does not acquire has no part.
         s.camera_status[1].store(CameraStatus::Ready as u32, Ordering::Relaxed);

@@ -13,7 +13,7 @@ use crate::camera::{Camera, Controls, StartParams, open_camera, stall_limit};
 use crate::config::{CameraConfig, CameraSource, CsiSource, UvcAddress, UvcSource};
 use crate::encode::EncoderSettings;
 use crate::frame::{TimestampSource, nearest_rate};
-use crate::gev::xml::pfnc::MONO8;
+use crate::gev::xml::pfnc::{MONO8, YCBCR420_8_SEMIPLANAR};
 use crate::rx::{interval_stats, percentile};
 
 /// Options of the `record` command.
@@ -34,6 +34,9 @@ pub struct RecordArgs {
     /// Rockchip: the sensor subdevice node of the CSI camera.
     #[arg(long, requires = "csi_video")]
     pub csi_subdev: Option<PathBuf>,
+    /// Rockchip: the CSI camera is a colour camera, and `--csi-video` is the main path of the ISP.
+    #[arg(long, requires = "csi_video")]
+    pub colour: bool,
     #[arg(long)]
     pub width: Option<u32>,
     #[arg(long)]
@@ -76,6 +79,7 @@ pub fn run(a: &RecordArgs, stop: &AtomicBool) -> Result<serde_json::Value> {
             video: video.clone(),
             subdev: a.csi_subdev.clone(),
             model_offset_ns: a.model_offset_ns,
+            colour: a.colour,
             ..CsiSource::default()
         })
     } else {
@@ -92,7 +96,11 @@ pub fn run(a: &RecordArgs, stop: &AtomicBool) -> Result<serde_json::Value> {
         exposure_us: a.exposure_us,
         gain: a.gain,
         exposure_auto: a.exposure_auto,
-        pixel_format: MONO8,
+        pixel_format: if a.colour {
+            YCBCR420_8_SEMIPLANAR
+        } else {
+            MONO8
+        },
     };
     capture(open_camera(&cfg)?, a, cfg.encoder_settings, stop)
 }

@@ -130,6 +130,7 @@ pub fn open_camera(cfg: &CameraConfig) -> Result<Box<dyn Camera>> {
             return Ok(Box::new(replay::ReplayCamera::open(dir, rates)?));
         }
         CameraSource::Y8Replay { dir, rates } => Box::new(y8_replay::Y8Replay::open(dir, rates)?),
+        CameraSource::Off(_) => bail!("the bridge cannot use its settings in the config file"),
         #[cfg(all(target_os = "linux", feature = "rockchip"))]
         CameraSource::Csi(csi) => {
             Box::new(linux::csi::CsiCamera::open(csi, cfg.exposure_us, cfg.gain)?)
@@ -223,6 +224,8 @@ impl SourceRunner {
 pub struct RunnerParts {
     pub index: usize,
     pub camera: Option<Box<dyn Camera>>,
+    /// The bridge cannot use the config of the camera, so the runner never looks for it.
+    pub config_error: bool,
     pub opener: Opener,
     /// The model from the start of the bridge. `None`: no camera was there at the start, so the
     /// XML does not have its modes.
@@ -264,6 +267,8 @@ enum State {
     Failed,
     /// A camera of this other model is there.
     WrongModel(String),
+    /// The bridge cannot use the config of the camera.
+    ConfigError,
     Idle(Box<dyn Camera>),
     Streaming {
         camera: Box<dyn Camera>,
@@ -278,6 +283,7 @@ impl State {
             State::Absent => CameraStatus::Absent,
             State::Failed => CameraStatus::Error,
             State::WrongModel(_) => CameraStatus::WrongModel,
+            State::ConfigError => CameraStatus::ConfigError,
             State::Idle(_) => CameraStatus::Ready,
             State::Streaming { .. } => CameraStatus::Streaming,
         }
@@ -324,7 +330,11 @@ impl Runner {
             start_error: String::new(),
             skip_log: SkipLog::default(),
         };
-        r.enter(p.camera.map_or(State::Absent, State::Idle));
+        r.enter(match p.camera {
+            Some(camera) => State::Idle(camera),
+            None if p.config_error => State::ConfigError,
+            None => State::Absent,
+        });
         r
     }
 
@@ -407,7 +417,7 @@ impl Runner {
     fn look(&mut self) {
         let index = self.index;
         match &self.state {
-            State::Streaming { .. } => {}
+            State::Streaming { .. } | State::ConfigError => {}
             // A camera that does not stream gives no error when it is unplugged, so ask.
             State::Idle(c) => {
                 if self.wanted.is_none() {
@@ -566,6 +576,7 @@ mod tests {
         let status = Arc::new(AtomicU32::new(0));
         let mut r = spawn_runner(RunnerParts {
             index: 0,
+            config_error: false,
             camera: Some(Box::new(cam)),
             opener: Box::new(|| anyhow::bail!("no camera")),
             expected_model: Some(model),
@@ -642,6 +653,7 @@ mod tests {
                     let queue = Arc::new(FrameQueue::new(2));
                     let mut r = spawn_runner(RunnerParts {
                         index: 0,
+                        config_error: false,
                         camera: Some(Box::new(BadCamera {
                             info: info.clone(),
                             fail_start,
@@ -728,6 +740,7 @@ mod tests {
         let (again, plug) = (info.clone(), plugged.clone());
         let mut r = spawn_runner(RunnerParts {
             index: 0,
+            config_error: false,
             camera: Some(Box::new(first)),
             opener: Box::new(move || {
                 if !plug.load(Ordering::Relaxed) {
@@ -798,6 +811,7 @@ mod tests {
         let count = opens.clone();
         let mut r = spawn_runner(RunnerParts {
             index: 0,
+            config_error: false,
             camera: None,
             opener: Box::new(move || {
                 count.fetch_add(1, Ordering::Relaxed);
@@ -879,6 +893,7 @@ mod tests {
         let again = info.clone();
         let mut r = spawn_runner(RunnerParts {
             index: 0,
+            config_error: false,
             camera: Some(scripted(&info, vec![0, 1, 4])),
             opener: Box::new(move || {
                 if opened.swap(true, Ordering::Relaxed) {

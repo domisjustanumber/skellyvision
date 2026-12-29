@@ -8,8 +8,8 @@ needs:
 - a new BoardConfig next to the LuckFox one, with the A/B partition table and the lines of
   `images/luckfox-aura/board.mk`;
 - the U-Boot and kernel fragments in the SDK source trees;
-- the parts of `kernel/` for the CSI cameras: the sensor driver over the one of the SDK, its line in
-  the kernel fragment, and its device tree files, which the board DTS includes at its end;
+- the parts of `kernel/` for the CSI cameras: the sensor drivers over those of the SDK, their lines in
+  the kernel fragment, and their device tree files, which the board DTS includes at its end;
 - the lines of `images/luckfox-aura/buildroot.config` at the end of the LuckFox Buildroot defconfig;
 - the last overlay of the SDK, with the files of the LuckFox overlays, the files of
   `images/luckfox-aura/overlay`, the `gige-bridge` program, the RAUC keyring and the release label.
@@ -34,13 +34,15 @@ from pathlib import Path
 BOARD_CONFIG_NAME = "BoardConfig-SkellyVision-AB.mk"
 UBOOT_FRAGMENT = "skellyvision-ab.config"
 KERNEL_FRAGMENT = "skellyvision.config"
-KERNEL_DRIVER = "drivers/media/i2c/ov9282.c"
+KERNEL_DRIVERS = ["drivers/media/i2c/ov9282.c", "drivers/media/i2c/imx219.c"]
 KERNEL_DTS_DIR = "arch/arm64/boot/dts/rockchip"
-# In this sequence: the first file removes the cameras of the board DTS that the second replaces.
+# In this sequence: the first file removes the cameras of the board DTS that the second replaces, and the
+# IMX219 file adds a camera to the port that the file before it turns on.
 BOARD_DTSI = [
     "rv1126b-aura-stock-cameras-off.dtsi",
     "rv1126b-aura-csi0-ov9281.dtsi",
     "rv1126b-aura-csi1-ov9281.dtsi",
+    "rv1126b-aura-csi1-imx219.dtsi",
     "rv1126b-aura-watchdog.dtsi",
 ]
 # The overlay that the SDK copies last, in the folder `overlay` next to the BoardConfig.
@@ -273,15 +275,16 @@ def _source_tree(sdk: Path, kind: str, marker: str) -> Path:
 
 
 def add_camera_parts(kernel: Path, parts: Path, dts_name: str) -> Path:
-    """Put the driver and the DTS files of `parts` in the kernel source. Return the board DTS."""
-    driver = kernel / KERNEL_DRIVER
-    if not driver.is_file():
-        raise PrepareError(f"the SDK kernel has no {KERNEL_DRIVER}")
+    """Put the drivers and the DTS files of `parts` in the kernel source. Return the board DTS."""
+    for name in KERNEL_DRIVERS:
+        if not (kernel / name).is_file():
+            raise PrepareError(f"the SDK kernel has no {name}")
     dts_dir = kernel / KERNEL_DTS_DIR
     dts = dts_dir / f"{Path(dts_name).name.removesuffix('.dts')}.dts"
     if not dts_name or not dts.is_file():
         raise PrepareError(f"board DTS {dts_name!r} not found in {KERNEL_DTS_DIR}")
-    shutil.copy2(parts / KERNEL_DRIVER, driver)
+    for name in KERNEL_DRIVERS:
+        shutil.copy2(parts / name, kernel / name)
     for name in BOARD_DTSI:
         shutil.copy2(parts / "dts" / name, dts_dir / name)
     includes = "\n".join(f'#include "{name}"' for name in BOARD_DTSI)

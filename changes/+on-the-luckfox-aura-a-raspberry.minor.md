@@ -1,0 +1,1 @@
+On the LuckFox Aura, a Raspberry Pi Camera Module 2 (IMX219) on the connector `CSI1` streams H.264 in colour at 1920x1080 and 30 fps. Set `pixel_format = "YCbCr420_8_YY_CbCr_Semiplanar"` in its `[[camera]]` block, and the white balance with `white_balance_red` and `white_balance_blue`.

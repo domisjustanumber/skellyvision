@@ -1,0 +1,1 @@
+A problem in the config file no longer stops the bridge. The bridge ignores a setting that it does not know, turns off only a camera with a bad value (`BridgeCameraStatus` `ConfigError`), and gives each problem in the log and in the new feature `BridgeConfigProblems`.

@@ -11,7 +11,7 @@ use v4l::v4l2;
 use crate::camera::linux::ioctl::{query_control, vioctl, xioctl, zeroed};
 
 /// `MEDIA_BUS_FMT_Y8_1X8`.
-const MBUS_Y8_1X8: u32 = 0x2001;
+pub const MBUS_Y8_1X8: u32 = 0x2001;
 const SUBDEV_FORMAT_ACTIVE: u32 = 1;
 
 /// Control ids (linux/v4l2-controls.h).
@@ -29,6 +29,7 @@ mod ioc {
     pub const SUBDEV_G_FMT: u64 = 0xc058_5604;
     pub const SUBDEV_S_FMT: u64 = 0xc058_5605;
     pub const SUBDEV_S_FRAME_INTERVAL: u64 = 0xc030_5616;
+    pub const SUBDEV_S_SELECTION: u64 = 0xc040_563e;
     pub const SUBDEV_ENUM_FRAME_SIZE: u64 = 0xc040_564a;
 }
 
@@ -55,6 +56,22 @@ struct SubdevFormat {
     which: u32,
     pad: u32,
     format: MbusFrameFmt,
+    stream: u32,
+    reserved: [u32; 7],
+}
+
+/// `struct v4l2_subdev_selection`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct SubdevSelection {
+    which: u32,
+    pad: u32,
+    target: u32,
+    flags: u32,
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
     stream: u32,
     reserved: [u32; 7],
 }
@@ -89,6 +106,7 @@ struct SubdevFrameInterval {
 
 const _: () = {
     assert!(std::mem::size_of::<SubdevFormat>() == 88);
+    assert!(std::mem::size_of::<SubdevSelection>() == 64);
     assert!(std::mem::size_of::<SubdevFrameSizeEnum>() == 64);
     assert!(std::mem::size_of::<SubdevFrameInterval>() == 48);
 };
@@ -158,7 +176,7 @@ pub fn find_sensor_subdev(sys_v4l: &Path) -> Option<(PathBuf, String)> {
             let name = std::fs::read_to_string(e.path().join("name")).ok()?;
             let name = name.trim().to_string();
             let lower = name.to_ascii_lowercase();
-            ["ov9281", "ov9282", "mvcam", "veye"]
+            ["ov9281", "ov9282", "mvcam", "veye", "imx219"]
                 .iter()
                 .any(|k| lower.contains(k))
                 .then(|| (Path::new("/dev").join(e.file_name()), name))
@@ -168,8 +186,8 @@ pub fn find_sensor_subdev(sys_v4l: &Path) -> Option<(PathBuf, String)> {
     found.into_iter().next()
 }
 
-/// Sets a sensor subdevice to 8-bit mono at one frame size.
-pub fn set_sensor_format(fd: RawFd, width: u32, height: u32) -> Result<()> {
+/// Sets pad 0 of a subdevice to a media bus format and a frame size.
+pub fn set_subdev_format(fd: RawFd, mbus: u32, width: u32, height: u32) -> Result<()> {
     let mut f = SubdevFormat {
         which: SUBDEV_FORMAT_ACTIVE,
         ..Default::default()
@@ -177,17 +195,47 @@ pub fn set_sensor_format(fd: RawFd, width: u32, height: u32) -> Result<()> {
     let _ = xioctl(fd, ioc::SUBDEV_G_FMT, &mut f);
     f.format.width = width;
     f.format.height = height;
-    f.format.code = MBUS_Y8_1X8;
-    xioctl(fd, ioc::SUBDEV_S_FMT, &mut f).context("set the sensor format to 8-bit mono")?;
+    f.format.code = mbus;
+    xioctl(fd, ioc::SUBDEV_S_FMT, &mut f)
+        .with_context(|| format!("set the media bus format {mbus:#x}"))?;
     let got = (f.format.width, f.format.height, f.format.code);
-    if got != (width, height, MBUS_Y8_1X8) {
+    if got != (width, height, mbus) {
         bail!(
-            "the sensor gave {}x{} in format {:#x}, not {width}x{height} in 8-bit mono",
+            "the driver gave {}x{} in format {:#x}, not {width}x{height} in format {mbus:#x}",
             got.0,
             got.1,
             got.2
         );
     }
+    Ok(())
+}
+
+/// Sets the crop of a pad of a subdevice to a size at 0,0.
+pub fn set_subdev_crop(fd: RawFd, pad: u32, width: u32, height: u32) -> Result<()> {
+    let mut s = SubdevSelection {
+        which: SUBDEV_FORMAT_ACTIVE,
+        pad,
+        width,
+        height,
+        ..Default::default()
+    };
+    xioctl(fd, ioc::SUBDEV_S_SELECTION, &mut s)
+        .with_context(|| format!("set the crop of pad {pad}"))?;
+    if (s.left, s.top, s.width, s.height) != (0, 0, width, height) {
+        bail!(
+            "the driver gave a crop of {}x{} at {},{} on pad {pad}, not {width}x{height} at 0,0",
+            s.width,
+            s.height,
+            s.left,
+            s.top
+        );
+    }
+    Ok(())
+}
+
+/// Sets a sensor subdevice to an 8-bit format at one frame size.
+pub fn set_sensor_format(fd: RawFd, mbus: u32, width: u32, height: u32) -> Result<()> {
+    set_subdev_format(fd, mbus, width, height).context("set the format of the sensor")?;
     // A driver keeps the horizontal blanking of the mode before, when the new mode allows it. The
     // lowest value gives the shortest line, so the highest frame rate.
     if let Some(q) = query_control(fd, cid::HBLANK)
@@ -240,13 +288,13 @@ pub fn read_timing(fd: RawFd) -> Option<LineTiming> {
     })
 }
 
-/// The 8-bit mono frame sizes of pad 0 of a sensor subdevice, largest first.
-pub fn enum_sizes(fd: RawFd) -> Vec<(u32, u32)> {
+/// The frame sizes of pad 0 of a sensor subdevice in a media bus format, largest first.
+pub fn enum_sizes(fd: RawFd, mbus: u32) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for index in 0..32 {
         let mut e = SubdevFrameSizeEnum {
             index,
-            code: MBUS_Y8_1X8,
+            code: mbus,
             which: SUBDEV_FORMAT_ACTIVE,
             ..Default::default()
         };

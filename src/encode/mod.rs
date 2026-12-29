@@ -2,7 +2,7 @@
 //! (spec `phase2-csi.md`, section 4).
 //!
 //! Each source gives the encoder one NV12 picture for each frame: the sensor's 8-bit luma, and
-//! a chroma plane that is flat at 128. The encoder makes one access unit for each picture: an
+//! a chroma plane that is flat at 128, or the colour of a colour camera. The encoder makes one access unit for each picture: an
 //! SPS, a PPS and one IDR picture, so that each frame decodes alone.
 //!
 //! | Back end  | Feature     | Use                                                        |
@@ -49,6 +49,8 @@ pub struct Nv12Layout {
     pub hor_stride: u32,
     /// Rows of the luma plane, with the padding rows.
     pub ver_stride: u32,
+    /// The chroma is real. Without it, the picture is mono with flat chroma.
+    pub colour: bool,
 }
 
 impl Nv12Layout {
@@ -60,6 +62,17 @@ impl Nv12Layout {
             height,
             hor_stride: align_up(width.max(min_stride), 16),
             ver_stride: align_up(height, 16),
+            colour: false,
+        }
+    }
+
+    /// The layout of a colour picture of the ISP: the chroma plane starts immediately after the last
+    /// luma row.
+    pub fn colour(width: u32, height: u32, min_stride: u32) -> Self {
+        Self {
+            ver_stride: height,
+            colour: true,
+            ..Self::new(width, height, min_stride)
         }
     }
 
@@ -73,9 +86,10 @@ impl Nv12Layout {
         self.luma_size()
     }
 
-    /// Bytes of the whole picture.
+    /// Bytes of a buffer for the whole picture. The ISP driver refuses a buffer without room for a
+    /// multiple of 16 rows, also when the chroma starts after fewer rows.
     pub fn size(&self) -> usize {
-        self.luma_size() * 3 / 2
+        self.hor_stride as usize * align_up(self.ver_stride, 16) as usize * 3 / 2
     }
 
     /// A new picture: black luma and flat chroma.
@@ -237,6 +251,100 @@ pub fn new_encoder(kind: EncoderKind) -> Result<Box<dyn Encoder>> {
     }
 }
 
+/// A synthetic colour picture, and the check of its decoded form.
+#[cfg(test)]
+pub(crate) mod colour_patches {
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::Nv12Layout;
+
+    /// The patches as R, G, B, in 3 rows of 4.
+    const PATCHES: [[u8; 3]; 12] = [
+        [0, 0, 0],
+        [64, 64, 64],
+        [128, 128, 128],
+        [255, 255, 255],
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+        [255, 255, 0],
+        [0, 255, 255],
+        [255, 0, 255],
+        [200, 140, 110],
+        [20, 60, 50],
+    ];
+
+    /// Full-range BT.601, which the SPS names (ADR-TT2S).
+    fn ycbcr([r, g, b]: [u8; 3]) -> [u8; 3] {
+        let (r, g, b) = (r as f64, g as f64, b as f64);
+        let y = 0.299 * r + 0.587 * g + 0.114 * b;
+        // `as u8` limits the value to 0 to 255.
+        [y, 128.0 + (b - y) / 1.772, 128.0 + (r - y) / 1.402].map(|v| v.round() as u8)
+    }
+
+    /// Paints the patches into an NV12 picture.
+    pub fn paint(l: &Nv12Layout, picture: &mut [u8]) {
+        let (w, h, stride) = (l.width as usize, l.height as usize, l.hor_stride as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let [luma, cb, cr] = ycbcr(PATCHES[y * 3 / h * 4 + x * 4 / w]);
+                picture[y * stride + x] = luma;
+                let c = l.chroma_offset() + y / 2 * stride + x / 2 * 2;
+                picture[c..c + 2].copy_from_slice(&[cb, cr]);
+            }
+        }
+    }
+
+    /// Decodes an H.264 file to RGB with `ffmpeg`, which takes the range and the matrix from the
+    /// SPS. Fails when the middle of a patch is not its colour in one of the `count` pictures.
+    pub fn check_file(l: &Nv12Layout, file: &Path, count: usize) {
+        let out = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "h264", "-i"])
+            .arg(file)
+            .args(["-fps_mode", "passthrough", "-pix_fmt", "rgb24"])
+            .args(["-f", "rawvideo", "pipe:1"])
+            .output()
+            .unwrap();
+        let (w, h) = (l.width as usize, l.height as usize);
+        assert_eq!(out.stdout.len(), count * w * h * 3);
+        let mut worst = 0;
+        for picture in out.stdout.chunks(w * h * 3) {
+            for (i, want) in PATCHES.iter().enumerate() {
+                let (x, y) = ((i % 4 * 2 + 1) * w / 8, (i / 4 * 2 + 1) * h / 6);
+                let got = &picture[(y * w + x) * 3..][..3];
+                let error = got.iter().zip(want).map(|(a, b)| a.abs_diff(*b)).max();
+                worst = worst.max(error.unwrap());
+                assert!(worst <= 4, "patch {i}: {got:?} is not {want:?}");
+            }
+        }
+        println!("{count} pictures, largest error {worst} of 255");
+    }
+
+    #[test]
+    fn the_patches_are_full_range_bt601() {
+        let l = Nv12Layout::new(64, 48, 80);
+        let mut p = l.blank();
+        paint(&l, &mut p);
+        let at = |x: usize, y: usize| {
+            let c = l.chroma_offset() + y / 2 * 80 + x / 2 * 2;
+            [p[y * 80 + x], p[c], p[c + 1]]
+        };
+        assert_eq!(at(8, 8), [0, 128, 128]);
+        assert_eq!(at(56, 8), [255, 128, 128]);
+        assert_eq!(at(8, 24), [76, 85, 255]);
+        assert_eq!(at(40, 24), [29, 255, 107]);
+    }
+
+    /// Checks the file that the test `encodes_colour` made on a Rockchip board.
+    #[test]
+    #[ignore = "needs the file of a Rockchip board in COLOUR_H264"]
+    fn the_file_of_a_board_keeps_its_colours() {
+        let file = std::env::var_os("COLOUR_H264").expect("set COLOUR_H264");
+        check_file(&Nv12Layout::new(1920, 1080, 0), Path::new(&file), 10);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +357,10 @@ mod tests {
         let l = Nv12Layout::new(1280, 800, 1344);
         assert_eq!(l.hor_stride, 1344);
         assert_eq!(l.chroma_offset(), 1344 * 800);
+        // The chroma of the ISP starts after the last row. The buffer still has room for 1088 rows.
+        let l = Nv12Layout::colour(1920, 1080, 0);
+        assert_eq!(l.chroma_offset(), 1920 * 1080);
+        assert_eq!(l.size(), 1920 * 1088 * 3 / 2);
     }
 
     #[test]
