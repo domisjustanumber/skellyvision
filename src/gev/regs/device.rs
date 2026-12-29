@@ -83,6 +83,8 @@ pub struct DeviceState {
     pub clock: DeviceClock,
     pub ptp: PtpState,
     pub sensors: BoardSensors,
+    /// What the bridge could not use in the config file.
+    pub config_problems: String,
     pub channels: Vec<ChannelRegs>,
     pub sources: Vec<SourceRegs>,
     pub chunk_mode_active: bool,
@@ -123,6 +125,7 @@ impl DeviceState {
             clock: DeviceClock::monotonic_from(0),
             ptp: PtpState::default(),
             sensors: BoardSensors::default(),
+            config_problems: String::new(),
             channels: (0..n)
                 .map(|_| ChannelRegs {
                     host_port: 0,
@@ -236,7 +239,7 @@ impl DeviceState {
     pub fn read_u32(&self, addr: u32) -> RegResult<u32> {
         let n = self.n_channels() as u32;
         // Strings of the bootstrap block and of the feature block.
-        let strings: [(u32, u32, &str); 8] = [
+        let strings: [(u32, u32, &str); 9] = [
             (reg::MANUFACTURER_NAME, 32, &self.identity.manufacturer),
             (reg::MODEL_NAME, 32, &self.identity.model),
             (reg::DEVICE_VERSION, 32, &self.identity.device_version),
@@ -247,6 +250,11 @@ impl DeviceState {
                 feat::FIRMWARE_VERSION,
                 feat::FIRMWARE_VERSION_LEN,
                 &self.identity.firmware_version,
+            ),
+            (
+                feat::CONFIG_PROBLEMS,
+                feat::CONFIG_PROBLEMS_LEN,
+                &self.config_problems,
             ),
             (reg::XML_URL_0, reg::XML_URL_SIZE, &self.xml_url),
         ];
@@ -632,14 +640,16 @@ impl DeviceState {
         if !self.throughput_limit_on {
             return None;
         }
-        // A receiver can start a channel whose camera is absent. That channel sends nothing.
+        // A receiver can start a channel whose camera is absent or off. That channel sends nothing.
+        let silent = [
+            CameraStatus::Absent as u32,
+            CameraStatus::ConfigError as u32,
+        ];
         let active = self
             .sources
             .iter()
             .zip(&self.camera_status)
-            .filter(|(s, status)| {
-                streams(s) && status.load(Ordering::Relaxed) != CameraStatus::Absent as u32
-            })
+            .filter(|(s, status)| streams(s) && !silent.contains(&status.load(Ordering::Relaxed)))
             .count()
             .max(1);
         Some(self.throughput_limit_bps as u64 / 8 / active as u64)

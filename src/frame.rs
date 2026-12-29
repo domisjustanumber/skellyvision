@@ -31,6 +31,8 @@ pub enum CameraStatus {
     /// A different camera model is on the port. It stays an error until restart.
     WrongModel = 3,
     Error = 4,
+    /// The bridge cannot use the config of the camera. It stays until a restart.
+    ConfigError = 5,
 }
 
 /// What the bytes of a [`Frame`] are.

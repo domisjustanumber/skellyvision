@@ -293,10 +293,14 @@ impl Device {
             let cam = match open_camera(c) {
                 Ok(cam) => cam,
                 Err(e) => {
-                    let next = if matches!(c.source, CameraSource::Csi(_)) {
-                        "Connect it with the power off, then start the board"
-                    } else {
-                        "The bridge looks for this camera each second"
+                    let next = match c.source {
+                        CameraSource::Csi(_) => {
+                            "Connect it with the power off, then start the board"
+                        }
+                        CameraSource::Off(_) => {
+                            "Correct the config file, then start the bridge again"
+                        }
+                        _ => "The bridge looks for this camera each second",
                     };
                     log::warn!(
                         "channel {}: no camera: {e:#}. The other channels work. {next}",
@@ -361,6 +365,7 @@ impl Device {
                 log::warn!("the config turns PTP on, but this device has no PTP clock");
             }
         }
+        st.config_problems = cfg.problems.join(" | ");
         let x = xml::generate(&st);
         st.set_xml(x.into_bytes(), XML_FILE_NAME);
         Ok(Self {
@@ -469,6 +474,7 @@ impl Bridge {
         let mut runners = Vec::new();
         for (i, cam) in cameras.into_iter().enumerate() {
             let c = cfg.cameras[i].clone();
+            let config_error = matches!(c.source, CameraSource::Off(_));
             // The kernel finds a CSI sensor only when the board starts, and it logs an error each
             // time that a program opens a CSI port with no sensor.
             let opener: Opener = if cam.is_none() && matches!(c.source, CameraSource::Csi(_)) {
@@ -481,6 +487,7 @@ impl Bridge {
                 expected_model: cam.as_ref().map(|c| c.info().model.clone()),
                 appeared: appeared.clone(),
                 camera: cam,
+                config_error,
                 opener,
                 queue: channels[i].queue.clone(),
                 stats: stats[i].clone(),

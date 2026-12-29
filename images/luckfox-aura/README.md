@@ -122,6 +122,8 @@ cp /usr/share/gige-bridge/default.toml /userdata/bridge.toml
 /etc/init.d/S60gige-bridge restart
 ```
 
+- A problem in this file stops only the camera that it is about. The log and the feature `BridgeConfigProblems` tell what
+  the problem is.
 - To stop the bridge until the next start of the device, run `/etc/init.d/S60gige-bridge stop`.
 - The script starts the bridge again 5 s after it stops with an error.
 - The log of the bridge is in `/var/log/messages`.
