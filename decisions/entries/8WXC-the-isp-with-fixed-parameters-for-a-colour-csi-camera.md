@@ -37,14 +37,14 @@ because rules 3 and 4 change its item 4 (no ISP). The other rules of that entry 
 
 ## Reason
 
-- Colour H.264 was not tested with a camera.
+- No camera tested colour H.264 yet.
 - The ISP makes the picture in hardware. A conversion on the CPU is less work now, but it uses CPU time
   for each frame, gives less detail, and is no base for a colour product.
 
 ## Consequences
 
 - The ISP values are found by trials on the board, because no public document describes the debayer
-  registers. If they do not give correct colours, ask the user before more work on them.
+  registers. If the colours stay wrong, ask the user before more work on them.
 - The colours are correct only for the light of the white-balance gains.
 - A Camera Module 2 with `IMX355` on its board has a different sensor
   [@raspberrypi-camera-module-2]. It needs a different driver.
