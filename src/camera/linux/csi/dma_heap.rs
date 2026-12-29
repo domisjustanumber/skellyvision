@@ -105,15 +105,15 @@ mod tests {
     };
 
     /// Encodes pictures as fast as the encoder takes them, for `time`. The chroma is flat without
-    /// `colour`. Returns the frames in each second, the mean bytes of a frame, and the longest
-    /// encode in ms.
+    /// `colour`. Returns the frames in each second, the mean bytes of a frame, the longest encode in
+    /// ms, and the frames that were too large for the encoder.
     fn encode_flat_out(
         layout: Nv12Layout,
         colour: bool,
         fps: f64,
         noise: u32,
         time: Duration,
-    ) -> [f64; 3] {
+    ) -> [f64; 4] {
         let heap = open_heap(None).unwrap();
         let mut seed = 1u32;
         let filled = if colour {
@@ -146,6 +146,7 @@ mod tests {
             })
             .unwrap();
         let (begin, mut frames, mut bytes, mut longest) = (Instant::now(), 0u64, 0, 0.0f64);
+        let mut lost = 0.0;
         while begin.elapsed() < time {
             let b = &pictures[frames as usize % pictures.len()];
             let data = PictureData::DmaBuf {
@@ -155,12 +156,18 @@ mod tests {
             let t = Instant::now();
             let units = encoder.encode(Picture { tag: frames, data }).unwrap();
             longest = longest.max(t.elapsed().as_secs_f64() * 1e3);
-            assert!(units.len() == 1 && is_self_contained_idr(&units[0].data));
-            bytes += units[0].data.len();
+            match units.first() {
+                Some(u) => {
+                    assert!(is_self_contained_idr(&u.data));
+                    bytes += u.data.len();
+                }
+                None => lost += 1.0,
+            }
             frames += 1;
         }
         let n = frames as f64;
-        [n / begin.elapsed().as_secs_f64(), bytes as f64 / n, longest]
+        let rate = n / begin.elapsed().as_secs_f64();
+        [rate, bytes as f64 / n, longest, lost]
     }
 
     /// Writes 10 pictures of colour patches to `colour.h264` in the current folder. The test
@@ -197,7 +204,9 @@ mod tests {
     #[test]
     #[ignore = "measures the encoder of a Rockchip board"]
     fn encoder_budget() {
-        println!("size colour streams noise | Mpx/s | fps of each | KB of a frame | longest ms");
+        println!(
+            "size colour streams noise | Mpx/s | fps of each | KB of a frame | longest ms | lost"
+        );
         for (w, h, colour) in [
             (1280, 720, false),
             (1280, 800, false),
@@ -220,9 +229,10 @@ mod tests {
                     let column = |i: usize, by: f64| -> Vec<f64> {
                         r.iter().map(|r| (r[i] / by).round()).collect()
                     };
-                    let (f, kb, ms) = (column(0, 1.0), column(1, 1e3), column(2, 1.0));
+                    let (f, kb) = (column(0, 1.0), column(1, 1e3));
+                    let (ms, lost) = (column(2, 1.0), column(3, 1.0));
                     println!(
-                        "{w}x{h} {colour} {streams} {noise} | {mpx:.0} | {f:?} | {kb:?} | {ms:?}"
+                        "{w}x{h} {colour} {streams} {noise} | {mpx:.0} | {f:?} | {kb:?} | {ms:?} | {lost:?}"
                     );
                 }
             }

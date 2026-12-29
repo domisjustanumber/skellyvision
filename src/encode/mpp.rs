@@ -555,6 +555,13 @@ impl Encoder for MppEncoder {
             (m.packet_deinit)(&mut packet);
             data
         };
+        if data.is_empty() {
+            // The output buffer of MPP has one byte for each pixel, and a larger frame comes back
+            // empty. `next_qp` takes that for a small frame, and the next one is larger still.
+            s.qp = s.params.settings.qp_max;
+            log::warn!("frame {} is too large for the encoder", picture.tag);
+            return Ok(Vec::new());
+        }
         s.qp = next_qp(s.qp, data.len(), &s.params);
         if s.params.settings.gop == 1 && !s.warned_form && !is_self_contained_idr(&data) {
             log::warn!("MPP gave a unit that is not SPS, PPS and IDR; check the header mode");
