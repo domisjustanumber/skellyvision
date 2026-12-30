@@ -26,15 +26,20 @@ import subprocess
 import sys
 import time
 import tomllib
+import urllib.request
 from pathlib import Path
 
-from aura_image import BOARD_CONFIG_NAME, PrepareError, find_sdk_root
+from aura_image import BOARD_CONFIG_NAME, PrepareError, find_sdk_root, parse_exports
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE_DIR = Path("images/luckfox-aura")
+BUILDROOT = parse_exports((ROOT / IMAGE_DIR / "board.mk").read_text())["BUILDROOT_VER"]
 # The same values as in the CI job. A test compares them.
 SDK_DRIVE_ID = "19QvPh0-wcTvsfIQ-_w8BF8mWZaa7mDas"
 SDK_SHA256 = "b9a95edbd9b17efef477509926874b498549e9df2712a2bcd6bb60d6b3283b2c"
+# The archive of the Buildroot version in board.mk. The SHA-256 is in its signed .sign file.
+BUILDROOT_URL = "https://buildroot.org/downloads/{}.tar.gz"
+BUILDROOT_SHA256 = "8e8004747786d7462516c84b710aec7190a0ca2a91d41253cb13413b4a08aaef"
 BASE_CONFIG = "BoardConfig-EMMC-RK801-Luckfox_Aura-Buildroot.mk"
 TARGET = "aarch64-unknown-linux-gnu"
 GLIBC = "2.31"
@@ -49,7 +54,7 @@ LATER_BUILD_GB = 10
 PARTS = {
     "all": ["board.mk", "uboot-ab.config", "build-container", "../../tools/aura_image.py"],
     "kernel": ["kernel.config", "../../kernel"],
-    "rootfs": ["buildroot.config"],
+    "rootfs": ["buildroot.config", "busybox.fragment"],
 }
 REQUIRED_FILES = [
     "sbin/tc",
@@ -60,11 +65,24 @@ REQUIRED_FILES = [
     "usr/bin/gige-bridge",
     "usr/bin/python3",
     "usr/sbin/iptables-restore",
+    "etc/init.d/S20linkmount",
+    "etc/init.d/S50usbdevice",
+    "usr/bin/adbd",
+    "usr/sbin/wpa_supplicant",
 ]
 
 
-# Files outside /oem that `leave-out.sh` removes.
-LEFT_OUT = ["usr/bin/rkwifi_server", "usr/lib/librkwifibt.so", "rockchip_test"]
+# Files outside /oem that `leave-out.sh` and `aura_image.py` leave out: parts with no licence, and old
+# copies that hide the ones of Buildroot.
+LEFT_OUT = [
+    "usr/bin/rkwifi_server",
+    "usr/lib/librkwifibt.so",
+    "rockchip_test",
+    "usr/bin/wpa_supplicant",
+    "lib/libz.so.1",
+    "lib/libcrypto.so.1.1",
+    "usr/lib/libc.so.6",
+]
 
 
 class BuildError(Exception):
@@ -269,6 +287,23 @@ class Builder:
             done.touch()
         return find_sdk_root(sdk)
 
+    def get_buildroot(self, sdk: Path) -> None:
+        """Put the archive of the Buildroot version in the SDK. The SDK extracts it."""
+        archive = sdk / "sysdrv/tools/board/buildroot" / f"{BUILDROOT}.tar.gz"
+        if archive.is_file() and file_sha256(archive) == BUILDROOT_SHA256:
+            return
+        say(f"Download {BUILDROOT}")
+        part = archive.with_suffix(".part")
+        try:
+            with urllib.request.urlopen(BUILDROOT_URL.format(BUILDROOT), timeout=60) as source:
+                with part.open("wb") as out:
+                    shutil.copyfileobj(source, out)
+        except OSError as error:
+            raise BuildError(f"no download of {BUILDROOT}: {error}") from None
+        if file_sha256(part) != BUILDROOT_SHA256:
+            raise BuildError(f"{part} does not have the SHA-256 of {BUILDROOT}")
+        part.replace(archive)
+
     def prepare(self, sdk: Path, bridge: Path) -> None:
         say("Prepare the SDK")
         program = self.work / "gige-bridge"
@@ -326,7 +361,7 @@ class Builder:
     def check(self, sdk: Path) -> None:
         say("Check the image")
         source, image = sdk / "sysdrv/source", ROOT / IMAGE_DIR
-        buildroot = next((source / "buildroot").glob("buildroot-*/.config"), "no-config")
+        buildroot = source / "buildroot" / BUILDROOT / ".config"
         uboot = next((source / "uboot").glob("*/.config"), "no-config")
         kernel = source / "objs_kernel/.config"
         config = [sys.executable, ROOT / "tools/check_image_config.py"]
@@ -361,8 +396,8 @@ class Builder:
 
     def package(self, sdk: Path) -> Path:
         say("Sign the bundle")
-        rauc = next((p for p in (sdk / "sysdrv").rglob("host/bin/rauc") if p.is_file()), None)
-        if rauc is None:
+        rauc = sdk / "sysdrv/source/buildroot" / BUILDROOT / "output/host/bin/rauc"
+        if not rauc.is_file():
             raise BuildError("the SDK has no rauc program")
         images, folder = sdk / "output/image", self.work / "bundle"
         bundle = self.work / "bundle.raucb"
@@ -476,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         builder.make_container()
         builder.make_keys()
         sdk = builder.get_sdk()
+        builder.get_buildroot(sdk)
         builder.prepare(sdk, bridge)
         builder.build(sdk, args.full)
         builder.check(sdk)

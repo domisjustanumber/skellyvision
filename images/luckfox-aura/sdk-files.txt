@@ -1,0 +1,5 @@
+data
+etc/init.d/S20linkmount
+etc/init.d/S50usbdevice
+etc/profile.d/RkEnv.sh
+usr/bin/adbd

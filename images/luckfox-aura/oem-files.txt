@@ -6,7 +6,6 @@ usr/ko/kmpp.ko
 usr/ko/libarc4.ko
 usr/ko/mac80211.ko
 usr/ko/skw_sdio_lite.ko
-usr/ko/skwbt.ko
 usr/ko/swt6621s_wifi.ko
 usr/lib/librockchip_mpp.so
 usr/lib/librockchip_mpp.so.0

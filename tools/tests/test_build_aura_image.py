@@ -156,6 +156,23 @@ def test_a_wrong_sdk_archive_stops_the_build(tmp_path: Path) -> None:
     assert not (tmp_path / "sdk").exists()
 
 
+def test_a_wrong_buildroot_archive_stops_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "sysdrv/tools/board/buildroot"
+    folder.mkdir(parents=True)
+    source = tmp_path / "download"
+    source.write_bytes(b"not Buildroot")
+    monkeypatch.setattr(bai, "BUILDROOT_URL", source.as_uri())
+    builder = bai.Builder(tmp_path, tmp_path, "x", "20261229T201500Z")
+    with pytest.raises(bai.BuildError, match="SHA-256"):
+        builder.get_buildroot(tmp_path)
+    assert not (folder / f"{bai.BUILDROOT}.tar.gz").exists()
+    monkeypatch.setattr(bai, "BUILDROOT_SHA256", bai.file_sha256(source))
+    builder.get_buildroot(tmp_path)
+    assert (folder / f"{bai.BUILDROOT}.tar.gz").read_bytes() == b"not Buildroot"
+
+
 def test_a_windows_folder_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not bai.ignores_case(tmp_path)
     assert list(tmp_path.iterdir()) == []

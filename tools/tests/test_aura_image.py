@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import time
 import tomllib
 import zlib
@@ -139,6 +140,9 @@ def _fake_sdk(root: Path) -> Path:
     (luckfox / "init.d").mkdir(parents=True)
     (luckfox / "shadow").write_text("the file of LuckFox\n")
     (luckfox / "init.d" / "S21appinit").write_text("the script of LuckFox\n")
+    for name in ai.LUCKFOX_LEFT_OUT:
+        (luckfox.parent / name).parent.mkdir(parents=True)
+        (luckfox.parent / name).write_text("an old file of LuckFox\n")
     squashfs = sdk / ai.SQUASHFS_SCRIPT
     squashfs.parent.mkdir(parents=True)
     squashfs.write_text("mksquashfs $src $dst -noappend -comp xz\n")
@@ -209,6 +213,7 @@ def test_the_last_overlay_has_the_files_of_this_build(tmp_path: Path) -> None:
         assert os.access(last, os.X_OK)
         shadow = overlay / "etc" / "shadow"
         assert shadow.read_text() == "the file of LuckFox\n"
+        assert not [n for n in ai.LUCKFOX_LEFT_OUT if (overlay / n).exists()]
         assert (sdk / ai.SQUASHFS_SCRIPT).read_text() == (
             "mksquashfs $src $dst -noappend -all-root -comp xz\n"
         )
@@ -570,7 +575,7 @@ def test_wifi_starts_only_with_each_firmware_file(shell: list[str], tmp_path: Pa
         assert name in (tmp_path / "said").read_text()
         (firmware / name).write_text("firmware")
     loaded = _start_modules(shell, tmp_path)
-    assert loaded[0] == "kmpp.ko" and loaded[-2:] == ["skwbt.ko", "wpa"]
+    assert loaded[0] == "kmpp.ko" and loaded[-2:] == ["swt6621s_wifi.ko", "wpa"]
     kept = (IMAGE_DIR / "oem-files.txt").read_text().split()
     assert {f"usr/ko/{m}" for m in loaded[:-1]} == {f for f in kept if f.endswith(".ko")}
     assert (tmp_path / "run" / "SWT6621S_NV_SDIO.bin").read_text() == "firmware"
@@ -603,10 +608,19 @@ def test_only_the_files_of_the_list_stay(tmp_path: Path) -> None:
         "RK_PROJECT_PACKAGE_ROOTFS_DIR": tmp_path / "root",
         "RK_PROJECT_PACKAGE_USERDATA_DIR": tmp_path / "userdata",
         "RK_PROJECT_PATH_MEDIA": tmp_path / "media",
+        "SDK_ROOT_DIR": tmp_path / "sdk",
     }
+    version = ai.parse_exports((IMAGE_DIR / "board.mk").read_text())["BUILDROOT_VER"]
+    images = tmp_path / "sdk/sysdrv/source/buildroot" / version / "output/images"
+    images.mkdir(parents=True)
+    (tmp_path / "libz.so.1").write_text("new")
+    with tarfile.open(images / "rootfs.tar", "w") as tar:
+        tar.add(tmp_path / "libz.so.1", "./usr/lib/libz.so.1")
     gone = ["oem/usr/lib/librknnrt.so", "oem/usr/share/a file.json", "root/usr/bin/rkwifi_server"]
+    gone += ["root/lib/libz.so.1", "root/usr/bin/wpa_supplicant"]
     gone += ["root/oem/usr/lib/librockit.so", "userdata/test.sh", "media/install_to_userdata/test.sh"]
-    stay = [*(f"oem/{f}" for f in kept), "root/usr/bin/wpa_supplicant"]
+    from_sdk = (IMAGE_DIR / "sdk-files.txt").read_text().split()
+    stay = [*(f"oem/{f}" for f in kept), *(f"root/{f}" for f in from_sdk)]
     for name in [*gone, *stay]:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).touch()
@@ -614,8 +628,10 @@ def test_only_the_files_of_the_list_stay(tmp_path: Path) -> None:
     link = dirs["RK_PROJECT_PACKAGE_OEM_DIR"] / "usr/lib/librga.so"
     link.symlink_to("librga.so.2")
     script = board / ai.parse_exports((IMAGE_DIR / "board.mk").read_text())["RK_PRE_BUILD_OEM_SCRIPT"]
-    env = {**os.environ, **{k: str(v) for k, v in dirs.items()}}
+    env = {**os.environ, **{k: str(v) for k, v in dirs.items()}, "BUILDROOT_VER": version}
     subprocess.run(["bash", str(script)], env=env, check=True)
+    assert (tmp_path / "root/usr/lib/libz.so.1").read_text() == "new"
+    assert (tmp_path / "root/oem").is_dir() and (tmp_path / "root/userdata").is_dir()
     assert [f for f in gone if (tmp_path / f).exists()] == []
     assert [f for f in stay if not (tmp_path / f).exists()] == []
     assert not link.is_symlink()

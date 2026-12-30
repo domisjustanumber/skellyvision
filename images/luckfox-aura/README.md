@@ -37,7 +37,7 @@ python3 tools/build_aura_image.py --work ../aura-build
 - A later build makes only the parts whose files changed. When only the program or the overlay changed, it
   takes approximately one minute.
 - `--full` makes all parts again. It does not delete files of an earlier build. After you remove a package
-  from `buildroot.config` or a file from the overlay, use a new work folder.
+  from `buildroot.config`, use a new work folder.
 - The logs are in `../aura-build/logs`.
 - The first build makes a development signing key in `../aura-build/keys`. Keep this folder. A device takes
   a bundle only when the key of its image signed it. `--keys` uses the `key.pem` and `cert.pem` of another
@@ -70,7 +70,8 @@ system in WSL is not necessary. The first build took 53 minutes on one Windows 1
 
 ## What the image has
 
-- The Buildroot system of LuckFox, with these changes:
+- A Buildroot system. `board.mk` has its version, which is newer than the one of the LuckFox SDK
+  ([ADR-A316](../../decisions/entries/A316-the-aura-image-has-its-own-buildroot-version.md)). It has these changes:
   - The root file system is read-only squashfs.
   - RAUC updates the system.
   - The program `gige-bridge` is in `/usr/bin`. The image starts it
@@ -78,7 +79,8 @@ system in WSL is not necessary. The first build took 53 minutes on one Windows 1
   - The demo camera program `rkipc` of LuckFox does not start, because it takes the CSI cameras.
 - Only the parts of the SDK that the bridge needs, and that have a licence
   ([ADR-QVN7](../../decisions/entries/QVN7-the-user-adds-the-parts-with-no-licence.md)). The file `oem-files.txt`
-  lists the files of the folder `/oem`, and `leave-out.sh` removes the others. The MIT licence of this repository
+  lists the files of the folder `/oem`, and `leave-out.sh` removes the others. The file `sdk-files.txt` lists the
+  other files of the SDK that the image has. All other programs and libraries come from Buildroot. The MIT licence of this repository
   covers only the code of this repository. Each other part keeps its own licence.
 - The kernel has an OV9281 camera on each of the two CSI connectors.
 - The kernel has traffic control and the fq qdisc, for packet pacing
@@ -153,8 +155,8 @@ white_balance_blue = 1.49
 
 ## Wi-Fi
 
-The image has the drivers of the Wi-Fi and Bluetooth chip, but not its firmware. No licence was found that
-permits a copy of it. Without the firmware, Wi-Fi and Bluetooth are off. To turn them on:
+The image has the drivers of the Wi-Fi chip, but not its firmware. No licence was found that permits a copy of
+it. Without the firmware, Wi-Fi is off. The image has no Bluetooth. To turn Wi-Fi on:
 
 1. Get the SDK of the Aura from LuckFox. Read its terms.
 2. Copy the files of its folder `sysdrv/drv_ko/wifi/vs6621/firmware/SDIO-Firmware` to `/userdata/firmware` on the

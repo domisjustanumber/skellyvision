@@ -48,9 +48,11 @@ BOARD_DTSI = [
 # The overlay that the SDK copies last, in the folder `overlay` next to the BoardConfig.
 POST_OVERLAY = "overlay-skellyvision"
 # The files of `images/luckfox-aura` that go next to the BoardConfig, with this prefix. `board.mk` has the
-# name of the script, and the script has the name of the list.
-BOARD_FILES = ["leave-out.sh", "oem-files.txt"]
+# name of the script, and the script has the names of the lists.
+BOARD_FILES = ["leave-out.sh", "oem-files.txt", "sdk-files.txt"]
 BOARD_FILE_PREFIX = "skellyvision-"
+# Old files of the LuckFox overlay that would replace the ones of Buildroot.
+LUCKFOX_LEFT_OUT = ["bin/busybox", "usr/lib/libc.so.6"]
 SQUASHFS_SCRIPT = "sysdrv/tools/pc/mksquashfs/mkfs_squashfs.sh"
 DEFAULT_BUILDROOT_DEFCONFIG = "luckfox_defconfig"
 BEGIN_MARK = "# >>> skellyvision image (tools/aura_image.py)"
@@ -241,8 +243,11 @@ def stage_overlay(
     dest = overlays / POST_OVERLAY
     if dest.exists():
         shutil.rmtree(dest)
-    for source in [*sources, ours]:
+    for source in sources:
         shutil.copytree(source, dest, symlinks=True, dirs_exist_ok=True)
+    for name in LUCKFOX_LEFT_OUT:
+        (dest / name).unlink(missing_ok=True)
+    shutil.copytree(ours, dest, symlinks=True, dirs_exist_ok=True)
     program = dest / "usr" / "bin" / "gige-bridge"
     program.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(bridge, program)

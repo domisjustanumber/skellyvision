@@ -1,7 +1,7 @@
 #!/bin/sh
 # Replaces the LuckFox script of the same name. The LuckFox script loads the modules of the board and
 # starts the demo camera program rkipc, which takes the CSI cameras. This script loads the module of the
-# video encoder. When the user added the firmware of the Wi-Fi chip, it also starts Wi-Fi and Bluetooth.
+# video encoder. When the user added the firmware of the Wi-Fi chip, it also starts Wi-Fi.
 #
 # The image has no firmware, because its licence does not permit a copy (ADR-QVN7). With no firmware, the
 # Wi-Fi driver stops the kernel about 10 s after the start, so the script checks the files first. A file
@@ -45,7 +45,7 @@ start_wifi() {
 	cp "$WIFI_FIRMWARE"/* "$FIRMWARE_DIR"/
 	[ -f "$FIRMWARE_DIR/SWT6621S_NV_SDIO.bin" ] ||
 		cp "$FIRMWARE_DIR/SWT6621S_NV_SDIO_ALONE.bin" "$FIRMWARE_DIR/SWT6621S_NV_SDIO.bin"
-	for module in cfg80211 libarc4 mac80211 ctr ccm aes_generic skw_sdio_lite swt6621s_wifi skwbt; do
+	for module in cfg80211 libarc4 mac80211 ctr ccm aes_generic skw_sdio_lite swt6621s_wifi; do
 		insmod "$KO_DIR/$module.ko" || echo "wifi: $module.ko did not load" >&2
 		# The chip needs time after its driver starts.
 		case "$module" in skw_sdio_lite | swt6621s_wifi) sleep 0.2 ;; esac
