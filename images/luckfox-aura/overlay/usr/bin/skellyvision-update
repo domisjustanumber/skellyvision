@@ -18,7 +18,7 @@ computer of the same network answers. The source is not trusted: the signature o
 A new version is on trial until the cameras that sent frames before the update send frames again, and
 the source of the updates answers. S98rauc-mark-good does not mark it good. When the cameras do not
 come back in 5 minutes, the device goes back to the old version. When this program does not get that
-far, S03watchdog resets the board, and U-Boot goes back after 7 starts.
+far, S03watchdog resets the board, and U-Boot goes back after 6 starts.
 
 Files in /userdata/update:
 - source    the source of the updates, when it is not the source of the image

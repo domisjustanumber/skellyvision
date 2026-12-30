@@ -351,7 +351,7 @@ The CI build does not test the image on an Aura. Check these items on the first 
 
 - The device boots from slot A, and `rauc status` shows A as booted and good.
 - `rauc install` of a bundle, then a reboot, boots slot B.
-- A slot that does not start falls back to the other slot after 7 boots.
+- A slot that does not start falls back to the other slot after 6 starts.
 - The LuckFox start-up scripts do not write to the read-only root file system.
 - `/dev/watchdog` is there. After `kill -9` of the process in `/run/watchdog.pid`, the board starts again
   in less than a minute. After `halt`, it stays stopped.

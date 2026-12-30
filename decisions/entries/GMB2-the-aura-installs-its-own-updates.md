@@ -37,11 +37,12 @@ the old version and with no login over the network that uses a password. The det
 ## Consequences
 
 - The first image with this service needs a manual `rauc install`.
-- When the computer with the updates is off after an update, the trial goes on. After 7 starts with no answer, U-Boot
+- When the computer with the updates is off after an update, the trial goes on. After 6 starts with no answer, U-Boot
   goes back to the old version, and the build counts as failed. A person can start it again.
 - The return is safe only when the old image can use the config file of the user
   ([ADR-8F7C](8F7C-a-config-problem-stops-only-its-own-camera.md)).
 - A manual `rauc install` has no trial, as before.
+- After a return, the other slot holds the bad version until the next update. The device has one good slot in that time.
 - A release on GitHub can be a source when it has the two files with these names, and when the image has the release key.
 - A device with no key in `/userdata/etc/ssh/authorized_keys` has no login over the network. A full flash removes the key,
   because `update.img` has a new `userdata` partition. The person must then run the tool again.
@@ -54,7 +55,16 @@ the old version and with no login over the network that uses a password. The det
 - The programs of the image `0.1.0+ge06b12e` ran in an emulator (qemu-user): Python 3.12 ran the service, and `sshd -T`
   with the options of the script showed no login with a password.
 - The kernel of the image has the iptables filter. The rule file loads with iptables on a Linux computer.
-- No test on a device was made.
+- One run of each test on an Aura, 2026-12-29 and 2026-12-30, on a direct cable to a Windows computer. Three cameras
+  streamed. The commands were `tools/serve_updates.py --folder <builds>` and `skellyvision-update now`.
+  - Good update, from `0.1.0+g9b5daa9` to a later build: 1 minute, with 7 s for the download of 96 MB.
+  - With a receiver in control: refused, with no download, and the stream continued.
+  - A build with a bridge that does not start: the old version ran again after 6 minutes. The next automatic look did not
+    install that build again.
+  - A build with a syntax error in `skellyvision-update`: the watchdog reset the board about each 10.5 minutes. After 6
+    starts, U-Boot started the old version, 64 minutes after the command.
+  - SSH refused a password and an unknown key. adb worked over USB-C, and its network port was closed.
+    `tools/add_ssh_key.py` found the key that was there. It did not write a key on a device in this test.
 
 ## Alternatives rejected
 

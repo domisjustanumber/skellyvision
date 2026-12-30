@@ -4,7 +4,7 @@
 #
 # It also limits the time of the start-up. S98rauc-mark-good makes the file $STARTED at the end of
 # the start-up. With no such file $LIMIT s after the start of the kernel, the feeding stops. U-Boot
-# then counts one more failed start, and goes back to the other slot after 7 of them.
+# then counts one more failed start, and goes back to the other slot after 6 of them.
 # While an update is on trial (the file $TRIAL), skellyvision-update makes the file $STARTED when the
 # cameras work again. The limit is then $TRIAL_LIMIT s.
 #
