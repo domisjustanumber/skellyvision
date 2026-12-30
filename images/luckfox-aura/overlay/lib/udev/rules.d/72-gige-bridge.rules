@@ -1,0 +1,5 @@
+# The user gige-bridge can use the memory for camera pictures, the video encoder and the clock of the
+# Ethernet port. The group video already has the camera devices.
+SUBSYSTEM=="dma_heap", GROUP="gige-bridge", MODE="0660"
+KERNEL=="kmpp_objs|kmpp_ioctl|mpp_service|vcodec", GROUP="gige-bridge", MODE="0660"
+SUBSYSTEM=="ptp", GROUP="gige-bridge", MODE="0660"

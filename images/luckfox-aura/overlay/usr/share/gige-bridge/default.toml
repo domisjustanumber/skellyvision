@@ -3,7 +3,7 @@
 #   /etc/init.d/S60gige-bridge restart
 interface = "eth0"
 # The bridge writes here which USB camera has which channel.
-usb_memory = "/userdata/usb-cameras.json"
+usb_memory = "/userdata/gige-bridge/usb-cameras.json"
 
 # The connector CSI0. 120 fps, because two cameras at 144 fps are too much for the encoder.
 [[camera]]

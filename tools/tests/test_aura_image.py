@@ -417,6 +417,8 @@ def _bridge_env(tmp_path: Path, program: str) -> dict[str, str]:
         "BRIDGE_PIDFILE": str(tmp_path / "pid"),
         "BRIDGE_LOG": str(tmp_path / "log"),
         "BRIDGE_WAIT": "0.1",
+        "BRIDGE_STATE": str(tmp_path / "state"),
+        "BRIDGE_USER": "",
     }
 
 
@@ -487,6 +489,30 @@ def test_bridge_uses_the_default_config_only_without_a_config_of_the_user(
         _bridge(shell, "stop", env)
         assert calls.read_text() == f"run -c {tmp_path / name}\n"
         calls.unlink()
+
+
+@pytest.mark.usefixtures("ends_loop")
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_bridge_runs_as_its_own_user(shell: list[str], tmp_path: Path) -> None:
+    env = _bridge_env(tmp_path, "sleep 5") | {"BRIDGE_USER": "gige-bridge"}
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name, end in {"setpriv": 'exec "$BRIDGE_PROGRAM" done', "chown": "", "chgrp": ""}.items():
+        (tools / name).write_text(f'#!/bin/sh\necho "{name} $*" >>"{tmp_path}/rights"\n{end}\n')
+        (tools / name).chmod(0o755)
+    env["PATH"] = f"{tools}{os.pathsep}{env['PATH']}"
+    config = tmp_path / "bridge.toml"
+    config.touch()
+    _bridge(shell, "start", env)
+    _wait_for((tmp_path / "calls").exists)
+    _bridge(shell, "stop", env)
+    state = tmp_path / "state"
+    assert state.is_dir()
+    owner, group, start = (tmp_path / "rights").read_text().splitlines()
+    assert owner == f"chown gige-bridge:gige-bridge {state}"
+    assert group == f"chgrp gige-bridge {config}"
+    assert start.startswith("setpriv --reuid gige-bridge --regid gige-bridge --init-groups")
+    assert start.endswith(f"--no-new-privs {env['BRIDGE_PROGRAM']} run -c {config}")
 
 
 @pytest.mark.usefixtures("ends_loop")

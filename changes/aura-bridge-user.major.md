@@ -1,0 +1,1 @@
+On the LuckFox Aura, the bridge no longer runs as root. It writes only in `/userdata/gige-bridge`. If your `/userdata/bridge.toml` has `usb_memory`, change it to `/userdata/gige-bridge/usb-cameras.json`.

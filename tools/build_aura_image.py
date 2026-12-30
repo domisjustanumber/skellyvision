@@ -54,7 +54,7 @@ LATER_BUILD_GB = 10
 PARTS = {
     "all": ["board.mk", "uboot-ab.config", "build-container", "../../tools/aura_image.py"],
     "kernel": ["kernel.config", "../../kernel"],
-    "rootfs": ["buildroot.config", "busybox.fragment"],
+    "rootfs": ["buildroot.config", "busybox.fragment", "users.txt"],
 }
 REQUIRED_FILES = [
     "sbin/tc",
@@ -63,6 +63,7 @@ REQUIRED_FILES = [
     "etc/init.d/S45fq-pacing",
     "etc/init.d/S60gige-bridge",
     "usr/bin/gige-bridge",
+    "usr/bin/setpriv",
     "usr/bin/python3",
     "usr/sbin/iptables-restore",
     "etc/init.d/S20linkmount",

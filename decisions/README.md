@@ -35,6 +35,7 @@ These entries are `accepted`.
 | [XH7J](entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md) | The Aura image sets the receive delay of its Ethernet driver to 33 µs; the latch then agrees with PTP to 4 µs, not 84 µs | accepted |
 | [Y0SC](entries/Y0SC-ci-builds-the-aura-image-with-the-local-tool.md) | CI builds the LuckFox Aura image with `tools/build_aura_image.py`, the tool of a local build; a change of a tool of the build starts the job | accepted |
 | [A316](entries/A316-the-aura-image-has-its-own-buildroot-version.md) | The Aura image has Buildroot 2026.11, with only a short list of SDK files; programs that the bridge does not need are gone | accepted |
+| [Y043](entries/Y043-the-bridge-does-not-run-as-root.md) | On the Aura, the bridge runs as its own user with no rights of root, and writes only in `/userdata/gige-bridge` | accepted |
 
 ### Proposed
 

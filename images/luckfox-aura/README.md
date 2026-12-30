@@ -114,7 +114,8 @@ these channels ([ADR-4W2G](../../decisions/entries/4W2G-a-new-aura-streams-with-
 
 - A channel with no camera has the `BridgeCameraStatus` `Absent`.
 - A CSI camera that you connect while the device is on appears after a restart.
-- The file `/userdata/usb-cameras.json` holds which USB camera has which channel. To start again with the
+- The bridge runs as the user `gige-bridge`, not as `root`. It can write only in `/userdata/gige-bridge`.
+- The file `/userdata/gige-bridge/usb-cameras.json` holds which USB camera has which channel. To start again with the
   channels, delete it and restart the bridge.
 - To use a different config, for example for three USB cameras, make `/userdata/bridge.toml`. It replaces
   the default config as a whole:
