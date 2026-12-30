@@ -53,7 +53,7 @@ LATER_BUILD_GB = 10
 # The files that each part of the image is made from. A change in `all` builds all parts again.
 PARTS = {
     "all": ["board.mk", "uboot-ab.config", "build-container", "../../tools/aura_image.py"],
-    "kernel": ["kernel.config", "../../kernel"],
+    "kernel": ["kernel.config", "../../kernel", "../../tools/aura_kernel.py"],
     "rootfs": ["buildroot.config", "busybox.fragment", "users.txt"],
 }
 REQUIRED_FILES = [
@@ -130,7 +130,9 @@ def build_steps(old: dict[str, str] | None, new: dict[str, str]) -> list[str]:
     """Return the `build.sh` commands that bring a build with the hashes `old` to `new`."""
     if old is None or any(old.get(k) != new[k] for k in ("all", "sdk")):
         return ["all"]
-    changed = [part for part in ("kernel", "rootfs") if old.get(part) != new[part]]
+    # `driver` builds the kernel and the drivers of the SDK. A driver loads only in its own kernel.
+    steps = {"kernel": "driver", "rootfs": "rootfs"}
+    changed = [step for part, step in steps.items() if old.get(part) != new[part]]
     # `firmware` packs the root file system, with the overlay and the program, in each build.
     return [*changed, "firmware"]
 
@@ -176,6 +178,12 @@ def extra_files(listing: str, oem: list[str]) -> list[str]:
         if (name.startswith("oem/") and name not in allowed)
         or any(name == f or name.startswith(f"{f}/") for f in LEFT_OUT)
     )
+
+
+def wrong_drivers(root: Path, release: str) -> list[str]:
+    """Return the drivers of the extracted image that the kernel `release` does not load."""
+    mark = f"vermagic={release} ".encode()
+    return sorted(p.name for p in root.rglob("*.ko") if mark not in p.read_bytes())
 
 
 def file_sha256(path: Path) -> str:
@@ -305,6 +313,11 @@ class Builder:
             raise BuildError(f"{part} does not have the SHA-256 of {BUILDROOT}")
         part.replace(archive)
 
+    def get_kernel(self, sdk: Path) -> None:
+        """Put the kernel of this image in the SDK, when it is not there."""
+        command = ["python3", "tools/aura_kernel.py", "--sdk", self.inside(sdk), "--work", MOUNT]
+        self.logged("kernel-source", *command, cwd=Path("/repo"))
+
     def prepare(self, sdk: Path, bridge: Path) -> None:
         say("Prepare the SDK")
         program = self.work / "gige-bridge"
@@ -391,6 +404,9 @@ class Builder:
         self.container(*unpack, stdout=subprocess.DEVNULL)
         tool = ROOT / "tools/check_image_rootfs.py"
         run([sys.executable, tool, owners, files, image / "overlay"])
+        release = (source / "objs_kernel/include/config/kernel.release").read_text().strip()
+        if wrong := wrong_drivers(files, release):
+            raise BuildError(f"not made for the kernel {release}: {', '.join(wrong)}")
         if stale := self.stale_files(files):
             raise BuildError(f"the image does not have the {' and the '.join(stale)} of this build")
         shutil.rmtree(files)
@@ -513,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
         builder.make_keys()
         sdk = builder.get_sdk()
         builder.get_buildroot(sdk)
+        builder.get_kernel(sdk)
         builder.prepare(sdk, bridge)
         builder.build(sdk, args.full)
         builder.check(sdk)

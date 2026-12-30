@@ -71,7 +71,8 @@ jobs:
         run: |
           paths=(
             images/luckfox-aura kernel .github/workflows/binaries.yml
-            tools/build_aura_image.py tools/aura_image.py tools/fetch_drive_file.py
+            tools/build_aura_image.py tools/aura_image.py tools/aura_kernel.py
+            tools/fetch_drive_file.py
             tools/check_image_config.py tools/check_image_rootfs.py
           )
           build=false

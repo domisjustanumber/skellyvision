@@ -19,9 +19,9 @@ OLD = {"all": "a", "sdk": "s", "kernel": "k", "rootfs": "r"}
     [
         (None, {}, ["all"]),
         (OLD, {}, ["firmware"]),
-        (OLD, {"kernel": "x"}, ["kernel", "firmware"]),
+        (OLD, {"kernel": "x"}, ["driver", "firmware"]),
         (OLD, {"rootfs": "x"}, ["rootfs", "firmware"]),
-        (OLD, {"kernel": "x", "rootfs": "x"}, ["kernel", "rootfs", "firmware"]),
+        (OLD, {"kernel": "x", "rootfs": "x"}, ["driver", "rootfs", "firmware"]),
         (OLD, {"all": "x", "kernel": "x"}, ["all"]),
         (OLD, {"sdk": "x"}, ["all"]),
         ({}, {}, ["all"]),
@@ -208,3 +208,11 @@ def test_the_windows_command_uses_the_container_and_its_volume() -> None:
     dockerfile = (ROOT / folder / "Dockerfile").read_text()
     assert f"-v aura-build:{bai.MOUNT} " in command
     assert "AURA_VOLUME=aura-build" in dockerfile
+
+
+def test_a_driver_for_a_different_kernel_is_wrong(tmp_path: Path) -> None:
+    folder = tmp_path / "oem" / "usr" / "ko"
+    folder.mkdir(parents=True)
+    (folder / "new.ko").write_bytes(b"\0vermagic=6.1.197 SMP mod_unload aarch64\0")
+    (folder / "old.ko").write_bytes(b"\0vermagic=6.1.141 SMP mod_unload aarch64\0")
+    assert bai.wrong_drivers(tmp_path, "6.1.197") == ["old.ko"]

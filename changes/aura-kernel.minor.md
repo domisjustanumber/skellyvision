@@ -1,0 +1,1 @@
+The LuckFox Aura image has the Linux kernel 6.1.197, with the security fixes of the last 18 months and newer drivers for the camera ports and the encoder. Four protections against memory faults are on.

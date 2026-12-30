@@ -1,0 +1,1813 @@
+diff --git a/arch/arm64/kernel/cpu_errata.c b/arch/arm64/kernel/cpu_errata.c
+index eba15f5b5c3163f0d5230571049133cde360dd43..057c890f2c1808bb932c4292ab9376c85f4a6e98 100644
+--- a/arch/arm64/kernel/cpu_errata.c
++++ b/arch/arm64/kernel/cpu_errata.c
+@@ -244,6 +244,8 @@ static const struct arm64_cpu_capabilities arm64_repeat_tlbi_list[] = {
+ #ifdef CONFIG_ARM64_ERRATUM_4118414
+ 	{
+ 		ERRATA_MIDR_RANGE_LIST(((const struct midr_range[]) {
++			MIDR_ALL_VERSIONS(MIDR_C1_PREMIUM),
++			MIDR_ALL_VERSIONS(MIDR_C1_ULTRA),
+ 			MIDR_ALL_VERSIONS(MIDR_CORTEX_A76),
+ 			MIDR_ALL_VERSIONS(MIDR_CORTEX_A76AE),
+ 			MIDR_ALL_VERSIONS(MIDR_CORTEX_A77),
+@@ -263,6 +265,8 @@ static const struct arm64_cpu_capabilities arm64_repeat_tlbi_list[] = {
+ 			MIDR_ALL_VERSIONS(MIDR_NEOVERSE_V2),
+ 			MIDR_ALL_VERSIONS(MIDR_NEOVERSE_V3),
+ 			MIDR_ALL_VERSIONS(MIDR_NEOVERSE_V3AE),
++			MIDR_ALL_VERSIONS(MIDR_NVIDIA_OLYMPUS),
++			MIDR_ALL_VERSIONS(MIDR_MICROSOFT_AZURE_COBALT_100),
+ 			{}
+ 		})),
+ 	},
+@@ -271,6 +275,40 @@ static const struct arm64_cpu_capabilities arm64_repeat_tlbi_list[] = {
+ };
+ #endif
+ 
++#ifdef CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CONSTCNT
++static const struct midr_range workaround_amu_constcnt_list[] = {
++#ifdef CONFIG_ARM64_ERRATUM_2457168
++	/* Cortex-A510 r0p0-r1p1 */
++	MIDR_RANGE(MIDR_CORTEX_A510, 0, 0, 1, 1),
++#endif
++#ifdef CONFIG_ARM64_ERRATUM_3821522
++	/* Cortex-A720 r0p0 - r0p2 */
++	MIDR_RANGE(MIDR_CORTEX_A720, 0, 0, 0, 2),
++	/* Cortex-A720AE r0p0 - r0p1 */
++	MIDR_RANGE(MIDR_CORTEX_A720AE, 0, 0, 0, 1),
++	/* Cortex-A725 r0p0 - r0p2 */
++	MIDR_RANGE(MIDR_CORTEX_A725, 0, 0, 0, 2),
++	/* Neoverse N3 r0p0 - r0p1 */
++	MIDR_RANGE(MIDR_NEOVERSE_N3, 0, 0, 0, 1),
++	/* C1-Pro r0p0 - r1p3 */
++	MIDR_RANGE(MIDR_C1_PRO, 0, 0, 1, 3),
++#endif
++	{}
++};
++#endif /* CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CONSTCNT */
++
++#ifdef CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CORECNT
++static const struct midr_range workaround_amu_corecnt_list[] = {
++#ifdef CONFIG_ARM64_ERRATUM_2738461
++	/* Cortex-A715 r0p0 - r1p3 */
++	MIDR_RANGE(MIDR_CORTEX_A715, 0, 0, 1, 3),
++	/* Cortex-A720 r0p0 - r0p1 */
++	MIDR_RANGE(MIDR_CORTEX_A720, 0, 0, 0, 1),
++#endif
++	{}
++};
++#endif /* CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CORECNT */
++
+ #ifdef CONFIG_CAVIUM_ERRATUM_23154
+ static const struct midr_range cavium_erratum_23154_cpus[] = {
+ 	MIDR_ALL_VERSIONS(MIDR_THUNDERX),
+@@ -733,14 +771,20 @@ const struct arm64_cpu_capabilities arm64_errata[] = {
+ 		ERRATA_MIDR_REV_RANGE(MIDR_CORTEX_A510, 0, 0, 2)
+ 	},
+ #endif
+-#ifdef CONFIG_ARM64_ERRATUM_2457168
++#ifdef CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CONSTCNT
+ 	{
+-		.desc = "ARM erratum 2457168",
+-		.capability = ARM64_WORKAROUND_2457168,
++		.desc = "Broken AMU AMEVCNTR01 (const counter)",
++		.capability = ARM64_WORKAROUND_BROKEN_AMU_CONSTCNT,
+ 		.type = ARM64_CPUCAP_WEAK_LOCAL_CPU_FEATURE,
+-
+-		/* Cortex-A510 r0p0-r1p1 */
+-		CAP_MIDR_RANGE(MIDR_CORTEX_A510, 0, 0, 1, 1)
++		CAP_MIDR_RANGE_LIST(workaround_amu_constcnt_list)
++	},
++#endif
++#ifdef CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CORECNT
++	{
++		.desc = "Broken AMU AMEVCNTR00 (core cycle counter)",
++		.capability = ARM64_WORKAROUND_BROKEN_AMU_CORECNT,
++		.type = ARM64_CPUCAP_WEAK_LOCAL_CPU_FEATURE,
++		CAP_MIDR_RANGE_LIST(workaround_amu_corecnt_list)
+ 	},
+ #endif
+ #ifdef CONFIG_ARM64_ERRATUM_2038923
+diff --git a/drivers/dma-buf/dma-heap.c b/drivers/dma-buf/dma-heap.c
+index c7c8feee449cb0914066ccb3ac0ba8477a2f3c20..94bc54b0d480276514a69e00f58a07a40c6b517d 100644
+--- a/drivers/dma-buf/dma-heap.c
++++ b/drivers/dma-buf/dma-heap.c
+@@ -87,33 +87,6 @@ struct dma_buf *dma_heap_buffer_alloc(struct dma_heap *heap, size_t len,
+ }
+ EXPORT_SYMBOL_GPL(dma_heap_buffer_alloc);
+ 
+-static int dma_heap_bufferfd_alloc(struct dma_heap *heap, size_t len,
+-				 unsigned int fd_flags,
+-				 unsigned int heap_flags)
+-{
+-	struct dma_buf *dmabuf;
+-	int fd;
+-
+-	/*
+-	 * Allocations from all heaps have to begin
+-	 * and end on page boundaries.
+-	 */
+-	len = PAGE_ALIGN(len);
+-	if (!len)
+-		return -EINVAL;
+-
+-	dmabuf = heap->ops->allocate(heap, len, fd_flags, heap_flags);
+-	if (IS_ERR(dmabuf))
+-		return PTR_ERR(dmabuf);
+-
+-	fd = dma_buf_fd(dmabuf, fd_flags);
+-	if (fd < 0) {
+-		dma_buf_put(dmabuf);
+-		/* just return, as put will call release and that will free */
+-	}
+-	return fd;
+-}
+-
+ static int dma_heap_open(struct inode *inode, struct file *file)
+ {
+ 	struct dma_heap *heap;
+@@ -131,30 +104,42 @@ static int dma_heap_open(struct inode *inode, struct file *file)
+ 	return 0;
+ }
+ 
+-static long dma_heap_ioctl_allocate(struct file *file, void *data)
++static struct dma_buf *dma_heap_ioctl_allocate(struct file *file, void *data)
+ {
+ 	struct dma_heap_allocation_data *heap_allocation = data;
+ 	struct dma_heap *heap = file->private_data;
++	struct dma_buf *dmabuf;
+ 	int fd;
++	size_t len;
+ 
+ 	if (heap_allocation->fd)
+-		return -EINVAL;
++		return ERR_PTR(-EINVAL);
+ 
+ 	if (heap_allocation->fd_flags & ~DMA_HEAP_VALID_FD_FLAGS)
+-		return -EINVAL;
++		return ERR_PTR(-EINVAL);
+ 
+ 	if (heap_allocation->heap_flags & ~DMA_HEAP_VALID_HEAP_FLAGS)
+-		return -EINVAL;
++		return ERR_PTR(-EINVAL);
+ 
+-	fd = dma_heap_bufferfd_alloc(heap, heap_allocation->len,
+-				   heap_allocation->fd_flags,
+-				   heap_allocation->heap_flags);
+-	if (fd < 0)
+-		return fd;
++	len = PAGE_ALIGN(heap_allocation->len);
++	if (!len)
++		return ERR_PTR(-EINVAL);
++
++	dmabuf = heap->ops->allocate(heap, len, heap_allocation->fd_flags,
++				     heap_allocation->heap_flags);
++
++	if (IS_ERR(dmabuf))
++		return dmabuf;
++
++	fd = get_unused_fd_flags(heap_allocation->fd_flags);
++	if (fd < 0) {
++		dma_buf_put(dmabuf);
++		return ERR_PTR(fd);
++	}
+ 
+ 	heap_allocation->fd = fd;
+ 
+-	return 0;
++	return dmabuf;
+ }
+ 
+ static int dma_heap_ioctl_get_phys(struct file *file, void *data)
+@@ -184,6 +169,8 @@ static long dma_heap_ioctl(struct file *file, unsigned int ucmd,
+ 	unsigned int in_size, out_size, drv_size, ksize;
+ 	int nr = _IOC_NR(ucmd);
+ 	int ret = 0;
++	int fd;
++	struct dma_buf *dmabuf;
+ 
+ 	if (nr >= ARRAY_SIZE(dma_heap_ioctl_cmds))
+ 		return -EINVAL;
+@@ -220,7 +207,22 @@ static long dma_heap_ioctl(struct file *file, unsigned int ucmd,
+ 
+ 	switch (kcmd) {
+ 	case DMA_HEAP_IOCTL_ALLOC:
+-		ret = dma_heap_ioctl_allocate(file, kdata);
++		dmabuf = dma_heap_ioctl_allocate(file, kdata);
++
++		if (IS_ERR(dmabuf)) {
++			ret = PTR_ERR(dmabuf);
++			break;
++		}
++
++		fd = ((struct dma_heap_allocation_data *)kdata)->fd;
++		if (copy_to_user((void __user *)arg, kdata, out_size) != 0) {
++			put_unused_fd(fd);
++			dma_buf_put(dmabuf);
++			ret = -EFAULT;
++		} else {
++			dma_buf_fd_install(dmabuf, fd);
++		}
++
+ 		break;
+ 	case DMA_HEAP_IOCTL_GET_PHYS:
+ 		ret = dma_heap_ioctl_get_phys(file, kdata);
+@@ -230,8 +232,6 @@ static long dma_heap_ioctl(struct file *file, unsigned int ucmd,
+ 		goto err;
+ 	}
+ 
+-	if (copy_to_user((void __user *)arg, kdata, out_size) != 0)
+-		ret = -EFAULT;
+ err:
+ 	if (kdata != stack_kdata)
+ 		kfree(kdata);
+diff --git a/drivers/i2c/i2c-core-base.c b/drivers/i2c/i2c-core-base.c
+index 13c45ef09532f6adc5ed09b2abb4558d8fb5915a..666fa81af6600c5248af2fad04fa8cb1c7f465f6 100644
+--- a/drivers/i2c/i2c-core-base.c
++++ b/drivers/i2c/i2c-core-base.c
+@@ -63,6 +63,7 @@ static DEFINE_MUTEX(core_lock);
+ static DEFINE_IDR(i2c_adapter_idr);
+ 
+ static int i2c_check_addr_ex(struct i2c_adapter *adapter, int addr);
++static void i2c_deregister_clients(struct i2c_adapter *adap);
+ static int i2c_detect(struct i2c_adapter *adapter, struct i2c_driver *driver);
+ 
+ static DEFINE_STATIC_KEY_FALSE(i2c_trace_msg_key);
+@@ -1559,17 +1560,26 @@ static int i2c_register_adapter(struct i2c_adapter *adap)
+ 		goto out_list;
+ 	}
+ 
+-	dev_set_name(&adap->dev, "i2c-%d", adap->nr);
++	res = dev_set_name(&adap->dev, "i2c-%d", adap->nr);
++	if (res)
++		goto err_remove_irq_domain;
++
+ 	adap->dev.bus = &i2c_bus_type;
+ 	adap->dev.type = &i2c_adapter_type;
+-	res = device_register(&adap->dev);
++	device_initialize(&adap->dev);
++
++	adap->debugfs = debugfs_create_dir(dev_name(&adap->dev), i2c_debugfs_root);
++
++	mutex_lock(&core_lock);
++	idr_replace(&i2c_adapter_idr, adap, adap->nr);
++	mutex_unlock(&core_lock);
++
++	res = device_add(&adap->dev);
+ 	if (res) {
+ 		pr_err("adapter '%s': can't register device (%d)\n", adap->name, res);
+-		goto out_list;
++		goto err_replace_id;
+ 	}
+ 
+-	adap->debugfs = debugfs_create_dir(dev_name(&adap->dev), i2c_debugfs_root);
+-
+ 	res = i2c_setup_smbus_alert(adap);
+ 	if (res)
+ 		goto out_reg;
+@@ -1609,10 +1619,18 @@ static int i2c_register_adapter(struct i2c_adapter *adap)
+ 	return 0;
+ 
+ out_reg:
++	i2c_deregister_clients(adap);
++	device_del(&adap->dev);
++err_replace_id:
++	mutex_lock(&core_lock);
++	idr_replace(&i2c_adapter_idr, NULL, adap->nr);
++	mutex_unlock(&core_lock);
+ 	debugfs_remove_recursive(adap->debugfs);
+ 	init_completion(&adap->dev_released);
+-	device_unregister(&adap->dev);
++	put_device(&adap->dev);
+ 	wait_for_completion(&adap->dev_released);
++err_remove_irq_domain:
++	i2c_host_notify_irq_teardown(adap);
+ out_list:
+ 	mutex_lock(&core_lock);
+ 	idr_remove(&i2c_adapter_idr, adap->nr);
+@@ -1632,7 +1650,7 @@ static int __i2c_add_numbered_adapter(struct i2c_adapter *adap)
+ 	int id;
+ 
+ 	mutex_lock(&core_lock);
+-	id = idr_alloc(&i2c_adapter_idr, adap, adap->nr, adap->nr + 1, GFP_KERNEL);
++	id = idr_alloc(&i2c_adapter_idr, NULL, adap->nr, adap->nr + 1, GFP_KERNEL);
+ 	mutex_unlock(&core_lock);
+ 	if (WARN(id < 0, "couldn't get idr"))
+ 		return id == -ENOSPC ? -EBUSY : id;
+@@ -1668,7 +1686,7 @@ int i2c_add_adapter(struct i2c_adapter *adapter)
+ 	}
+ 
+ 	mutex_lock(&core_lock);
+-	id = idr_alloc(&i2c_adapter_idr, adapter,
++	id = idr_alloc(&i2c_adapter_idr, NULL,
+ 		       __i2c_first_dynamic_bus_num, 0, GFP_KERNEL);
+ 	mutex_unlock(&core_lock);
+ 	if (WARN(id < 0, "couldn't get idr"))
+@@ -1750,29 +1768,10 @@ static int __process_removed_adapter(struct device_driver *d, void *data)
+ 	return 0;
+ }
+ 
+-/**
+- * i2c_del_adapter - unregister I2C adapter
+- * @adap: the adapter being unregistered
+- * Context: can sleep
+- *
+- * This unregisters an I2C adapter which was previously registered
+- * by @i2c_add_adapter or @i2c_add_numbered_adapter.
+- */
+-void i2c_del_adapter(struct i2c_adapter *adap)
++static void i2c_deregister_clients(struct i2c_adapter *adap)
+ {
+-	struct i2c_adapter *found;
+ 	struct i2c_client *client, *next;
+ 
+-	/* First make sure that this adapter was ever added */
+-	mutex_lock(&core_lock);
+-	found = idr_find(&i2c_adapter_idr, adap->nr);
+-	mutex_unlock(&core_lock);
+-	if (found != adap) {
+-		pr_debug("attempting to delete unregistered adapter [%s]\n", adap->name);
+-		return;
+-	}
+-
+-	i2c_acpi_remove_space_handler(adap);
+ 	/* Tell drivers about this removal */
+ 	mutex_lock(&core_lock);
+ 	bus_for_each_drv(&i2c_bus_type, NULL, adap,
+@@ -1798,6 +1797,40 @@ void i2c_del_adapter(struct i2c_adapter *adap)
+ 	 * them up properly, so we give them a chance to do that first. */
+ 	device_for_each_child(&adap->dev, NULL, __unregister_client);
+ 	device_for_each_child(&adap->dev, NULL, __unregister_dummy);
++}
++
++/**
++ * i2c_del_adapter - unregister I2C adapter
++ * @adap: the adapter being unregistered
++ * Context: can sleep
++ *
++ * This unregisters an I2C adapter which was previously registered
++ * by @i2c_add_adapter or @i2c_add_numbered_adapter.
++ */
++void i2c_del_adapter(struct i2c_adapter *adap)
++{
++	struct i2c_adapter *found;
++
++	/* First make sure that this adapter was ever added */
++	mutex_lock(&core_lock);
++	found = idr_find(&i2c_adapter_idr, adap->nr);
++	if (found == adap)
++		idr_replace(&i2c_adapter_idr, NULL, adap->nr);
++	mutex_unlock(&core_lock);
++	if (found != adap) {
++		pr_debug("attempting to delete unregistered adapter [%s]\n", adap->name);
++		return;
++	}
++
++	/*
++	 * This drains any in-flight writers, so all
++	 * clients will be caught by i2c_deregister_clients().
++	 */
++	device_remove_file(&adap->dev, &dev_attr_new_device);
++
++	i2c_acpi_remove_space_handler(adap);
++
++	i2c_deregister_clients(adap);
+ 
+ #ifdef CONFIG_I2C_COMPAT
+ 	class_compat_remove_link(i2c_adapter_compat_class, &adap->dev,
+@@ -2435,6 +2468,20 @@ int i2c_get_device_id(const struct i2c_client *client,
+ }
+ EXPORT_SYMBOL_GPL(i2c_get_device_id);
+ 
++/**
++ * i2c_client_get_device_id - get the driver match table entry of a device
++ * @client: the device to query. The device must be bound to a driver
++ *
++ * Returns a pointer to the matching entry if found, NULL otherwise.
++ */
++const struct i2c_device_id *i2c_client_get_device_id(const struct i2c_client *client)
++{
++	const struct i2c_driver *drv = to_i2c_driver(client->dev.driver);
++
++	return i2c_match_id(drv->id_table, client);
++}
++EXPORT_SYMBOL_GPL(i2c_client_get_device_id);
++
+ /* ----------------------------------------------------
+  * the i2c address scanning function
+  * Will not work for 10-bit addresses!
+diff --git a/drivers/iommu/rockchip-iommu.c b/drivers/iommu/rockchip-iommu.c
+index c4f92522d92ea3462f46f158ad68aac278e574d2..1583aa0f5a7d9181660f9d5ce77a45fac6a34935 100644
+--- a/drivers/iommu/rockchip-iommu.c
++++ b/drivers/iommu/rockchip-iommu.c
+@@ -461,6 +461,19 @@ static int rk_iommu_enable_stall(struct rk_iommu *iommu)
+ 	if (!rk_iommu_is_paging_enabled(iommu))
+ 		return 0;
+ 
++	/*
++	 * Boot firmware can leave a bank in PAGE_FAULT_ACTIVE with no handler
++	 * (PAGE_FAULT_ACTIVE & !STALL_ACTIVE & IDLE).  Such a bank ignores
++	 * CMD_ENABLE_STALL and never reaches STALL_ACTIVE, timing out the poll
++	 * below.  Acknowledge any stale fault first so every bank starts clean.
++	 */
++	for (i = 0; i < iommu->num_mmu; i++) {
++		if (rk_iommu_read(iommu->bases[i], RK_MMU_STATUS) &
++		    RK_MMU_STATUS_PAGE_FAULT_ACTIVE)
++			writel(RK_MMU_CMD_PAGE_FAULT_DONE,
++			       iommu->bases[i] + RK_MMU_COMMAND);
++	}
++
+ read_wa:
+ 	rk_iommu_command(iommu, RK_MMU_CMD_ENABLE_STALL);
+ 	if (iommu->skip_read)
+diff --git a/drivers/media/usb/uvc/uvc_driver.c b/drivers/media/usb/uvc/uvc_driver.c
+index 548c7d7b979878fe9e60f357495af83b0d2e422b..c998cbc8694414b78eb6b12bba0e996f81ae7c2d 100644
+--- a/drivers/media/usb/uvc/uvc_driver.c
++++ b/drivers/media/usb/uvc/uvc_driver.c
+@@ -2297,12 +2297,13 @@ static int uvc_probe(struct usb_interface *intf,
+ 		goto error;
+ 	}
+ 
+-	uvc_dbg(dev, PROBE, "UVC device initialized\n");
+ 	if (udev->quirks & USB_QUIRK_AUTO_SUSPEND ||
+ 	    udev->parent->quirks & USB_QUIRK_AUTO_SUSPEND)
+ 		dev_info(&dev->udev->dev, "auto-suspend is blacklisted for this device\n");
+-	else
++	else if (!(dev->quirks & UVC_QUIRK_DISABLE_AUTOSUSPEND))
+ 		usb_enable_autosuspend(udev);
++
++	uvc_dbg(dev, PROBE, "UVC device initialized\n");
+ 	return 0;
+ 
+ error:
+@@ -2783,6 +2784,26 @@ static const struct usb_device_id uvc_ids[] = {
+ 	  .bInterfaceSubClass	= 1,
+ 	  .bInterfaceProtocol	= 0,
+ 	  .driver_info		= (kernel_ulong_t)&uvc_quirk_fix_bandwidth },
++	/* Avermedia GC515 */
++	{ .match_flags		= USB_DEVICE_ID_MATCH_DEVICE
++				| USB_DEVICE_ID_MATCH_INT_INFO,
++	  .idVendor		= 0x07ca,
++	  .idProduct		= 0x1515,
++	  .bInterfaceClass	= USB_CLASS_VIDEO,
++	  .bInterfaceSubClass	= 1,
++	  .bInterfaceProtocol	= UVC_PC_PROTOCOL_15,
++	  .driver_info		= (kernel_ulong_t)&(const struct uvc_device_info){
++		.uvc_version = 0x0110,
++	  } },
++	/* AVerMedia Live Gamer HD 2 capture card */
++	{ .match_flags		= USB_DEVICE_ID_MATCH_DEVICE
++				| USB_DEVICE_ID_MATCH_INT_INFO,
++	  .idVendor		= 0x07ca,
++	  .idProduct		= 0x1570,
++	  .bInterfaceClass	= USB_CLASS_VIDEO,
++	  .bInterfaceSubClass	= 1,
++	  .bInterfaceProtocol	= 0,
++	  .driver_info		= UVC_INFO_QUIRK(UVC_QUIRK_DISABLE_AUTOSUSPEND) },
+ 	/* ViMicro Vega */
+ 	{ .match_flags		= USB_DEVICE_ID_MATCH_DEVICE
+ 				| USB_DEVICE_ID_MATCH_INT_INFO,
+@@ -3067,6 +3088,15 @@ static const struct usb_device_id uvc_ids[] = {
+ 	  .bInterfaceSubClass	= 1,
+ 	  .bInterfaceProtocol	= 0,
+ 	  .driver_info		= UVC_INFO_QUIRK(UVC_QUIRK_FORCE_BPP) },
++	/* Insta360 Link */
++	{ .match_flags		= USB_DEVICE_ID_MATCH_DEVICE
++				| USB_DEVICE_ID_MATCH_INT_INFO,
++	  .idVendor		= 0x2e1a,
++	  .idProduct		= 0x4c01,
++	  .bInterfaceClass	= USB_CLASS_VIDEO,
++	  .bInterfaceSubClass	= 1,
++	  .bInterfaceProtocol	= 0,
++	  .driver_info		= UVC_INFO_QUIRK(UVC_QUIRK_DISABLE_AUTOSUSPEND) },
+ 	/* Sonix Technology USB 2.0 Camera */
+ 	{ .match_flags		= USB_DEVICE_ID_MATCH_DEVICE
+ 				| USB_DEVICE_ID_MATCH_INT_INFO,
+diff --git a/drivers/net/ethernet/stmicro/stmmac/common.h b/drivers/net/ethernet/stmicro/stmmac/common.h
+index e51e47556498208d46010c345b74fc0c528c3fa4..c961054fc80a63e4c69284a447580006d24168ac 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/common.h
++++ b/drivers/net/ethernet/stmicro/stmmac/common.h
+@@ -61,33 +61,56 @@
+ #else
+ #define DMA_DEFAULT_RX_SIZE	512
+ #endif
+-#define STMMAC_GET_ENTRY(x, size)	((x + 1) & (size - 1))
++#define STMMAC_NEXT_ENTRY(x, size)	((x + 1) & (size - 1))
+ 
+ #undef FRAME_FILTER_DEBUG
+ /* #define FRAME_FILTER_DEBUG */
+ 
++struct stmmac_q_tx_stats {
++	u64_stats_t tx_bytes;
++	u64_stats_t tx_set_ic_bit;
++	u64_stats_t tx_tso_frames;
++	u64_stats_t tx_tso_nfrags;
++};
++
++struct stmmac_napi_tx_stats {
++	u64_stats_t tx_packets;
++	u64_stats_t tx_pkt_n;
++	u64_stats_t poll;
++	u64_stats_t tx_clean;
++	u64_stats_t tx_set_ic_bit;
++};
++
+ struct stmmac_txq_stats {
+-	u64 tx_bytes;
+-	u64 tx_packets;
+-	u64 tx_pkt_n;
+-	u64 tx_normal_irq_n;
+-	u64 napi_poll;
+-	u64 tx_clean;
+-	u64 tx_set_ic_bit;
+-	u64 tx_tso_frames;
+-	u64 tx_tso_nfrags;
+-	struct u64_stats_sync syncp;
++	/* Updates protected by tx queue lock. */
++	struct u64_stats_sync q_syncp;
++	struct stmmac_q_tx_stats q;
++
++	/* Updates protected by NAPI poll logic. */
++	struct u64_stats_sync napi_syncp;
++	struct stmmac_napi_tx_stats napi;
+ } ____cacheline_aligned_in_smp;
+ 
++struct stmmac_napi_rx_stats {
++	u64_stats_t rx_bytes;
++	u64_stats_t rx_packets;
++	u64_stats_t rx_pkt_n;
++	u64_stats_t poll;
++};
++
+ struct stmmac_rxq_stats {
+-	u64 rx_bytes;
+-	u64 rx_packets;
+-	u64 rx_pkt_n;
+-	u64 rx_normal_irq_n;
+-	u64 napi_poll;
+-	struct u64_stats_sync syncp;
++	/* Updates protected by NAPI poll logic. */
++	struct u64_stats_sync napi_syncp;
++	struct stmmac_napi_rx_stats napi;
+ } ____cacheline_aligned_in_smp;
+ 
++/* Updates on each CPU protected by not allowing nested irqs. */
++struct stmmac_pcpu_stats {
++	struct u64_stats_sync syncp;
++	u64_stats_t rx_normal_irq_n[MTL_MAX_TX_QUEUES];
++	u64_stats_t tx_normal_irq_n[MTL_MAX_RX_QUEUES];
++};
++
+ /* Extra statistic and debug information exposed by ethtool */
+ struct stmmac_extra_stats {
+ 	/* Transmit errors */
+@@ -212,6 +235,7 @@ struct stmmac_extra_stats {
+ 	/* per queue statistics */
+ 	struct stmmac_txq_stats txq_stats[MTL_MAX_TX_QUEUES];
+ 	struct stmmac_rxq_stats rxq_stats[MTL_MAX_RX_QUEUES];
++	struct stmmac_pcpu_stats __percpu *pcpu_stats;
+ 	unsigned long rx_dropped;
+ 	unsigned long rx_errors;
+ 	unsigned long tx_dropped;
+diff --git a/drivers/soc/rockchip/pm_domains.c b/drivers/soc/rockchip/pm_domains.c
+index a3365322332b95cc32200ec953b206be586dddc4..63043f19b3aa73acdc1b09d2a11f1b5dfa5a058c 100644
+--- a/drivers/soc/rockchip/pm_domains.c
++++ b/drivers/soc/rockchip/pm_domains.c
+@@ -1285,7 +1285,19 @@ static int rockchip_pd_attach_dev(struct generic_pm_domain *genpd,
+ 	}
+ 
+ 	i = 0;
+-	while ((clk = of_clk_get(dev->of_node, i++)) && !IS_ERR(clk)) {
++	while (1) {
++		clk = of_clk_get(dev->of_node, i++);
++		if (IS_ERR(clk)) {
++			error = PTR_ERR(clk);
++			if (error == -ENOENT)
++				break;
++
++			dev_err(dev, "failed to get clock %d: %d\n", i - 1,
++				error);
++			pm_clk_destroy(dev);
++			return error;
++		}
++
+ 		dev_dbg(dev, "adding clock '%pC' to list of PM clocks\n", clk);
+ 		error = pm_clk_add_clk(dev, clk);
+ 		if (error) {
+@@ -1598,7 +1610,7 @@ static int rockchip_pm_add_one_domain(struct rockchip_pmu *pmu,
+ 			dev_err(pmu->dev,
+ 				"%pOFn: failed to get clk at index %d: %d\n",
+ 				node, i, error);
+-			return error;
++			goto err_put_clocks;
+ 		}
+ 	}
+ 
+@@ -1752,7 +1764,7 @@ static int rockchip_pm_add_one_domain(struct rockchip_pmu *pmu,
+ 	pd->qos_is_need_init[0] = NULL;
+ 	clk_bulk_unprepare(pd->num_clks, pd->clks);
+ err_put_clocks:
+-	clk_bulk_put(pd->num_clks, pd->clks);
++	clk_bulk_put(i, pd->clks);
+ 	return error;
+ }
+ 
+@@ -1864,7 +1876,9 @@ static int rockchip_pm_add_subdomain(struct rockchip_pmu *pmu,
+ 		if (!parent_pd->is_ignore_pwr)
+ 			child_pd->is_ignore_pwr = false;
+ 
+-		rockchip_pm_add_subdomain(pmu, np);
++		error = rockchip_pm_add_subdomain(pmu, np);
++		if (error)
++			goto err_out;
+ 	}
+ 
+ 	return 0;
+diff --git a/drivers/usb/core/quirks.c b/drivers/usb/core/quirks.c
+index 57fb99fa93ef2a41642fa7e3e36485c80695bbff..c1612056826a8e2398ed060b7c16df6bbc3db32c 100644
+--- a/drivers/usb/core/quirks.c
++++ b/drivers/usb/core/quirks.c
+@@ -143,6 +143,10 @@ static int quirks_param_set(const char *value, const struct kernel_param *kp)
+ 				break;
+ 			case 'q':
+ 				flags |= USB_QUIRK_FORCE_ONE_CONFIG;
++				break;
++			case 'r':
++				flags |= USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE;
++				break;
+ 			/* Ignore unrecognized flag characters */
+ 			}
+ 		}
+@@ -203,6 +207,12 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 	{ USB_DEVICE(0x0218, 0x0401), .driver_info =
+ 			USB_QUIRK_CONFIG_INTF_STRINGS },
+ 
++	/* HyperX Cloud III S Wireless dongle */
++	{ USB_DEVICE(0x03f0, 0x02cc), .driver_info =
++			USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE },
++	{ USB_DEVICE(0x03f0, 0x06be), .driver_info =
++			USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE },
++
+ 	/* HP 5300/5370C scanner */
+ 	{ USB_DEVICE(0x03f0, 0x0701), .driver_info =
+ 			USB_QUIRK_STRING_FETCH_255 },
+@@ -214,6 +224,9 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 	{ USB_DEVICE(0x03f0, 0xa31d), .driver_info =
+ 			USB_QUIRK_DISCONNECT_SUSPEND },
+ 
++	/* Gigabyte ITE Tech. Castor3 (Aorus Waterforce X II AIO coolers) */
++	{ USB_DEVICE(0x0414, 0x7a5e), .driver_info = USB_QUIRK_RESET },
++
+ 	/* Creative SB Audigy 2 NX */
+ 	{ USB_DEVICE(0x041e, 0x3020), .driver_info = USB_QUIRK_RESET_RESUME },
+ 
+@@ -297,6 +310,9 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 	/* CarrolTouch 4500U */
+ 	{ USB_DEVICE(0x04e7, 0x0030), .driver_info = USB_QUIRK_RESET_RESUME },
+ 
++	/* Samsung T5 EVO Portable SSD */
++	{ USB_DEVICE(0x04e8, 0x6200), .driver_info = USB_QUIRK_NO_LPM },
++
+ 	/* Samsung Android phone modem - ID conflict with SPH-I500 */
+ 	{ USB_DEVICE(0x04e8, 0x6601), .driver_info =
+ 			USB_QUIRK_CONFIG_INTF_STRINGS },
+@@ -323,6 +339,10 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 	{ USB_DEVICE(0x04f3, 0x21b8), .driver_info =
+ 			USB_QUIRK_DEVICE_QUALIFIER },
+ 
++	/* ELECOM DEFT Pro TrackBall */
++	{ USB_DEVICE(0x056e, 0x0131), .driver_info = USB_QUIRK_NO_LPM },
++	{ USB_DEVICE(0x056e, 0x0132), .driver_info = USB_QUIRK_NO_LPM },
++
+ 	/* Roland SC-8820 */
+ 	{ USB_DEVICE(0x0582, 0x0007), .driver_info = USB_QUIRK_RESET_RESUME },
+ 
+@@ -351,6 +371,15 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 	/* Genesys Logic hub, internally used by Moshi USB to Ethernet Adapter */
+ 	{ USB_DEVICE(0x05e3, 0x0616), .driver_info = USB_QUIRK_NO_LPM },
+ 
++	/* Kinesis Advantage keyboard */
++	{ USB_DEVICE(0x05f3, 0x0007), .driver_info =
++			USB_QUIRK_DISCONNECT_SUSPEND |
++			USB_QUIRK_DELAY_CTRL_MSG },
++	/* Kinesis Advantage keyboard integrated hub */
++	{ USB_DEVICE(0x05f3, 0x0081), .driver_info =
++			USB_QUIRK_DISCONNECT_SUSPEND |
++			USB_QUIRK_DELAY_CTRL_MSG },
++
+ 	/* Avision AV600U */
+ 	{ USB_DEVICE(0x0638, 0x0a13), .driver_info =
+ 	  USB_QUIRK_STRING_FETCH_255 },
+@@ -424,7 +453,8 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 			USB_QUIRK_CONFIG_INTF_STRINGS },
+ 
+ 	/* Kingston DataTraveler 3.0 */
+-	{ USB_DEVICE(0x0951, 0x1666), .driver_info = USB_QUIRK_NO_LPM },
++	{ USB_DEVICE(0x0951, 0x1666), .driver_info = USB_QUIRK_NO_LPM |
++			USB_QUIRK_DELAY_INIT },
+ 
+ 	/* NVIDIA Jetson devices in Force Recovery mode */
+ 	{ USB_DEVICE(0x0955, 0x7018), .driver_info = USB_QUIRK_RESET_RESUME },
+@@ -503,6 +533,11 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 	/* Razer - Razer Blade Keyboard */
+ 	{ USB_DEVICE(0x1532, 0x0116), .driver_info =
+ 			USB_QUIRK_LINEAR_UFRAME_INTR_BINTERVAL },
++	/* Razer - Razer BlackShark V3 / V3 Pro (wired and dongle) */
++	{ USB_DEVICE(0x1532, 0x0576), .driver_info = USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE },
++	{ USB_DEVICE(0x1532, 0x0577), .driver_info = USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE },
++	{ USB_DEVICE(0x1532, 0x0579), .driver_info = USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE },
++	{ USB_DEVICE(0x1532, 0x057a), .driver_info = USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE },
+ 	/* Razer - Razer Kiyo Pro Webcam */
+ 	{ USB_DEVICE(0x1532, 0x0e05), .driver_info = USB_QUIRK_NO_LPM },
+ 
+@@ -523,6 +558,10 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 	/* Lenovo ThinkPad USB-C Dock Gen2 Ethernet (RTL8153 GigE) */
+ 	{ USB_DEVICE(0x17ef, 0xa387), .driver_info = USB_QUIRK_NO_LPM },
+ 
++	/* Lenovo ThinkPad USB-C Dock Gen2 USB 3.1 and USB 2.0 hub controllers */
++	{ USB_DEVICE(0x17ef, 0xa391), .driver_info = USB_QUIRK_NO_LPM },
++	{ USB_DEVICE(0x17ef, 0xa392), .driver_info = USB_QUIRK_NO_LPM },
++
+ 	/* BUILDWIN Photo Frame */
+ 	{ USB_DEVICE(0x1908, 0x1315), .driver_info =
+ 			USB_QUIRK_HONOR_BNUMINTERFACES },
+@@ -585,6 +624,12 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 	/* Lexar Flash */
+ 	{ USB_DEVICE(0x21c4, 0x0cd1), .driver_info = USB_QUIRK_NO_LPM },
+ 
++	/* VIA Labs, Inc. USB2.0 Hub */
++	{ USB_DEVICE(0x2109, 0x2817), .driver_info = USB_QUIRK_NO_LPM },
++
++	/* Mobapad C2 Lite gamepad - stalls on Device_Qualifier request */
++	{ USB_DEVICE(0x2345, 0xe06e), .driver_info = USB_QUIRK_DEVICE_QUALIFIER },
++
+ 	/* Raydium Touchscreen */
+ 	{ USB_DEVICE(0x2386, 0x3114), .driver_info = USB_QUIRK_NO_LPM },
+ 
+@@ -608,6 +653,16 @@ static const struct usb_device_id usb_quirk_list[] = {
+ 	/* ezcap401 - BOS descriptor fetch hangs at SuperSpeed Plus */
+ 	{ USB_DEVICE(0x32ed, 0x0401), .driver_info = USB_QUIRK_NO_BOS },
+ 
++	/* Keychron Ultra-Link 8K receiver - disconnects after resume */
++	{ USB_DEVICE(0x3434, 0xd028), .driver_info = USB_QUIRK_RESET_RESUME },
++
++	/* GameSir G7 SE */
++	{ USB_DEVICE(0x3537, 0x10a0), .driver_info = USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE },
++
++	/* BEITONG BTP-PG01A wireless controller dongle */
++	{ USB_DEVICE(0x4131, 0x800c), .driver_info =
++			USB_QUIRK_DEVICE_QUALIFIER },
++
+ 	/* DELL USB GEN2 */
+ 	{ USB_DEVICE(0x413c, 0xb062), .driver_info = USB_QUIRK_NO_LPM | USB_QUIRK_RESET_RESUME },
+ 
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index cad87ed98a85f59aa9da38fca6fc057c3b28fb99..0070d5b3ad655b357d76ef605654b023f589b625 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -1285,12 +1285,6 @@ static int dwc3_core_init(struct dwc3 *dwc)
+ 
+ 	hw_mode = DWC3_GHWPARAMS0_MODE(dwc->hwparams.hwparams0);
+ 
+-	/*
+-	 * Write Linux Version Code to our GUID register so it's easy to figure
+-	 * out which kernel version a bug was found.
+-	 */
+-	dwc3_writel(dwc->regs, DWC3_GUID, LINUX_VERSION_CODE);
+-
+ 	ret = dwc3_phy_setup(dwc);
+ 	if (ret)
+ 		goto err0;
+@@ -1330,6 +1324,12 @@ static int dwc3_core_init(struct dwc3 *dwc)
+ 	if (ret)
+ 		goto err1;
+ 
++	/*
++	 * Write Linux Version Code to our GUID register so it's easy to figure
++	 * out which kernel version a bug was found.
++	 */
++	dwc3_writel(dwc->regs, DWC3_GUID, LINUX_VERSION_CODE);
++
+ 	dwc3_core_setup_global_control(dwc);
+ 	dwc3_core_num_eps(dwc);
+ 
+@@ -1978,6 +1978,20 @@ static int dwc3_get_clocks(struct dwc3 *dwc)
+ 	return 0;
+ }
+ 
++static void dwc3_vbus_draw_work(struct work_struct *work)
++{
++	struct dwc3 *dwc = container_of(work, struct dwc3, vbus_draw_work);
++	union power_supply_propval val = {0};
++	int ret;
++
++	val.intval = 1000 * (dwc->current_limit);
++	ret = power_supply_set_property(dwc->usb_psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &val);
++
++	if (ret < 0)
++		dev_dbg(dwc->dev, "Error (%d) setting vbus draw (%d mA)\n",
++			ret, dwc->current_limit);
++}
++
+ static struct power_supply *dwc3_get_usb_power_supply(struct dwc3 *dwc)
+ {
+ 	struct power_supply *usb_psy;
+@@ -1992,6 +2006,7 @@ static struct power_supply *dwc3_get_usb_power_supply(struct dwc3 *dwc)
+ 	if (!usb_psy)
+ 		return ERR_PTR(-EPROBE_DEFER);
+ 
++	INIT_WORK(&dwc->vbus_draw_work, dwc3_vbus_draw_work);
+ 	return usb_psy;
+ }
+ 
+@@ -2079,6 +2094,7 @@ static int dwc3_probe(struct platform_device *pdev)
+ 
+ 	spin_lock_init(&dwc->lock);
+ 	mutex_init(&dwc->mutex);
++	mutex_init(&dwc->connect_mutex);
+ 
+ 	pm_runtime_get_noresume(dev);
+ 	pm_runtime_set_active(dev);
+@@ -2205,8 +2221,10 @@ static int dwc3_remove(struct platform_device *pdev)
+ 	dwc3_free_event_buffers(dwc);
+ 	dwc3_free_scratch_buffers(dwc);
+ 
+-	if (dwc->usb_psy)
++	if (dwc->usb_psy) {
++		cancel_work_sync(&dwc->vbus_draw_work);
+ 		power_supply_put(dwc->usb_psy);
++	}
+ 
+ 	return 0;
+ }
+diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
+index ecf20bd9ee435ade83495b9214971454b79069f5..7c46c13a78ed5b5c9d1e75c01f97ad4945ec164d 100644
+--- a/drivers/usb/dwc3/core.h
++++ b/drivers/usb/dwc3/core.h
+@@ -42,6 +42,7 @@
+ #define DWC3_ENDPOINTS_NUM	32
+ #define DWC3_XHCI_RESOURCES_NUM	2
+ #define DWC3_ISOC_MAX_RETRIES	50
++#define DWC3_ERR_RECOVERY_MAX	3
+ 
+ #define DWC3_SCRATCHBUF_SIZE	4096	/* each buffer is assumed to be 4KiB */
+ #define DWC3_EVENT_BUFFERS_SIZE	4096
+@@ -722,6 +723,7 @@ struct dwc3_event_buffer {
+  */
+ struct dwc3_ep {
+ 	struct usb_ep		endpoint;
++	struct delayed_work	nostream_work;
+ 	struct list_head	cancelled_list;
+ 	struct list_head	pending_list;
+ 	struct list_head	started_list;
+@@ -744,11 +746,12 @@ struct dwc3_ep {
+ #define DWC3_EP_WAIT_TRANSFER_COMPLETE	BIT(7)
+ #define DWC3_EP_IGNORE_NEXT_NOSTREAM	BIT(8)
+ #define DWC3_EP_FORCE_RESTART_STREAM	BIT(9)
+-#define DWC3_EP_FIRST_STREAM_PRIMED	BIT(10)
++#define DWC3_EP_STREAM_PRIMED		BIT(10)
+ #define DWC3_EP_PENDING_CLEAR_STALL	BIT(11)
+ #define DWC3_EP_TXFIFO_RESIZED		BIT(12)
+ #define DWC3_EP_DELAY_STOP             BIT(13)
+ #define DWC3_EP_RESOURCE_ALLOCATED	BIT(14)
++#define DWC3_EP_PENDING_NOOP_START	BIT(15)
+ 
+ 	/* This last one is specific to EP0 */
+ #define DWC3_EP0_DIR_IN			BIT(31)
+@@ -820,6 +823,12 @@ enum dwc3_link_state {
+ 	DWC3_LINK_STATE_MASK		= 0x0f,
+ };
+ 
++enum dwc3_err_state {
++	DWC3_ERR_NONE = 0,
++	DWC3_ERR_RECOVERY,
++	DWC3_ERR_UNRECOVERABLE,
++};
++
+ /* TRB Length, PCM and Status */
+ #define DWC3_TRB_SIZE_MASK	(0x00ffffff)
+ #define DWC3_TRB_SIZE_LENGTH(n)	((n) & DWC3_TRB_SIZE_MASK)
+@@ -976,6 +985,7 @@ struct dwc3_scratchpad_array {
+ /**
+  * struct dwc3 - representation of our controller
+  * @drd_work: workqueue used for role swapping
++ * @err_recovery_work: workqueue used for controller error recovery
+  * @ep0_trb: trb which is used for the ctrl_req
+  * @bounce: address of bounce buffer
+  * @scratchbuf: address of scratch buffer
+@@ -987,6 +997,7 @@ struct dwc3_scratchpad_array {
+  * @ep0_in_setup: one control transfer is completed and enter setup phase
+  * @lock: for synchronizing
+  * @mutex: for mode switching
++ * @connect_mutex: for the pull-up and err_recovery_work
+  * @dev: pointer to our struct device
+  * @sysdev: pointer to the DMA-capable device
+  * @xhci: pointer to our xHCI child
+@@ -1034,6 +1045,8 @@ struct dwc3_scratchpad_array {
+  * @current_role_sw_mode: current usb role switch mode.
+  * @desired_role_sw_mode: desired usb role switch mode.
+  * @usb_psy: pointer to power supply interface.
++ * @vbus_draw_work: Work to set the vbus drawing limit
++ * @current_limit: How much current to draw from vbus, in milliAmperes.
+  * @usb2_phy: pointer to USB2 PHY
+  * @usb3_phy: pointer to USB3 PHY
+  * @usb2_generic_phy: pointer to USB2 PHY
+@@ -1049,6 +1062,9 @@ struct dwc3_scratchpad_array {
+  * @ep0_next_event: hold the next expected event
+  * @ep0state: state of endpoint zero
+  * @link_state: link state
++ * @err_state: current error recovery state.
++ * @err_recovery_count: number of consecutive error recovery attempts until
++ *		confirmed healthy and reset to 0 on reset event.
+  * @speed: device speed (super, high, full, low)
+  * @hwparams: copy of hwparams registers
+  * @regset: debugfs pointer to regdump file
+@@ -1143,6 +1159,7 @@ struct dwc3_scratchpad_array {
+  */
+ struct dwc3 {
+ 	struct work_struct	drd_work;
++	struct work_struct	err_recovery_work;
+ 	struct dwc3_trb		*ep0_trb;
+ 	void			*bounce;
+ 	void			*scratchbuf;
+@@ -1159,6 +1176,9 @@ struct dwc3 {
+ 	/* mode switching lock */
+ 	struct mutex		mutex;
+ 
++	/* serializes pull-up run/stop vs error recovery */
++	struct mutex		connect_mutex;
++
+ 	struct device		*dev;
+ 	struct device		*sysdev;
+ 
+@@ -1207,6 +1227,8 @@ struct dwc3 {
+ #endif
+ 
+ 	struct power_supply	*usb_psy;
++	struct work_struct	vbus_draw_work;
++	unsigned int		current_limit;
+ 
+ 	u32			fladj;
+ 	u32			ref_clk_per;
+@@ -1281,6 +1303,9 @@ struct dwc3 {
+ 	enum dwc3_ep0_next	ep0_next_event;
+ 	enum dwc3_ep0_state	ep0state;
+ 	enum dwc3_link_state	link_state;
++	enum dwc3_err_state	err_state;
++
++	u32			err_recovery_count;
+ 
+ 	u16			u2sel;
+ 	u16			u2pel;
+@@ -1606,7 +1631,8 @@ int dwc3_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd,
+ int dwc3_send_gadget_generic_command(struct dwc3 *dwc, unsigned int cmd,
+ 		u32 param);
+ void dwc3_gadget_clear_tx_fifos(struct dwc3 *dwc);
+-void dwc3_remove_requests(struct dwc3 *dwc, struct dwc3_ep *dep, int status);
++void dwc3_remove_requests(struct dwc3 *dwc, struct dwc3_ep *dep, int status,
++			  bool interrupt);
+ #else
+ static inline int dwc3_gadget_init(struct dwc3 *dwc)
+ { return 0; }
+diff --git a/drivers/usb/host/xhci.c b/drivers/usb/host/xhci.c
+index 5ad3ed1d740e20c65ffd23a9c2b7ae31d0f059dc..17cca1242991df421f5738d0cf655357613bc97b 100644
+--- a/drivers/usb/host/xhci.c
++++ b/drivers/usb/host/xhci.c
+@@ -1062,6 +1062,10 @@ int xhci_suspend(struct xhci_hcd *xhci, bool do_wakeup)
+ 	/* step 1: stop endpoint */
+ 	/* skipped assuming that port suspend has done */
+ 
++	/* Check if command ring is empty */
++	if (!list_empty(&xhci->cmd_list))
++		xhci_warn(xhci, "Suspending and stopping xHC with pending command!\n");
++
+ 	/* step 2: clear Run/Stop bit */
+ 	command = readl(&xhci->op_regs->command);
+ 	command &= ~CMD_RUN;
+@@ -1563,6 +1567,14 @@ static int xhci_check_args(struct usb_hcd *hcd, struct usb_device *udev,
+ 	}
+ 
+ 	xhci = hcd_to_xhci(hcd);
++
++	/*
++	 * Check halted before touching virt devices. Resume halts the host and
++	 * frees all virt devices without xhci->lock if it needs to be reset.
++	 */
++	if (xhci->xhc_state & XHCI_STATE_HALTED)
++		return -ENODEV;
++
+ 	if (check_virt_dev) {
+ 		if (!udev->slot_id || !xhci->devs[udev->slot_id]) {
+ 			xhci_dbg(xhci, "xHCI %s called with unaddressed device\n",
+@@ -1578,9 +1590,6 @@ static int xhci_check_args(struct usb_hcd *hcd, struct usb_device *udev,
+ 		}
+ 	}
+ 
+-	if (xhci->xhc_state & XHCI_STATE_HALTED)
+-		return -ENODEV;
+-
+ 	return 1;
+ }
+ 
+@@ -1939,8 +1948,8 @@ static int xhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
+ 	if (urb_priv)
+ 		xhci_urb_free_priv(urb_priv);
+ 	usb_hcd_unlink_urb_from_ep(hcd, urb);
+-	spin_unlock_irqrestore(&xhci->lock, flags);
+ 	usb_hcd_giveback_urb(hcd, urb, -ESHUTDOWN);
++	spin_unlock_irqrestore(&xhci->lock, flags);
+ 	return ret;
+ }
+ 
+@@ -3248,7 +3257,6 @@ static void xhci_endpoint_disable(struct usb_hcd *hcd,
+ 		xhci_dbg(xhci, "endpoint disable with ep_state 0x%x\n",
+ 			 ep->ep_state);
+ done:
+-	host_ep->hcpriv = NULL;
+ 	spin_unlock_irqrestore(&xhci->lock, flags);
+ }
+ 
+@@ -3724,6 +3732,7 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
+ 	struct xhci_virt_device *vdev;
+ 	struct xhci_command *command;
+ 	struct xhci_input_control_ctx *ctrl_ctx;
++	struct xhci_stream_info *stream_info[EP_CTX_PER_DEV];
+ 	unsigned int ep_index;
+ 	unsigned long flags;
+ 	u32 changed_ep_bitmask;
+@@ -3784,10 +3793,15 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
+ 	if (ret < 0)
+ 		return ret;
+ 
++	/*
++	 * dma_free_coherent() called by xhci_free_stream_info() may sleep,
++	 * so save stream_info pointers and clear references under lock,
++	 * then free the memory outside lock.
++	 */
+ 	spin_lock_irqsave(&xhci->lock, flags);
+ 	for (i = 0; i < num_eps; i++) {
+ 		ep_index = xhci_get_endpoint_index(&eps[i]->desc);
+-		xhci_free_stream_info(xhci, vdev->eps[ep_index].stream_info);
++		stream_info[i] = vdev->eps[ep_index].stream_info;
+ 		vdev->eps[ep_index].stream_info = NULL;
+ 		/* FIXME Unset maxPstreams in endpoint context and
+ 		 * update deq ptr to point to normal string ring.
+@@ -3797,6 +3811,9 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
+ 	}
+ 	spin_unlock_irqrestore(&xhci->lock, flags);
+ 
++	for (i = 0; i < num_eps; i++)
++		xhci_free_stream_info(xhci, stream_info[i]);
++
+ 	return 0;
+ }
+ 
+@@ -4032,7 +4049,14 @@ static void xhci_free_dev(struct usb_hcd *hcd, struct usb_device *udev)
+ 	if (ret <= 0 && ret != -ENODEV)
+ 		return;
+ 
++	/* Halted host returns -ENODEV before virt device is checked */
++	if (!udev->slot_id || !xhci->devs[udev->slot_id])
++		return;
++
+ 	virt_dev = xhci->devs[udev->slot_id];
++	if (virt_dev->udev != udev)
++		return;
++
+ 	slot_ctx = xhci_get_slot_ctx(xhci, virt_dev->out_ctx);
+ 	trace_xhci_free_dev(slot_ctx);
+ 
+@@ -4208,7 +4232,7 @@ int xhci_alloc_dev(struct usb_hcd *hcd, struct usb_device *udev)
+ 	return 1;
+ 
+ disable_slot:
+-	xhci_disable_and_free_slot(xhci, udev->slot_id);
++	xhci_disable_and_free_slot(xhci, slot_id);
+ 
+ 	return 0;
+ }
+@@ -5361,6 +5385,7 @@ int xhci_gen_setup(struct usb_hcd *hcd, xhci_get_quirks_t get_quirks)
+ 	 */
+ 	struct device		*dev = hcd->self.sysdev;
+ 	int			retval;
++	u32			hc_capbase;
+ 
+ 	/* Accept arbitrarily long scatter-gather lists */
+ 	hcd->self.sg_tablesize = ~0;
+@@ -5381,19 +5406,24 @@ int xhci_gen_setup(struct usb_hcd *hcd, xhci_get_quirks_t get_quirks)
+ 	mutex_init(&xhci->mutex);
+ 	xhci->main_hcd = hcd;
+ 	xhci->cap_regs = hcd->regs;
+-	xhci->op_regs = hcd->regs +
+-		HC_LENGTH(readl(&xhci->cap_regs->hc_capbase));
++	hc_capbase = readl(&xhci->cap_regs->hc_capbase);
++	if (hc_capbase == U32_MAX) {
++		xhci_warn(xhci, "Host controller not accessible, removed?\n");
++		return -ENODEV;
++	}
++	xhci->op_regs = hcd->regs + HC_LENGTH(hc_capbase);
+ 	xhci->run_regs = hcd->regs +
+ 		(readl(&xhci->cap_regs->run_regs_off) & RTSOFF_MASK);
+ 	/* Cache read-only capability registers */
+ 	xhci->hcs_params1 = readl(&xhci->cap_regs->hcs_params1);
+ 	xhci->hcs_params2 = readl(&xhci->cap_regs->hcs_params2);
+ 	xhci->hcs_params3 = readl(&xhci->cap_regs->hcs_params3);
+-	xhci->hci_version = HC_VERSION(readl(&xhci->cap_regs->hc_capbase));
++	xhci->hci_version = HC_VERSION(hc_capbase);
+ 	xhci->hcc_params = readl(&xhci->cap_regs->hcc_params);
+ 	if (xhci->hci_version > 0x100)
+ 		xhci->hcc_params2 = readl(&xhci->cap_regs->hcc_params2);
+ 
++	xhci->dma_mask_bits = 64;
+ 	/* xhci-plat or xhci-pci might have set max_interrupters already */
+ 	if ((!xhci->max_interrupters) ||
+ 	    xhci->max_interrupters > HCS_MAX_INTRS(xhci->hcs_params1))
+@@ -5434,12 +5464,16 @@ int xhci_gen_setup(struct usb_hcd *hcd, xhci_get_quirks_t get_quirks)
+ 	if (xhci->quirks & XHCI_NO_64BIT_SUPPORT)
+ 		xhci->hcc_params &= ~BIT(0);
+ 
+-	/* Set dma_mask and coherent_dma_mask to 64-bits,
+-	 * if xHC supports 64-bit addressing */
++	/*
++	 * Set dma_mask and coherent_dma_mask to 64-bits if xHC supports
++	 * 64-bit addressing, unless a controller-specific quirk callback
++	 * limits the usable address width.
++	 */
+ 	if (HCC_64BIT_ADDR(xhci->hcc_params) &&
+-			!dma_set_mask(dev, DMA_BIT_MASK(64))) {
+-		xhci_dbg(xhci, "Enabling 64-bit DMA addresses.\n");
+-		dma_set_coherent_mask(dev, DMA_BIT_MASK(64));
++	    !dma_set_mask(dev, DMA_BIT_MASK(xhci->dma_mask_bits))) {
++		xhci_dbg(xhci, "Enabling %u-bit DMA addresses.\n",
++			 xhci->dma_mask_bits);
++		dma_set_coherent_mask(dev, DMA_BIT_MASK(xhci->dma_mask_bits));
+ 	} else {
+ 		/*
+ 		 * This is to avoid error in cases where a 32-bit USB
+diff --git a/include/linux/usb/quirks.h b/include/linux/usb/quirks.h
+index 8c5d9782c271a774baee1ff5669d7c7d665d5ba7..11330c9ca25430562d3804e5f8b41c0e2bb19600 100644
+--- a/include/linux/usb/quirks.h
++++ b/include/linux/usb/quirks.h
+@@ -82,6 +82,9 @@
+ #define USB_QUIRK_FORCE_ONE_CONFIG		BIT(18)
+ 
+ /* device can't support auto suspend function */
+-#define USB_QUIRK_AUTO_SUSPEND			BIT(19)
++#define USB_QUIRK_AUTO_SUSPEND			BIT(20)
++
++/* Use a 255 bytes config descriptor request mirroring windows behavior */
++#define USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE	BIT(19)
+ 
+ #endif /* __LINUX_USB_QUIRKS_H */
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 5a2d1d188665336fddc0fca4061ec4e81f8f85fe..a63eef5cc0a71868e93a84f53fe38a2b19955e9a 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -55,6 +55,7 @@
+ #include <linux/debugobjects.h>
+ #include <linux/kmemleak.h>
+ #include <linux/compaction.h>
++#include <linux/crash_dump.h>
+ #include <trace/events/kmem.h>
+ #include <trace/events/oom.h>
+ #include <linux/prefetch.h>
+@@ -622,8 +623,6 @@ void set_pfnblock_flags_mask(struct page *page, unsigned long flags,
+ 	word_bitidx = bitidx / BITS_PER_LONG;
+ 	bitidx &= (BITS_PER_LONG-1);
+ 
+-	VM_BUG_ON_PAGE(!zone_spans_pfn(page_zone(page), pfn), page);
+-
+ 	mask <<= bitidx;
+ 	flags <<= bitidx;
+ 
+@@ -804,7 +803,7 @@ void free_compound_page(struct page *page)
+ 	free_the_page(page, compound_order(page));
+ }
+ 
+-static void prep_compound_head(struct page *page, unsigned int order)
++void prep_compound_head(struct page *page, unsigned int order)
+ {
+ 	set_compound_page_dtor(page, COMPOUND_PAGE_DTOR);
+ 	set_compound_order(page, order);
+@@ -812,7 +811,7 @@ static void prep_compound_head(struct page *page, unsigned int order)
+ 	atomic_set(compound_pincount_ptr(page), 0);
+ }
+ 
+-static void prep_compound_tail(struct page *head, int tail_idx)
++void prep_compound_tail(struct page *head, int tail_idx)
+ {
+ 	struct page *p = head + tail_idx;
+ 
+@@ -1483,6 +1482,7 @@ static __always_inline bool free_pages_prepare(struct page *page,
+ 
+ 	page_cpupid_reset_last(page);
+ 	page->flags &= ~PAGE_FLAGS_CHECK_AT_PREP;
++	page->private = 0;
+ 	reset_page_owner(page, order);
+ 	page_table_check_free(page, order);
+ 
+@@ -1657,7 +1657,7 @@ static void free_one_page(struct zone *zone,
+ 	spin_unlock_irqrestore(&zone->lock, flags);
+ }
+ 
+-static void __meminit __init_single_page(struct page *page, unsigned long pfn,
++void __meminit __init_single_page(struct page *page, unsigned long pfn,
+ 				unsigned long zone, int nid,
+ 				bool zero_page_struct __maybe_unused)
+ {
+@@ -2791,10 +2791,17 @@ static inline bool boost_watermark(struct zone *zone)
+ 
+ 	if (!watermark_boost_factor)
+ 		return false;
++
++	/*
++	 * A kdump capture kernel exits before a boost can pay off, while
++	 * the raised watermark can exceed the memory left for the dump.
++	 */
++	if (is_kdump_kernel())
++		return false;
++
+ 	/*
+ 	 * Don't bother in zones that are unlikely to produce results.
+-	 * On small machines, including kdump capture kernels running
+-	 * in a small area, boosting the watermark can cause an out of
++	 * On small machines, boosting the watermark can cause an out of
+ 	 * memory situation immediately.
+ 	 */
+ 	if ((pageblock_nr_pages * 4) > zone_managed_pages(zone))
+@@ -3811,7 +3818,9 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
+ 			 * reserves as failing now is worse than failing a
+ 			 * high-order atomic allocation in the future.
+ 			 */
+-			if (!page && (alloc_flags & (ALLOC_OOM|ALLOC_NON_BLOCK)))
++			if (!page &&
++			    ((alloc_flags & ALLOC_OOM) ||
++			     (alloc_flags & ALLOC_MASK_ATOMIC) == ALLOC_MASK_ATOMIC))
+ 				page = __rmqueue_smallest(zone, order, MIGRATE_HIGHATOMIC);
+ 
+ 			if (!page) {
+@@ -4285,10 +4294,19 @@ get_page_from_freelist(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ {
+ 	struct zoneref *z;
+ 	struct zone *zone;
++	struct zone *preferred_zone;
+ 	struct pglist_data *last_pgdat = NULL;
+ 	bool last_pgdat_dirty_ok = false;
+ 	bool no_fallback;
+ 
++	/*
++	 * A concurrent zonelist rebuild can NULL or replace this slot. Zones
++	 * are never freed, so reading it once keeps a usable zone.
++	 */
++	preferred_zone = zonelist_zone(ac->preferred_zoneref);
++	if (!preferred_zone)
++		return NULL;
++
+ retry:
+ 	/*
+ 	 * Scan zonelist, looking for a zone with enough free.
+@@ -4335,7 +4353,7 @@ get_page_from_freelist(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 		}
+ 
+ 		if (no_fallback && nr_online_nodes > 1 &&
+-		    zone != ac->preferred_zoneref->zone) {
++		    zone != preferred_zone) {
+ 			int local_nid;
+ 
+ 			/*
+@@ -4343,7 +4361,7 @@ get_page_from_freelist(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 			 * fragmenting fallbacks. Locality is more important
+ 			 * than fragmentation avoidance.
+ 			 */
+-			local_nid = zone_to_nid(ac->preferred_zoneref->zone);
++			local_nid = zone_to_nid(preferred_zone);
+ 			if (zone_to_nid(zone) != local_nid) {
+ 				alloc_flags &= ~ALLOC_NOFRAGMENT;
+ 				goto retry;
+@@ -4372,7 +4390,7 @@ get_page_from_freelist(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 				goto try_this_zone;
+ 
+ 			if (!node_reclaim_enabled() ||
+-			    !zone_allows_reclaim(ac->preferred_zoneref->zone, zone))
++			    !zone_allows_reclaim(preferred_zone, zone))
+ 				continue;
+ 
+ 			ret = node_reclaim(zone->zone_pgdat, gfp_mask, order);
+@@ -4394,7 +4412,7 @@ get_page_from_freelist(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 		}
+ 
+ try_this_zone:
+-		page = rmqueue(ac->preferred_zoneref->zone, zone, order,
++		page = rmqueue(preferred_zone, zone, order,
+ 				gfp_mask, alloc_flags, ac->migratetype);
+ 		if (page) {
+ 			prep_new_page(page, order, gfp_mask, alloc_flags);
+@@ -4831,24 +4849,21 @@ EXPORT_SYMBOL_GPL(fs_reclaim_release);
+  * retries the allocation if zonelist changes. Writer side is protected by the
+  * embedded spin_lock.
+  */
+-static DEFINE_SEQLOCK(zonelist_update_seq);
++DEFINE_SEQLOCK(zonelist_update_seq);
+ 
+-static unsigned int zonelist_iter_begin(void)
++/*
++ * Never wait for the writer, which an ALLOC_NOLOCK caller in NMI may have
++ * interrupted. Read the raw seqcount: on PREEMPT_RT the seqlock accessor takes
++ * the spinlock while a write is in progress.
++ */
++static unsigned int zonelist_iter_sample(void)
+ {
+-	if (IS_ENABLED(CONFIG_MEMORY_HOTREMOVE))
+-		return read_seqbegin(&zonelist_update_seq);
++	if (IS_ENABLED(CONFIG_MEMORY_HOTPLUG))
++		return raw_seqcount_begin(&zonelist_update_seq.seqcount.seqcount);
+ 
+ 	return 0;
+ }
+ 
+-static unsigned int check_retry_zonelist(unsigned int seq)
+-{
+-	if (IS_ENABLED(CONFIG_MEMORY_HOTREMOVE))
+-		return read_seqretry(&zonelist_update_seq, seq);
+-
+-	return seq;
+-}
+-
+ /* Perform direct synchronous page reclaim */
+ static unsigned long
+ __perform_reclaim(gfp_t gfp_mask, unsigned int order,
+@@ -5075,7 +5090,7 @@ should_reclaim_retry(gfp_t gfp_mask, unsigned order,
+ 		 */
+ 		wmark = __zone_watermark_ok(zone, order, min_wmark,
+ 				ac->highest_zoneidx, alloc_flags, available);
+-		trace_reclaim_retry_zone(z, order, reclaimable,
++		trace_reclaim_retry_zone(zone, order, reclaimable,
+ 				available, min_wmark, *no_progress_loops, wmark);
+ 		if (wmark) {
+ 			ret = true;
+@@ -5184,7 +5199,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 	 */
+ 	ac->preferred_zoneref = first_zones_zonelist(ac->zonelist,
+ 					ac->highest_zoneidx, ac->nodemask);
+-	if (!ac->preferred_zoneref->zone)
++	if (!zonelist_zone(ac->preferred_zoneref))
+ 		goto nopage;
+ 
+ 	/*
+@@ -5196,7 +5211,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 		struct zoneref *z = first_zones_zonelist(ac->zonelist,
+ 					ac->highest_zoneidx,
+ 					&cpuset_current_mems_allowed);
+-		if (!z->zone)
++		if (!zonelist_zone(z))
+ 			goto nopage;
+ 	}
+ 
+@@ -5442,6 +5457,12 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 	warn_alloc(gfp_mask, ac->nodemask,
+ 			"page allocation failure: order:%u", order);
+ got_pg:
++	/* A rebuild during the walk may have handed out an ineligible zone. */
++	if (page && check_retry_zonelist(zonelist_iter_cookie)) {
++		__free_pages(page, order);
++		page = NULL;
++		goto restart;
++	}
+ 	return page;
+ }
+ 
+@@ -5516,12 +5537,13 @@ unsigned long __alloc_pages_bulk(gfp_t gfp, int preferred_nid,
+ 	struct page *page;
+ 	unsigned long __maybe_unused UP_flags;
+ 	struct zone *zone;
++	struct zone *preferred_zone;
+ 	struct zoneref *z;
+ 	struct per_cpu_pages *pcp;
+ 	struct list_head *pcp_list;
+ 	struct alloc_context ac;
+-	gfp_t alloc_gfp;
+ 	unsigned int alloc_flags = ALLOC_WMARK_LOW;
++	unsigned int zonelist_iter_cookie;
+ 	int nr_populated = 0, nr_account = 0;
+ 
+ 	/*
+@@ -5558,13 +5580,18 @@ unsigned long __alloc_pages_bulk(gfp_t gfp, int preferred_nid,
+ 	if (static_branch_unlikely(&page_owner_inited))
+ 		goto failed;
+ #endif
++	zonelist_iter_cookie = zonelist_iter_sample();
+ 
+ 	/* May set ALLOC_NOFRAGMENT, fragmentation will return 1 page. */
+ 	gfp &= gfp_allowed_mask;
+-	alloc_gfp = gfp;
+-	if (!prepare_alloc_pages(gfp, 0, preferred_nid, nodemask, &ac, &alloc_gfp, &alloc_flags))
++	gfp = current_gfp_context(gfp);
++	if (!prepare_alloc_pages(gfp, 0, preferred_nid, nodemask, &ac, &gfp, &alloc_flags))
+ 		goto out;
+-	gfp = alloc_gfp;
++
++	/* Read once; see get_page_from_freelist(). */
++	preferred_zone = zonelist_zone(ac.preferred_zoneref);
++	if (!preferred_zone)
++		goto failed;
+ 
+ 	/* Find an allowed local zone that meets the low watermark. */
+ 	z = ac.preferred_zoneref;
+@@ -5576,14 +5603,14 @@ unsigned long __alloc_pages_bulk(gfp_t gfp, int preferred_nid,
+ 			continue;
+ 		}
+ 
+-		if (nr_online_nodes > 1 && zone != ac.preferred_zoneref->zone &&
+-		    zone_to_nid(zone) != zone_to_nid(ac.preferred_zoneref->zone)) {
++		if (nr_online_nodes > 1 && zone != preferred_zone &&
++		    zone_to_nid(zone) != zone_to_nid(preferred_zone)) {
+ 			goto failed;
+ 		}
+ 
+ 		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK) + nr_pages;
+ 		if (zone_watermark_fast(zone, 0,  mark,
+-				zonelist_zone_idx(ac.preferred_zoneref),
++				zone_idx(preferred_zone),
+ 				alloc_flags, gfp)) {
+ 			break;
+ 		}
+@@ -5596,6 +5623,10 @@ unsigned long __alloc_pages_bulk(gfp_t gfp, int preferred_nid,
+ 	if (unlikely(!zone))
+ 		goto failed;
+ 
++	/* The zone was chosen from a zonelist that a rebuild may have changed. */
++	if (unlikely(check_retry_zonelist(zonelist_iter_cookie)))
++		goto failed;
++
+ 	/* spin_trylock may fail due to a parallel drain or IRQ reentrancy. */
+ 	pcp_trylock_prepare(UP_flags);
+ 	pcp = pcp_spin_trylock(zone->per_cpu_pageset);
+@@ -5636,7 +5667,7 @@ unsigned long __alloc_pages_bulk(gfp_t gfp, int preferred_nid,
+ 	pcp_trylock_finish(UP_flags);
+ 
+ 	__count_zid_vm_events(PGALLOC, zone_idx(zone), nr_account);
+-	zone_statistics(ac.preferred_zoneref->zone, zone, nr_account);
++	zone_statistics(preferred_zone, zone, nr_account);
+ 
+ out:
+ 	return nr_populated;
+@@ -5668,6 +5699,7 @@ struct page *__alloc_pages(gfp_t gfp, unsigned int order, int preferred_nid,
+ 	unsigned int alloc_flags = ALLOC_WMARK_LOW;
+ 	gfp_t alloc_gfp; /* The gfp_t that was actually used for allocation */
+ 	struct alloc_context ac = { };
++	unsigned int zonelist_iter_cookie;
+ 
+ 	/*
+ 	 * There are several places where we assume that the order value is sane
+@@ -5686,6 +5718,7 @@ struct page *__alloc_pages(gfp_t gfp, unsigned int order, int preferred_nid,
+ 	 */
+ 	gfp = current_gfp_context(gfp);
+ 	alloc_gfp = gfp;
++	zonelist_iter_cookie = zonelist_iter_sample();
+ 	if (!prepare_alloc_pages(gfp, order, preferred_nid, nodemask, &ac,
+ 			&alloc_gfp, &alloc_flags))
+ 		return NULL;
+@@ -5694,10 +5727,14 @@ struct page *__alloc_pages(gfp_t gfp, unsigned int order, int preferred_nid,
+ 	 * Forbid the first pass from falling back to types that fragment
+ 	 * memory until all local zones are considered.
+ 	 */
+-	alloc_flags |= alloc_flags_nofragment(ac.preferred_zoneref->zone, gfp);
++	alloc_flags |= alloc_flags_nofragment(zonelist_zone(ac.preferred_zoneref), gfp);
+ 
+ 	/* First allocation attempt */
+ 	page = get_page_from_freelist(alloc_gfp, order, alloc_flags, &ac);
++	if (likely(page) && unlikely(check_retry_zonelist(zonelist_iter_cookie))) {
++		__free_pages(page, order);
++		page = NULL;
++	}
+ 	if (likely(page))
+ 		goto out;
+ 
+@@ -6665,7 +6702,7 @@ int local_memory_node(int node)
+ 	z = first_zones_zonelist(node_zonelist(node, GFP_KERNEL),
+ 				   gfp_zone(GFP_KERNEL),
+ 				   NULL);
+-	return zone_to_nid(z->zone);
++	return zonelist_node_idx(z);
+ }
+ #endif
+ 
+@@ -6963,142 +7000,6 @@ void __meminit memmap_init_range(unsigned long size, int nid, unsigned long zone
+ 	}
+ }
+ 
+-#ifdef CONFIG_ZONE_DEVICE
+-static void __ref __init_zone_device_page(struct page *page, unsigned long pfn,
+-					  unsigned long zone_idx, int nid,
+-					  struct dev_pagemap *pgmap)
+-{
+-
+-	__init_single_page(page, pfn, zone_idx, nid, true);
+-
+-	/*
+-	 * Mark page reserved as it will need to wait for onlining
+-	 * phase for it to be fully associated with a zone.
+-	 *
+-	 * We can use the non-atomic __set_bit operation for setting
+-	 * the flag as we are still initializing the pages.
+-	 */
+-	__SetPageReserved(page);
+-
+-	/*
+-	 * ZONE_DEVICE pages union ->lru with a ->pgmap back pointer
+-	 * and zone_device_data.  It is a bug if a ZONE_DEVICE page is
+-	 * ever freed or placed on a driver-private list.
+-	 */
+-	page->pgmap = pgmap;
+-	page->zone_device_data = NULL;
+-
+-	/*
+-	 * Mark the block movable so that blocks are reserved for
+-	 * movable at startup. This will force kernel allocations
+-	 * to reserve their blocks rather than leaking throughout
+-	 * the address space during boot when many long-lived
+-	 * kernel allocations are made.
+-	 *
+-	 * Please note that MEMINIT_HOTPLUG path doesn't clear memmap
+-	 * because this is done early in section_activate()
+-	 */
+-	if (pageblock_aligned(pfn)) {
+-		set_pageblock_migratetype(page, MIGRATE_MOVABLE);
+-		cond_resched();
+-	}
+-
+-	/*
+-	 * ZONE_DEVICE pages are released directly to the driver page allocator
+-	 * which will set the page count to 1 when allocating the page.
+-	 */
+-	if (pgmap->type == MEMORY_DEVICE_PRIVATE ||
+-	    pgmap->type == MEMORY_DEVICE_COHERENT)
+-		set_page_count(page, 0);
+-}
+-
+-/*
+- * With compound page geometry and when struct pages are stored in ram most
+- * tail pages are reused. Consequently, the amount of unique struct pages to
+- * initialize is a lot smaller that the total amount of struct pages being
+- * mapped. This is a paired / mild layering violation with explicit knowledge
+- * of how the sparse_vmemmap internals handle compound pages in the lack
+- * of an altmap. See vmemmap_populate_compound_pages().
+- */
+-static inline unsigned long compound_nr_pages(struct vmem_altmap *altmap,
+-					      unsigned long nr_pages)
+-{
+-	return is_power_of_2(sizeof(struct page)) &&
+-		!altmap ? 2 * (PAGE_SIZE / sizeof(struct page)) : nr_pages;
+-}
+-
+-static void __ref memmap_init_compound(struct page *head,
+-				       unsigned long head_pfn,
+-				       unsigned long zone_idx, int nid,
+-				       struct dev_pagemap *pgmap,
+-				       unsigned long nr_pages)
+-{
+-	unsigned long pfn, end_pfn = head_pfn + nr_pages;
+-	unsigned int order = pgmap->vmemmap_shift;
+-
+-	__SetPageHead(head);
+-	for (pfn = head_pfn + 1; pfn < end_pfn; pfn++) {
+-		struct page *page = pfn_to_page(pfn);
+-
+-		__init_zone_device_page(page, pfn, zone_idx, nid, pgmap);
+-		prep_compound_tail(head, pfn - head_pfn);
+-		set_page_count(page, 0);
+-
+-		/*
+-		 * The first tail page stores compound_mapcount_ptr() and
+-		 * compound_order() and the second tail page stores
+-		 * compound_pincount_ptr(). Call prep_compound_head() after
+-		 * the first and second tail pages have been initialized to
+-		 * not have the data overwritten.
+-		 */
+-		if (pfn == head_pfn + 2)
+-			prep_compound_head(head, order);
+-	}
+-}
+-
+-void __ref memmap_init_zone_device(struct zone *zone,
+-				   unsigned long start_pfn,
+-				   unsigned long nr_pages,
+-				   struct dev_pagemap *pgmap)
+-{
+-	unsigned long pfn, end_pfn = start_pfn + nr_pages;
+-	struct pglist_data *pgdat = zone->zone_pgdat;
+-	struct vmem_altmap *altmap = pgmap_altmap(pgmap);
+-	unsigned int pfns_per_compound = pgmap_vmemmap_nr(pgmap);
+-	unsigned long zone_idx = zone_idx(zone);
+-	unsigned long start = jiffies;
+-	int nid = pgdat->node_id;
+-
+-	if (WARN_ON_ONCE(!pgmap || zone_idx != ZONE_DEVICE))
+-		return;
+-
+-	/*
+-	 * The call to memmap_init should have already taken care
+-	 * of the pages reserved for the memmap, so we can just jump to
+-	 * the end of that region and start processing the device pages.
+-	 */
+-	if (altmap) {
+-		start_pfn = altmap->base_pfn + vmem_altmap_offset(altmap);
+-		nr_pages = end_pfn - start_pfn;
+-	}
+-
+-	for (pfn = start_pfn; pfn < end_pfn; pfn += pfns_per_compound) {
+-		struct page *page = pfn_to_page(pfn);
+-
+-		__init_zone_device_page(page, pfn, zone_idx, nid, pgmap);
+-
+-		if (pfns_per_compound == 1)
+-			continue;
+-
+-		memmap_init_compound(page, pfn, zone_idx, nid, pgmap,
+-				     compound_nr_pages(altmap, pfns_per_compound));
+-	}
+-
+-	pr_info("%s initialised %lu pages in %ums\n", __func__,
+-		nr_pages, jiffies_to_msecs(jiffies - start));
+-}
+-
+-#endif
+ static void __meminit zone_init_free_lists(struct zone *zone)
+ {
+ 	unsigned int order, t;
+@@ -7411,6 +7312,10 @@ void __meminit setup_zone_pageset(struct zone *zone)
+ {
+ 	int cpu;
+ 
++	/* The zone has been populated before, see zone_pcp_reset(). */
++	if (zone->per_cpu_pageset != &boot_pageset)
++		return;
++
+ 	/* Size may be 0 on !SMP && !NUMA */
+ 	if (sizeof(struct per_cpu_zonestat) > 0)
+ 		zone->per_cpu_zonestats = alloc_percpu(struct per_cpu_zonestat);
+@@ -7473,6 +7378,10 @@ void __init setup_per_cpu_pageset(void)
+ 
+ static __meminit void zone_pcp_init(struct zone *zone)
+ {
++	/* This initialization only needs to be done once */
++	if (zone->per_cpu_pageset)
++		return;
++
+ 	/*
+ 	 * per cpu subsystem is not up at this point. The following code
+ 	 * relies on the ability of the linker to provide the
+@@ -7918,16 +7827,22 @@ static void __meminit zone_init_internals(struct zone *zone, enum zone_type idx,
+  * NOTE: this function is only called during memory hotplug
+  */
+ #ifdef CONFIG_MEMORY_HOTPLUG
+-void __ref free_area_init_core_hotplug(struct pglist_data *pgdat)
++int __ref free_area_init_core_hotplug(struct pglist_data *pgdat)
+ {
+ 	int nid = pgdat->node_id;
+ 	enum zone_type z;
+-	int cpu;
++	int cpu, i;
+ 
+ 	pgdat_init_internals(pgdat);
+ 
+-	if (pgdat->per_cpu_nodestats == &boot_nodestats)
+-		pgdat->per_cpu_nodestats = alloc_percpu(struct per_cpu_nodestat);
++	if (pgdat->per_cpu_nodestats == &boot_nodestats) {
++		struct per_cpu_nodestat __percpu *p;
++
++		p = alloc_percpu(struct per_cpu_nodestat);
++		if (!p)
++			return -ENOMEM;
++		pgdat->per_cpu_nodestats = p;
++	}
+ 
+ 	/*
+ 	 * Reset the nr_zones, order and highest_zoneidx before reuse.
+@@ -7938,15 +7853,25 @@ void __ref free_area_init_core_hotplug(struct pglist_data *pgdat)
+ 	pgdat->kswapd_order = 0;
+ 	pgdat->kswapd_highest_zoneidx = 0;
+ 	pgdat->node_start_pfn = 0;
+-	for_each_online_cpu(cpu) {
+-		struct per_cpu_nodestat *p;
+ 
+-		p = per_cpu_ptr(pgdat->per_cpu_nodestats, cpu);
++	/*
++	 * Hot-unplug can leave per-cpu vmstat deltas unfolded (folders skip
++	 * offline nodes) - reconcile this at online. Foreign access to counters
++	 * is safe: the node is not online yet and we hold the hotplug lock.
++	 */
++	for_each_possible_cpu(cpu) {
++		struct per_cpu_nodestat *p = per_cpu_ptr(pgdat->per_cpu_nodestats, cpu);
++
++		for (i = 0; i < NR_VM_NODE_STAT_ITEMS; i++)
++			if (p->vm_node_stat_diff[i])
++				node_page_state_add(p->vm_node_stat_diff[i], pgdat, i);
+ 		memset(p, 0, sizeof(*p));
+ 	}
+ 
+ 	for (z = 0; z < MAX_NR_ZONES; z++)
+ 		zone_init_internals(&pgdat->node_zones[z], z, nid, 0);
++
++	return 0;
+ }
+ #endif
+ 
+@@ -9482,9 +9407,13 @@ int alloc_contig_range(unsigned long start, unsigned long end,
+ 	 * put back to page allocator so that buddy can use them.
+ 	 */
+ 
++	/*
++	 * On failure this has undone its own isolation, and any other
++	 * isolated blocks in the range belong to someone else, e.g. offline.
++	 */
+ 	ret = start_isolate_page_range(start, end, migratetype, 0, gfp_mask);
+ 	if (ret)
+-		goto done;
++		return ret;
+ 
+ 	drain_all_pages(cc.zone);
+ 
+@@ -9633,13 +9562,20 @@ struct page *alloc_contig_pages(unsigned long nr_pages, gfp_t gfp_mask,
+ 				int nid, nodemask_t *nodemask)
+ {
+ 	unsigned long ret, pfn, flags;
++	unsigned int zonelist_cookie;
+ 	struct zonelist *zonelist;
+ 	struct zone *zone;
+ 	struct zoneref *z;
+ 
++retry:
+ 	zonelist = node_zonelist(nid, gfp_mask);
++	zonelist_cookie = zonelist_iter_begin();
+ 	for_each_zone_zonelist_nodemask(zone, z, zonelist,
+ 					gfp_zone(gfp_mask), nodemask) {
++		/* A rebuild may have shifted an ineligible zone into this slot. */
++		if (unlikely(check_retry_zonelist(zonelist_cookie)))
++			goto retry;
++
+ 		spin_lock_irqsave(&zone->lock, flags);
+ 
+ 		pfn = ALIGN(zone->zone_start_pfn, nr_pages);
+@@ -9663,6 +9599,9 @@ struct page *alloc_contig_pages(unsigned long nr_pages, gfp_t gfp_mask,
+ 		}
+ 		spin_unlock_irqrestore(&zone->lock, flags);
+ 	}
++	/* Redo a pass that a rebuild cut short. */
++	if (unlikely(check_retry_zonelist(zonelist_cookie)))
++		goto retry;
+ 	return NULL;
+ }
+ #endif /* CONFIG_CONTIG_ALLOC */
+@@ -9702,6 +9641,12 @@ void zone_pcp_enable(struct zone *zone)
+ 	mutex_unlock(&pcp_batch_high_lock);
+ }
+ 
++/*
++ * The zone has become empty. Its pagesets and zonestats are not freed: nothing
++ * keeps somebody who found the zone populated, such as refresh_cpu_vm_stats()
++ * or drain_all_pages(), from still using them. They are used again when the
++ * zone gets memory again.
++ */
+ void zone_pcp_reset(struct zone *zone)
+ {
+ 	int cpu;
+@@ -9712,12 +9657,6 @@ void zone_pcp_reset(struct zone *zone)
+ 			pzstats = per_cpu_ptr(zone->per_cpu_zonestats, cpu);
+ 			drain_zonestat(zone, pzstats);
+ 		}
+-		free_percpu(zone->per_cpu_pageset);
+-		zone->per_cpu_pageset = &boot_pageset;
+-		if (zone->per_cpu_zonestats != &boot_zonestats) {
+-			free_percpu(zone->per_cpu_zonestats);
+-			zone->per_cpu_zonestats = &boot_zonestats;
+-		}
+ 	}
+ }
+ 
+diff --git a/mm/internal.h b/mm/internal.h
+index d309bc66fcc0ec0dff38091a69230543eda494ce..26084a897347b7b0ecc45cb2e55e53974026c522 100644
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -399,7 +399,7 @@ extern bool __meminit rk_defer_init_hpages(int nid, unsigned long zone_idx,
+ #endif
+ extern void __free_pages_core(struct page *page, unsigned int order);
+ void __init_single_page(struct page *page, unsigned long pfn,
+-			unsigned long zone, int nid);
++			unsigned long zone, int nid, bool zero_page_struct);
+ void prep_compound_head(struct page *page, unsigned int order);
+ void prep_compound_tail(struct page *head, int tail_idx);
+ extern void prep_compound_page(struct page *page, unsigned int order);
+diff --git a/mm/mm_init.c b/mm/mm_init.c
+index a3acd113e7d0a4b3dd62c08580302928a4becc3b..863144298621ed03d2878d7318c6fd4e36a3ad17 100644
+--- a/mm/mm_init.c
++++ b/mm/mm_init.c
+@@ -213,7 +213,7 @@ static void __ref __init_zone_device_page(struct page *page, unsigned long pfn,
+ 					  unsigned long zone_idx, int nid,
+ 					  struct dev_pagemap *pgmap)
+ {
+-	__init_single_page(page, pfn, zone_idx, nid);
++	__init_single_page(page, pfn, zone_idx, nid, true);
+ 
+ 	/*
+ 	 * Mark page reserved as it will need to wait for onlining
