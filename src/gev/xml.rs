@@ -376,11 +376,11 @@ mod tests {
         loop {
             match r.read_event().expect("well-formed XML") {
                 Event::Start(e) => {
-                    let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                    let tag = e.name().as_ref().to_string();
                     for a in e.attributes() {
                         let a = a.unwrap();
-                        if a.key.as_ref() == b"Name" && tag != "EnumEntry" {
-                            let v = String::from_utf8_lossy(&a.value).into_owned();
+                        if a.key.as_ref() == "Name" && tag != "EnumEntry" {
+                            let v = a.value.into_owned();
                             assert!(
                                 names.insert(v.clone(), tag.clone()).is_none(),
                                 "duplicate node {v}"
@@ -395,7 +395,7 @@ mod tests {
                 }
                 Event::Text(t) => {
                     if current_tag.starts_with('p') && stack.last() == Some(&current_tag) {
-                        refs.push(t.unescape().unwrap().trim().to_string());
+                        refs.push(t.trim().to_string());
                     }
                 }
                 Event::Eof => break,
@@ -494,7 +494,7 @@ mod tests {
         loop {
             match r.read_event().unwrap() {
                 Event::Start(e) => {
-                    let t = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                    let t = e.name().as_ref().to_string();
                     if t.ends_with("Reg") && t != "pIndex" {
                         in_reg = true;
                         chunk_port = false;
@@ -505,7 +505,7 @@ mod tests {
                     tag = t;
                 }
                 Event::Text(txt) if in_reg => {
-                    let v = txt.unescape().unwrap().trim().to_string();
+                    let v = txt.trim().to_string();
                     if v.is_empty() {
                         continue;
                     }
@@ -518,7 +518,7 @@ mod tests {
                     }
                 }
                 Event::End(e) => {
-                    let t = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                    let t = e.name().as_ref().to_string();
                     if in_reg && t.ends_with("Reg") {
                         in_reg = false;
                         if let (Some(a), false, false) = (addr, chunk_port, write_only) {
