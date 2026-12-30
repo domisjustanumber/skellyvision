@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(bai.__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github" / "workflows" / "binaries.yml").read_text()
-OLD = {"all": "a", "sdk": "s", "kernel": "k", "rootfs": "r"}
+OLD = {"all": "a", "sdk": "s", "kernel": "k", "media": "m", "rootfs": "r"}
 
 
 @pytest.mark.parametrize(
@@ -21,6 +21,7 @@ OLD = {"all": "a", "sdk": "s", "kernel": "k", "rootfs": "r"}
         (OLD, {}, ["firmware"]),
         (OLD, {"kernel": "x"}, ["driver", "firmware"]),
         (OLD, {"rootfs": "x"}, ["rootfs", "firmware"]),
+        (OLD, {"media": "x"}, ["media", "firmware"]),
         (OLD, {"kernel": "x", "rootfs": "x"}, ["driver", "rootfs", "firmware"]),
         (OLD, {"all": "x", "kernel": "x"}, ["all"]),
         (OLD, {"sdk": "x"}, ["all"]),

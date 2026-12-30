@@ -40,6 +40,9 @@ SDK_SHA256 = "b9a95edbd9b17efef477509926874b498549e9df2712a2bcd6bb60d6b3283b2c"
 # The archive of the Buildroot version in board.mk. The SHA-256 is in its signed .sign file.
 BUILDROOT_URL = "https://buildroot.org/downloads/{}.tar.gz"
 BUILDROOT_SHA256 = "8e8004747786d7462516c84b710aec7190a0ca2a91d41253cb13413b4a08aaef"
+# The encoder library, version 1.1.0. The SDK has 1.0.11.
+MPP_URL = "https://github.com/rockchip-linux/mpp"
+MPP_COMMIT = "c08762ebfadeb4e986d2fed993bc7a54862d3ebe"
 BASE_CONFIG = "BoardConfig-EMMC-RK801-Luckfox_Aura-Buildroot.mk"
 TARGET = "aarch64-unknown-linux-gnu"
 GLIBC = "2.31"
@@ -118,12 +121,12 @@ def hash_paths(paths: list[Path]) -> str:
 
 
 def part_hashes(root: Path) -> dict[str, str]:
-    """Return the hash of the files of each part, and of the SDK."""
+    """Return the hash of the files of each part, and the versions of the SDK and the encoder library."""
     hashes = {
         part: hash_paths([(root / IMAGE_DIR / name).resolve() for name in names])
         for part, names in PARTS.items()
     }
-    return hashes | {"sdk": SDK_SHA256}
+    return hashes | {"sdk": SDK_SHA256, "media": MPP_COMMIT}
 
 
 def build_steps(old: dict[str, str] | None, new: dict[str, str]) -> list[str]:
@@ -131,7 +134,7 @@ def build_steps(old: dict[str, str] | None, new: dict[str, str]) -> list[str]:
     if old is None or any(old.get(k) != new[k] for k in ("all", "sdk")):
         return ["all"]
     # `driver` builds the kernel and the drivers of the SDK. A driver loads only in its own kernel.
-    steps = {"kernel": "driver", "rootfs": "rootfs"}
+    steps = {"kernel": "driver", "media": "media", "rootfs": "rootfs"}
     changed = [step for part, step in steps.items() if old.get(part) != new[part]]
     # `firmware` packs the root file system, with the overlay and the program, in each build.
     return [*changed, "firmware"]
@@ -317,6 +320,19 @@ class Builder:
         """Put the kernel of this image in the SDK, when it is not there."""
         command = ["python3", "tools/aura_kernel.py", "--sdk", self.inside(sdk), "--work", MOUNT]
         self.logged("kernel-source", *command, cwd=Path("/repo"))
+
+    def get_mpp(self, sdk: Path) -> None:
+        """Put the source of the encoder library in the SDK, when it is not there."""
+        mark = sdk / "media/mpp/.skellyvision-mpp"
+        if mark.is_file() and mark.read_text() == MPP_COMMIT:
+            return
+        # The SDK builds the library only when `out` is not there.
+        script = (
+            "rm -rf mpp out build; git init -q mpp; cd mpp; "
+            f"git fetch -q --depth=1 {MPP_URL} {MPP_COMMIT}; git checkout -q FETCH_HEAD"
+        )
+        self.logged("mpp-source", "bash", "-euc", script, cwd=self.inside(mark.parent))
+        mark.write_text(MPP_COMMIT)
 
     def prepare(self, sdk: Path, bridge: Path) -> None:
         say("Prepare the SDK")
@@ -530,6 +546,7 @@ def main(argv: list[str] | None = None) -> int:
         sdk = builder.get_sdk()
         builder.get_buildroot(sdk)
         builder.get_kernel(sdk)
+        builder.get_mpp(sdk)
         builder.prepare(sdk, bridge)
         builder.build(sdk, args.full)
         builder.check(sdk)
