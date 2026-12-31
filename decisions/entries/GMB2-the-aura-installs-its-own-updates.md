@@ -1,7 +1,8 @@
 # GMB2 — The Aura installs its own updates, tests them, and goes back when the cameras stop
 
-**Status:** proposed, 2026-12-29 (the user asked for automatic updates from a local computer first, with a return to
-the old version and with no login over the network that uses a password. The details are of the implementation).
+**Status:** accepted, 2026-12-31 (user, after the tests on the board: automatic updates from a local computer first, with
+a return to the old version and with no login over the network that uses a password). It is not absorbed: no normative
+document covers the image of the Aura.
 
 ## Decision
 
