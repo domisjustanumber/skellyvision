@@ -45,11 +45,14 @@ fn absent_info(cfg: &CameraConfig) -> CameraInfo {
     }
 }
 
-/// How long a change of the USB cameras must last before the bridge starts again to use it.
-const USB_SETTLE: Duration = Duration::from_secs(3);
+/// How long a change of the USB cameras or of the network address must last before the bridge starts
+/// again to use it.
+const SETTLE: Duration = Duration::from_secs(3);
 
 /// Runs a bridge until `stop` is set. It starts the bridge again when a camera appears that was
-/// not there at the start, because the XML and the mode list are made at the start.
+/// not there at the start, because the XML and the mode list are made at the start. It also starts
+/// again when its network address changes: the registers give the address to each application, and
+/// the streams send from it. A board often gets its address from DHCP after the bridge started.
 pub fn serve(cfg: &Config, stop: &AtomicBool) -> Result<()> {
     let mut usb = UsbSlots::new(cfg);
     // A new camera takes the channel of a missing one only after the bridge looked for a while.
@@ -79,15 +82,26 @@ pub fn serve(cfg: &Config, stop: &AtomicBool) -> Result<()> {
             let mut changed_at: Option<Instant> = None;
             while !stop.load(Ordering::Relaxed) && !bridge.wants_restart() {
                 std::thread::sleep(Duration::from_millis(100));
-                if usb.is_empty() || looked.elapsed() < Duration::from_secs(1) {
+                if looked.elapsed() < Duration::from_secs(1) {
                     continue;
                 }
                 looked = Instant::now();
-                if bridge.is_controlled() || !usb.changed(cfg, &usb_slots::find()) {
+                if bridge.is_controlled() {
                     changed_at = None;
-                } else if changed_at.get_or_insert(looked).elapsed() >= USB_SETTLE {
-                    log::info!("the USB cameras changed. The bridge starts again to use them");
-                    settled = true;
+                    continue;
+                }
+                let new_usb = !usb.is_empty() && usb.changed(cfg, &usb_slots::find());
+                let new_address = bridge.address_changed();
+                if !new_usb && !new_address {
+                    changed_at = None;
+                } else if changed_at.get_or_insert(looked).elapsed() >= SETTLE {
+                    let what = if new_usb {
+                        "USB cameras"
+                    } else {
+                        "network address"
+                    };
+                    log::info!("the {what} changed. The bridge starts again to use the change");
+                    settled = new_usb;
                     break;
                 }
             }
@@ -401,6 +415,7 @@ pub struct Bridge {
     /// The cameras that were there at the start.
     pub cameras_found: usize,
     appeared: Arc<AtomicBool>,
+    interface: Option<String>,
 }
 
 impl Bridge {
@@ -466,7 +481,7 @@ impl Bridge {
         #[cfg(target_os = "linux")]
         let ptp = device
             .ptp_clock
-            .zip(device.interface)
+            .zip(device.interface.clone())
             .map(|(c, i)| crate::ptp::PtpRunner::spawn(c, i, state.clone()));
 
         let cameras_found = cameras.iter().flatten().count();
@@ -539,6 +554,7 @@ impl Bridge {
             ptp,
             cameras_found,
             appeared,
+            interface: device.interface,
         })
     }
 
@@ -553,6 +569,17 @@ impl Bridge {
     /// Whether a new camera appeared and no application has control. The bridge then starts again.
     pub fn wants_restart(&self) -> bool {
         self.appeared.load(Ordering::Relaxed) && !self.is_controlled()
+    }
+
+    /// Whether the interface has a different address than the registers give. An interface with no
+    /// address, for example with no cable, is no change.
+    pub fn address_changed(&self) -> bool {
+        let Some(name) = &self.interface else {
+            return false;
+        };
+        let now = net::interface_info(name);
+        let old = &self.state.lock().unwrap().network;
+        now.is_ok_and(|n| (n.ip, n.netmask, n.gateway) != (old.ip, old.subnet, old.gateway))
     }
 
     fn is_controlled(&self) -> bool {

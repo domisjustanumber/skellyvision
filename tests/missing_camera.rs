@@ -100,6 +100,11 @@ replay = '{}'
     let bridge = Bridge::start(&cfg).unwrap();
     assert_eq!(bridge.cameras_found, 2);
     assert_eq!(bridge.state.lock().unwrap().sources[0].width, 640);
+
+    // The bridge sees that its registers do not have the address of the interface.
+    assert!(!bridge.address_changed());
+    bridge.state.lock().unwrap().network.ip = Ipv4Addr::new(169, 254, 1, 2);
+    assert!(bridge.address_changed());
     bridge.shutdown();
 }
 
