@@ -366,6 +366,11 @@ class Builder:
         old = json.loads(stamp.read_text()) if stamp.is_file() and not full else None
         steps = build_steps(old, new)
         stamp.unlink(missing_ok=True)
+        if "rootfs" in steps:
+            # Buildroot does not build a package again when its options change, and it keeps the files
+            # of a package that is no longer there.
+            output = sdk / "sysdrv/source/buildroot" / BUILDROOT / "output"
+            self.container("rm", "-rf", self.inside(output))
         for step in steps:
             self.logged(f"build-{step}", "nice", "./build.sh", step, cwd=self.inside(sdk))
         # A zero misc partition clears the A/B state that an earlier image left on the device.
