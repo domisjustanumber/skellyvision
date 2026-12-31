@@ -24,6 +24,11 @@ Measured on 2026-12-30 on a LuckFox Aura with the image `0.1.0+g8f78fe8`. The br
 with an empty set of effective capabilities. An OV9281 (120 fps) and an IMX219 (30 fps) over CSI, and a USB camera
 (120 fps), streamed for 20 s to `4NGP-stream-receive.py`: 5403 frames, no lost frame. One run.
 
+The image `0.1.0+g1c0575f` gave the same result on the same day, also after a restart: user 990, empty effective and
+bounding sets, and `NoNewPrivs` 1. The three cameras then streamed for 1 hour with no frame dropped by the Aura
+([ADR-A1P4](A1P4-the-aura-image-has-its-own-kernel-source.md)). The image before it did not start the bridge: the
+`setpriv` of BusyBox hid the one of util-linux. The build now stops when the image has that file.
+
 ## Consequences
 
 - A config with `usb_memory = "/userdata/usb-cameras.json"` still works, but the bridge cannot write the file. Change

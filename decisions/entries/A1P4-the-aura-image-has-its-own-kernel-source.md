@@ -24,6 +24,24 @@ implementation).
 - The Rockchip kernel gives 41 clashes with the fixes of kernel.org. The kernel of the SDK gives 49, from 6.1.141.
 - The changes of LuckFox in the kernel are small: the board files, a display and a touch panel.
 
+## Evidence
+
+Measured on 2026-12-30 on a LuckFox Aura with the image `0.1.0+g1c0575f` (kernel 6.1.197, MPP 1.1.0). The cameras were an
+OV9281 (120 fps) and an IMX219 (30 fps) over CSI and a USB camera (120 fps), at the same time. The receiver was
+`4NGP-stream-receive.py` on a Windows computer with a direct cable. "Lost by the receiver" is a frame that the Aura
+sent. Each row is one run of 1 hour.
+
+| Load of the computer | Frames received | Dropped by the Aura | Lost by the receiver | Ethernet pause frames |
+|---|---|---|---|---|
+| 77 % to 98 % for much of the hour | 875 107 | 12, all of the USB camera | approximately 97 000 | not measured in the run |
+| mean 35 %, highest sample 90 % | 970 734 | 0 | 1472 | 8 |
+
+- The counter of pause frames was 4760 after the first run, for all the time since the start of the board.
+- A possible cause of the 12 drops: the busy computer sends pause frames, and the queue of the bridge holds 2 frames.
+  This is not proven, and the runs do not exclude the new kernel.
+- The chip had 59 °C to 60 °C at the end of each run. The kernel log had no fault.
+- The Ethernet port still does not work after software sets it down and up. Only a restart corrects it.
+
 ## Consequences
 
 - The image has no driver for the displays and the MIA1321 sensor that LuckFox added. The bridge does not use them.
