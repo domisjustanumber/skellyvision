@@ -39,9 +39,9 @@ python3 tools/build_aura_image.py --work ../aura-build
 - `--full` makes all parts again. It does not delete files of an earlier build. After you remove a package
   from `buildroot.config`, use a new work folder.
 - The logs are in `../aura-build/logs`.
-- The first build makes a development signing key in `../aura-build/keys`. Keep this folder. A device takes
-  a bundle only when the key of its image signed it. `--keys` uses the `key.pem` and `cert.pem` of another
-  folder.
+- The first build makes development [signing keys](#signing-keys) in `../aura-build/keys`. Keep this folder. A
+  device takes a bundle only when its image has the root of that bundle. `--keys` uses the `key.pem`,
+  `cert.pem` and `root.pem` of another folder.
 - `--label` sets the label. Without it, the label is the version and the commit.
 - A label that ends with `.dirty` shows that the repository had changes that were not committed.
 
@@ -60,8 +60,9 @@ system in WSL is not necessary. The first build took 53 minutes on one Windows 1
 
 - The files are in the folder `aura-out` next to the repository.
 - The build uses the files of the last commit. It does not use changes that are not committed.
-- The signing key is in `aura-out\keys`. To use the key of another computer, put its `key.pem` and `cert.pem`
-  there before the build. Keep this folder private.
+- The signing keys are in `aura-out\keys`. To use the keys of another computer, put its `key.pem`, `cert.pem`
+  and `root.pem` there before the build. A folder with no `root.pem` also works: then the device trusts
+  `cert.pem`. Keep this folder private.
 - The Docker volume `aura-build` keeps the SDK and the parts for the next build. To start from nothing, run
   `docker volume rm aura-build`.
 - `tools\build-aura-image.cmd --full` makes all parts again.
@@ -321,27 +322,56 @@ normal after a first install only. Remove the old host key, then connect again:
 ssh-keygen -R <address of the device>
 ```
 
-## Signing key
+## Signing keys
 
-RAUC installs only a bundle that a key of `/etc/rauc/keyring.pem` signed.
+There are two levels of keys ([ADR-9PHF](../../decisions/entries/9PHF-two-levels-of-keys-sign-the-aura-updates.md)):
 
-- When the repository has the secrets `AURA_RAUC_KEY` (the private key, PEM) and `AURA_RAUC_CERT`
-  (the certificate, PEM), the job signs with them, and puts the certificate in the image.
-- When it does not have them, the job makes a development key for each run. A device with the image
-  of one run accepts only the bundle of the same run. The job does not keep this key.
+- The root. Each device trusts the root of its image, `/etc/rauc/keyring.pem`. The private key of the root is
+  only in a password manager.
+- The signing key, with a certificate that the root signed. It signs the bundles. You can replace it with no
+  change on the devices.
 
-To make the release key, on your own computer:
+When the repository has the secrets `AURA_RAUC_KEY`, `AURA_RAUC_CERT` and `AURA_RAUC_ROOT`, the job signs with
+them. When it has none of them, the job makes development keys for each run and does not keep them. A device
+with the image of one run accepts only the bundle of the same run. A release with no secrets stops.
+
+### Make the release keys
+
+Do this one time, on your own computer, before the first device gets a release. You need the GitHub program
+`gh`, with your login.
+
+1. In the repository, run this command:
+
+   ```sh
+   uv run python tools/make_signing_keys.py ../aura-release-keys --github
+   ```
+
+2. Save the file `root-private.pem` in your password manager.
+3. Delete the folder `aura-release-keys`.
+
+CAUTION: Do not lose the root, and do not give it to a person or a service. When it is lost, you cannot
+replace the signing key. When it is stolen, the thief can sign an update for each device.
+
+### Replace the signing key
+
+1. Put `root-private.pem` from the password manager in a new empty folder outside the repository.
+2. Run `tools/make_signing_keys.py` with that folder and `--github`. The next bundle has the new key.
+3. Delete the folder.
+
+When the old key is stolen, a device still accepts it. The next image must then also refuse it: put a
+certificate revocation list of the root in the keyring file, and set `check-crl=true` in `system.conf`.
+
+### Change the root of a device
+
+A device takes a bundle of another root only when a key that it trusts signs that bundle. Sign the new bundle
+again with the old key, with the `rauc` program of the SDK. The image in the bundle has the new root, and the
+next bundle needs no such step. The bundle must be on a Linux file system, and not in a folder of Windows.
+After that, change `sha256` and `size` in `update.json`.
 
 ```sh
-openssl req -x509 -newkey rsa:4096 -nodes -days 3650 \
-  -subj "/O=SkellyVision/CN=SkellyVision release" \
-  -keyout rauc-key.pem -out rauc-cert.pem
+rauc resign --cert <old cert.pem> --key <old key.pem> --signing-keyring <old root> \
+  --keyring <new root.pem> bundle.raucb moved.raucb
 ```
-
-Put the contents of `rauc-key.pem` in the secret `AURA_RAUC_KEY`, and the contents of
-`rauc-cert.pem` in the secret `AURA_RAUC_CERT`. Keep `rauc-key.pem` in a safe place, and do not put
-it in the repository. A device accepts only bundles that the key of its image signed, so install the
-first image with the release key before the devices go out.
 
 ## SDK source
 

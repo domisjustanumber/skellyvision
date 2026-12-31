@@ -2,7 +2,7 @@
 # (decision K9QQ), and the LuckFox Aura eMMC image with its RAUC bundle (decision S83C). A push of
 # the tag v<version> also makes a GitHub release of this repository with these files. Only the
 # release job can write, and only to the releases of this repository, with the GITHUB_TOKEN of the
-# run. The Aura job can read the secrets AURA_RAUC_KEY and AURA_RAUC_CERT to sign the bundle.
+# run. The Aura job can read the secrets AURA_RAUC_* to sign the bundle.
 name: Binaries
 
 # A build is slow, so a push to another branch and a PR do not start one. Build on your computer, or
@@ -72,7 +72,7 @@ jobs:
           paths=(
             images/luckfox-aura kernel .github/workflows/binaries.yml
             tools/build_aura_image.py tools/aura_image.py tools/aura_kernel.py
-            tools/fetch_drive_file.py
+            tools/fetch_drive_file.py tools/make_signing_keys.py
             tools/check_image_config.py tools/check_image_rootfs.py
           )
           build=false
@@ -252,24 +252,28 @@ jobs:
         with:
           path: /mnt/aura/dl/sdk.tar.gz
           key: aura-sdk-${{ env.SDK_SHA256 }}
-      # The real key and certificate come from the secrets AURA_RAUC_KEY and AURA_RAUC_CERT. Without
-      # them, the build tool makes a development key for this run only. A device that has the image of
-      # this run accepts only the bundle of this run. The key stays in RUNNER_TEMP: the job does not
-      # upload it.
-      - name: Get the bundle signing key
+      # The three secrets come from tools/make_signing_keys.py. Without them, the build tool makes
+      # development keys for this run only. A device that has the image of this run accepts only the
+      # bundle of this run, so a release stops. The keys stay in RUNNER_TEMP: the job does not upload them.
+      - name: Get the bundle signing keys
         env:
           RAUC_KEY: ${{ secrets.AURA_RAUC_KEY }}
           RAUC_CERT: ${{ secrets.AURA_RAUC_CERT }}
+          RAUC_ROOT: ${{ secrets.AURA_RAUC_ROOT }}
         run: |
           keys="$RUNNER_TEMP/rauc-keys"
           mkdir -m 700 -p "$keys"
-          if [[ -n "$RAUC_KEY" && -n "$RAUC_CERT" ]]; then
+          if [[ -n "$RAUC_KEY" && -n "$RAUC_CERT" && -n "$RAUC_ROOT" ]]; then
             printf '%s\n' "$RAUC_KEY" > "$keys/key.pem"
             printf '%s\n' "$RAUC_CERT" > "$keys/cert.pem"
+            printf '%s\n' "$RAUC_ROOT" > "$keys/root.pem"
             chmod 600 "$keys/key.pem"
             echo "Signing with the release key"
+          elif [[ -n "$RAUC_KEY$RAUC_CERT$RAUC_ROOT" || "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "::error::A release needs the secrets AURA_RAUC_KEY, AURA_RAUC_CERT and AURA_RAUC_ROOT."
+            exit 1
           else
-            echo "::warning::No AURA_RAUC_KEY secret. The bundle has a development key for this run only."
+            echo "::warning::No AURA_RAUC_* secrets. The bundle has development keys for this run only."
           fi
       # overlay/lib/firmware is a link to a folder that is only on the board. hashFiles fails on it.
       - name: Get the Buildroot downloads and compiler cache

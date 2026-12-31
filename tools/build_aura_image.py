@@ -5,12 +5,12 @@
 The CI job `aura` of `.github/workflows/binaries.yml` runs this tool on GitHub. The steps:
 
 1. Build the `gige-bridge` program for the Aura, or take the one of `--bridge`.
-2. Make the build container, get the SDK and make the signing key, when they are not there.
+2. Make the build container, get the SDK and make the signing keys, when they are not there.
 3. Prepare the SDK with `tools/aura_image.py`.
 4. Build. The first build makes all parts. A later build makes only the parts whose files changed.
 5. Check the image, sign the bundle, and put the files in `<work>/out/<label>`.
 
-The work folder keeps the SDK, the downloads and the signing key. It must be outside the repository.
+The work folder keeps the SDK, the downloads and the signing keys. It must be outside the repository.
 The tool needs Linux with Docker, git and OpenSSL. On Windows, `tools/build-aura-image.cmd` runs it in
 a container.
 """
@@ -29,6 +29,7 @@ import tomllib
 import urllib.request
 from pathlib import Path
 
+import make_signing_keys
 from aura_image import BOARD_CONFIG_NAME, PrepareError, find_sdk_root, parse_exports
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -253,18 +254,24 @@ class Builder:
         folder = ROOT / IMAGE_DIR / "build-container"
         run(["docker", "build", "-q", "-t", CONTAINER, *ids, folder], stdout=subprocess.DEVNULL)
 
+    @property
+    def root(self) -> str:
+        """The name of the certificate that the device trusts. An older key folder has one
+        certificate, which signs for itself."""
+        return "root.pem" if (self.keys / "root.pem").is_file() else "cert.pem"
+
     def make_keys(self) -> None:
         key, cert = self.keys / "key.pem", self.keys / "cert.pem"
-        if key.is_file() and cert.is_file():
-            return
-        if key.exists() or cert.exists():
-            raise BuildError(f"{self.keys} must have key.pem and cert.pem, or none of them")
-        say(f"Make a development signing key in {self.keys}. Keep it: a device takes only its bundles")
-        self.keys.mkdir(mode=0o700, parents=True, exist_ok=True)
-        subject = "/O=SkellyVision/CN=SkellyVision development"
-        command = ["openssl", "req", "-x509", "-newkey", "rsa:4096", "-nodes", "-days", "3650"]
-        run([*command, "-subj", subject, "-keyout", key, "-out", cert], stderr=subprocess.DEVNULL)
-        key.chmod(0o600)
+        try:
+            if not key.is_file() and not cert.is_file():
+                say(f"Make development keys in {self.keys}. Keep them: a device takes only their bundles")
+                make_signing_keys.make(self.keys, "development")
+            elif not (key.is_file() and cert.is_file()):
+                raise BuildError(f"{self.keys} must have key.pem and cert.pem, or none of them")
+            elif self.root == "root.pem":
+                make_signing_keys.check(self.keys)
+        except make_signing_keys.KeyToolError as error:
+            raise BuildError(f"{self.keys}: {error}") from None
 
     def get_sdk(self) -> Path:
         """Return the SDK folder. Download and extract it when it is not there."""
@@ -342,7 +349,7 @@ class Builder:
             shutil.copy2(bridge, program)
         self.container(
             *["python3", "tools/aura_image.py", "--sdk", self.inside(sdk)],
-            *["--bridge", self.inside(program), "--keyring", "/keys/cert.pem"],
+            *["--bridge", self.inside(program), "--keyring", f"/keys/{self.root}"],
             *["--label", self.label, "--build-time", self.build_time],
             *["--base-config", BASE_CONFIG],
             cwd=Path("/repo"),
@@ -386,7 +393,7 @@ class Builder:
         wanted = {
             "label": ("etc/skellyvision-release", f"{self.label}\n{self.build_time}\n".encode()),
             "program": ("usr/bin/gige-bridge", (self.work / "gige-bridge").read_bytes()),
-            "certificate": ("etc/rauc/keyring.pem", (self.keys / "cert.pem").read_bytes()),
+            "certificate": ("etc/rauc/keyring.pem", (self.keys / self.root).read_bytes()),
         }
         return [
             name
@@ -450,7 +457,7 @@ class Builder:
         sign = ["--cert", "/keys/cert.pem", "--key", "/keys/key.pem"]
         quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
         self.container(program, "bundle", *sign, self.inside(folder), target, **quiet)
-        self.container(program, "info", "--keyring", "/keys/cert.pem", target, **quiet)
+        self.container(program, "info", "--keyring", f"/keys/{self.root}", target, **quiet)
         out = self.work / "out" / self.label
         out.mkdir(parents=True, exist_ok=True)
         shutil.copy2(images / "update.img", out)
@@ -524,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--work", type=Path, required=True, help="the work folder, 60 GB")
     parser.add_argument("--bridge", type=Path, help="an aarch64 gige-bridge program to use")
-    parser.add_argument("--keys", type=Path, help="key.pem and cert.pem (default: <work>/keys)")
+    parser.add_argument("--keys", type=Path, help="key.pem, cert.pem and root.pem (default: <work>/keys)")
     parser.add_argument("--label", help="the label of the image (default: version and commit)")
     parser.add_argument("--full", action="store_true", help="build all parts again")
     args = parser.parse_args(argv)

@@ -11,9 +11,8 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## LuckFox Aura image
 
-- Before the first release: make a permanent RAUC key, put it in the secrets `AURA_RAUC_KEY` and
-  `AURA_RAUC_CERT`, and keep a safe copy. Without it, each CI run makes a new key, and a device takes no
-  bundle of a later run ([ADR-S83C](entries/S83C-luckfox-aura-emmc-image-with-ab-slots.md)).
+- Before the first release: the user makes the release keys with `tools/make_signing_keys.py`
+  ([ADR-9PHF](entries/9PHF-two-levels-of-keys-sign-the-aura-updates.md)).
 - Before the first release ([ADR-QVN7](entries/QVN7-the-user-adds-the-parts-with-no-licence.md)): make the
   source files of the release.
 - Ask SeekWave or LuckFox for a licence of the Wi-Fi firmware. With it, the image can hold the firmware
