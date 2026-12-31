@@ -390,7 +390,9 @@ impl Channel {
             self.keep(block.clone(), dest);
             let wire = block.wire_bytes();
             sizes.push(wire);
-            let need = target_rate(sizes.p90().unwrap_or(wire), snap.fps);
+            // A frame that is larger than the frames before it must not go at their rate: the next
+            // frames would wait too long, and the queue would drop them.
+            let need = target_rate(sizes.p90().unwrap_or(wire).max(wire), snap.fps);
             let Some(rate) = self.take_rate(&state, need) else {
                 continue;
             };
@@ -690,6 +692,41 @@ mod tests {
         assert_eq!(ch.stats.frames_sent.load(Ordering::Relaxed), 2);
         ch.stop();
         t.join().unwrap();
+    }
+
+    #[test]
+    fn a_sudden_change_to_large_frames_loses_two_at_most() {
+        // The USB camera of an Aura from a dark to a bright picture, divided by 10.
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(rx_addr) = rx.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mut s = sample_state(1);
+        s.channels[0].dest = *rx_addr.ip();
+        s.channels[0].host_port = rx_addr.port();
+        let ch = Channel::open(
+            0,
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::new(FrameQueue::new(2)),
+            Arc::new(SourceStats::default()),
+            4,
+            PacingMode::Userspace,
+            None,
+        )
+        .unwrap();
+        ch.set_acquiring(true);
+        let t = ch.spawn(Arc::new(Mutex::new(s)));
+        let mut dropped = 0;
+        for seq in 0..120 {
+            let next = monotonic_ns() + 1_000_000_000 / 120;
+            let len = if seq < 60 { 2_100 } else { 11_500 };
+            dropped += ch.queue.push(frame(seq, len)).is_some() as u32;
+            sleep_until_ns(next);
+        }
+        ch.stop();
+        t.join().unwrap();
+        // A late wake-up of a thread on a busy computer can lose one.
+        assert!(dropped <= 2, "{dropped} frames lost");
     }
 
     #[test]
