@@ -11,6 +11,7 @@ the reason for a decision. The [index](README.md) has the Active and Proposed en
 
 | # | Decision | Status |
 |---|----------|--------|
+| [0NDG](entries/0NDG-short-groups-of-packets-go-out-in-one-call.md) | On Linux, the bridge gives groups of at most 8 packets to the kernel in one call, with one send time | absorbed into [`specs/phase1-bridge.md#8-network-and-pacing`](../specs/phase1-bridge.md#8-network-and-pacing) |
 | [2G5K](entries/2G5K-the-bridge-follows-its-network-address.md) | The bridge starts again when its network address changes and no application has control | absorbed into [`specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug`](../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug) |
 | [KEH1](entries/KEH1-a-large-frame-sets-its-own-send-rate.md) | A frame that is larger than the frames before it sets its own send rate | absorbed into [`specs/phase1-bridge.md#8-network-and-pacing`](../specs/phase1-bridge.md#8-network-and-pacing) |
 | [6C6V](entries/6C6V-csi-cameras-on-rockchip-linux-as-phase-2.md) | CSI cameras on Rockchip Linux behind the feature `rockchip` are Phase 2; triggers move to Phase 3 | absorbed into [`specs/phase2-csi.md#1-goal-and-scope`](../specs/phase2-csi.md#1-goal-and-scope), [`specs/phase2-csi.md#2-cameras-and-hardware`](../specs/phase2-csi.md#2-cameras-and-hardware), [`specs/phase1-bridge.md#1-goal-and-scope`](../specs/phase1-bridge.md#1-goal-and-scope) |

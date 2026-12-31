@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use super::consts::*;
 use super::gvsp::{self, Block, BlockSpec, Chunk, H264Leader};
-use super::pacing::{Pacer, PacingMode, SizeWindow, enable_send_times, send_at, target_rate};
+use super::pacing::{
+    Pacer, PacingMode, SizeWindow, enable_send_times, group_len, send_group, target_rate,
+};
 use super::regs::{DeviceState, chunk};
 use crate::clock::{monotonic_ns, sleep_until_ns};
 use crate::encode::h264::sps_info;
@@ -341,6 +343,8 @@ impl Channel {
         let mut pacer = Pacer::new(self.kernel_pacing, self.pacing_enabled);
         let mut sizes = SizeWindow::new(60);
         let mut dnf = None;
+        // False after the kernel refused a group.
+        let mut groups = true;
         let mut last_block_id: u64 = 0;
         let mut base: u64 = 0;
         let mut last_seq: Option<u64> = None;
@@ -402,16 +406,29 @@ impl Channel {
 
             let mut sent = 0u64;
             let mut last_time = 0;
-            for d in &block.datagrams {
-                let time = pacer.book(d.len() + IP_UDP_OVERHEAD, monotonic_ns());
+            // The leader and the trailer have their own length, so each one goes alone.
+            let (leader, rest) = block.datagrams.split_at(1);
+            let (data, trailer) = rest.split_at(rest.len() - 1);
+            let size = data.first().map_or(1, |d| d.len());
+            // A gap after each packet (GevSCPD) needs packets that go alone.
+            let len = if groups && snap.packet_delay_ticks == 0 {
+                group_len(size)
+            } else {
+                1
+            };
+            for group in [leader]
+                .into_iter()
+                .chain(data.chunks(len))
+                .chain([trailer])
+            {
+                let bytes = group.iter().map(|d| d.len() + IP_UDP_OVERHEAD).sum();
+                let time = pacer.book(bytes, monotonic_ns());
                 // fq waits for the time, or the bridge does.
                 let at = time.filter(|_| pacer.kernel);
                 if at.is_none() {
                     sleep_until_ns(time.unwrap_or(0));
                 }
-                if send_retrying(&self.socket, d, dest, at) {
-                    sent += 1;
-                }
+                sent += send_retrying(&self.socket, group, dest, at, &mut groups);
                 last_time = at.unwrap_or(0);
             }
             // The kernel can still hold the last packets. Wait for them, so that late frames stay
@@ -460,28 +477,39 @@ impl Kept {
     }
 }
 
-/// Sends one datagram, at the time `at` when there is one. A full socket buffer is retried a few
-/// times.
-fn send_retrying(socket: &UdpSocket, d: &[u8], dest: SocketAddrV4, at: Option<u64>) -> bool {
+/// Sends the datagrams of a group, at the time `at` when there is one, and returns how many went. A
+/// full socket buffer is retried a few times. When the kernel refuses a group, `groups` becomes false
+/// and the datagrams go one by one.
+fn send_retrying(
+    socket: &UdpSocket,
+    group: &[Vec<u8>],
+    dest: SocketAddrV4,
+    at: Option<u64>,
+    groups: &mut bool,
+) -> u64 {
     for _ in 0..50 {
-        let sent = match at {
-            Some(t) => send_at(socket, d, dest, t),
-            None => socket.send_to(d, dest),
-        };
-        match sent {
-            Ok(_) => return true,
+        match send_group(socket, group, dest, at) {
+            Ok(()) => return group.len() as u64,
             Err(e)
                 if e.raw_os_error() == Some(ENOBUFS) || e.kind() == io::ErrorKind::WouldBlock =>
             {
                 std::thread::sleep(Duration::from_micros(200));
             }
+            Err(e) if group.len() > 1 => {
+                log::warn!("the network does not take groups of packets: {e}. Each one goes alone");
+                *groups = false;
+                return group
+                    .chunks(1)
+                    .map(|d| send_retrying(socket, d, dest, at, groups))
+                    .sum();
+            }
             Err(e) => {
                 log::warn!("send to {dest} failed: {e}");
-                return false;
+                return 0;
             }
         }
     }
-    false
+    0
 }
 
 /// The error code of a full socket buffer.
