@@ -1,0 +1,30 @@
+#!/bin/sh
+# Starts the service that finds and installs updates, skellyvision-update. Its log goes to syslog.
+# When it stops with an error, it starts again after 60 s.
+
+PIDFILE=/var/run/skellyvision-update.pid
+
+case "$1" in
+start)
+	if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		echo "skellyvision-update: already started"
+		exit 0
+	fi
+	(
+		while :; do
+			skellyvision-update run
+			echo "stopped with code $?. It starts again in 60 s."
+			sleep 60
+		done 2>&1 </dev/null | logger -t skellyvision-update
+	) >/dev/null 2>&1 &
+	echo $! >"$PIDFILE"
+	echo "skellyvision-update: started"
+	;;
+# It goes on until the device stops. A stop in an install would leave a slot that is not complete.
+stop | restart | reload) ;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
+exit 0

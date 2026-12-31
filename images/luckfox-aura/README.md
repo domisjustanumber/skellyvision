@@ -222,7 +222,8 @@ The device can lose power at any time:
   slot as good. If the slot does not get to that script in 7 boot attempts, U-Boot boots the other
   slot.
 - The hardware watchdog resets a board that hangs. `S03watchdog` feeds it. When the start-up does not get
-  to `S98rauc-mark-good` in 120 s, the feeding stops, and U-Boot counts a failed start.
+  to `S98rauc-mark-good` in 120 s, the feeding stops, and U-Boot counts a failed start. While an update is on
+  trial, `skellyvision-update` marks the slot, and the limit is 600 s.
 - At each start, the start-up checks the data partition with `e2fsck`. If it cannot mount the
   partition, it formats the partition.
 
@@ -232,19 +233,89 @@ The device can lose power at any time:
 2. Put the Aura in Maskrom or Loader mode. The LuckFox Aura documents tell how.
 3. Write `update.img` with RKDevTool (Windows) or `upgrade_tool` (Linux), as for a LuckFox image.
 
-The image starts in slot A.
+The image starts in slot A. For a login over SSH, give the device your key
+([section Access over the network](#access-over-the-network)). The bridge needs no login.
+
+`update.img` also has a new data partition, so this install removes the SSH keys, the config and the Wi-Fi settings of the
+device.
 
 ## Update
 
-Copy the bundle to the device, then install it:
+The device finds, installs and tests a new version by itself
+([ADR-GMB2](../../decisions/entries/GMB2-the-aura-installs-its-own-updates.md)). It looks 10 minutes after its start and
+then each day. It installs an update when no receiver had control of the bridge for 30 minutes. The new version must
+send frames from the same cameras. If it does not do this in 5 minutes, the device goes back to the old version, and it
+does not try that build again.
+
+On the device:
+
+| Command | Result |
+|---|---|
+| `skellyvision-update status` | Shows the version, the state and the last failure |
+| `skellyvision-update now` | Looks now and installs at once, but not while a receiver has control. It also tries a failed build again. |
+| `touch /userdata/update/off` | Turns the automatic updates off. Delete the file to turn them on. |
+| `echo https://<address> >/userdata/update/source` | Gets the updates from a web address with the files `update.json` and `bundle.raucb`. Delete the file to use the source of the image. |
+
+The log is in `/var/log/messages`.
+
+### Updates from your computer
+
+The source of the image is `local`: a computer on the same network, or on the direct cable. Each local build has the
+files that a device needs.
+
+1. Build the image ([section Build on Windows](#build-on-windows)).
+2. Permit port 8477 in the firewall of the computer. On Windows, run these commands one time in PowerShell as
+   administrator. They permit only devices of the same network:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "SkellyVision updates (TCP)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8477 -RemoteAddress LocalSubnet
+   New-NetFirewallRule -DisplayName "SkellyVision updates (UDP)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 8477 -RemoteAddress LocalSubnet
+   ```
+
+3. In the repository, run `uv run --no-sync python tools/serve_updates.py`. It gives the newest build of `aura-out` to
+   each device that asks, and no other file.
+
+Do not stop the server until the device has the new version and `skellyvision-update status` shows no trial. The device
+takes only a bundle that the key of its image signed.
+
+### Update by hand
+
+A device with no update service needs this step one time. This way has no trial. Copy the bundle to the device, then
+install it:
 
 ```sh
 rauc install /userdata/gige-bridge-<label>-luckfox-aura-emmc.raucb
 reboot
 ```
 
-`rauc status` shows the slots and the slot that is in use. A service that gets new bundles from the
-GitHub releases is open work.
+`rauc status` shows the slots and the slot that is in use.
+
+## Access over the network
+
+- SSH takes a key only, also on a device with an older `sshd_config`. The image has no key, so a new device takes no SSH
+  login.
+- adb works over the USB-C cable only. It has no password.
+
+To give the device your key, on your computer:
+
+1. Install adb, the program of Google for the USB-C cable. On Windows: `winget install --id Google.PlatformTools` (8 MB).
+   Then open a new terminal.
+2. Connect the USB-C cable, and wait until the device started.
+3. In the repository, run this command with your public key:
+
+   ```sh
+   uv run --no-sync python tools/add_ssh_key.py ~/.ssh/id_ed25519.pub
+   ```
+
+The key is in `/userdata/etc/ssh/authorized_keys`. An update keeps it. After a first install or when the key is lost, run the
+command again.
+
+A first install also gives the device a new host key. Then `ssh` shows `REMOTE HOST IDENTIFICATION HAS CHANGED`. This is
+normal after a first install only. Remove the old host key, then connect again:
+
+```sh
+ssh-keygen -R <address of the device>
+```
 
 ## Signing key
 
@@ -280,7 +351,7 @@ The CI build does not test the image on an Aura. Check these items on the first 
 
 - The device boots from slot A, and `rauc status` shows A as booted and good.
 - `rauc install` of a bundle, then a reboot, boots slot B.
-- A slot that does not start falls back to the other slot after 7 boots.
+- A slot that does not start falls back to the other slot after 6 starts.
 - The LuckFox start-up scripts do not write to the read-only root file system.
 - `/dev/watchdog` is there. After `kill -9` of the process in `/run/watchdog.pid`, the board starts again
   in less than a minute. After `halt`, it stays stopped.
@@ -293,4 +364,9 @@ The CI build does not test the image on an Aura. Check these items on the first 
   again by itself.
 - With the firmware in `/userdata/firmware`, `iw dev wlan0 scan` finds networks.
 - SSH works, and its host keys stay the same after an update.
-- The root password is the LuckFox default. Set a new one before the devices go out.
+- The root password is the LuckFox default. SSH does not take it.
+- `ssh -o PubkeyAuthentication=no` gets no password question. `adb connect <address>` gets no answer, and adb over the
+  USB-C cable works. `iptables -S INPUT` shows the rule for port 5555.
+- A new build comes to the device by itself, and `skellyvision-update status` shows no trial after it.
+- A build whose bridge does not start goes back to the old version. `skellyvision-update status` shows the failure.
+- `skellyvision-update now` installs nothing while a receiver has control.

@@ -12,7 +12,7 @@ needs:
   the kernel fragment, and their device tree files, which the board DTS includes at its end;
 - the lines of `images/luckfox-aura/buildroot.config` at the end of the LuckFox Buildroot defconfig;
 - the last overlay of the SDK, with the files of the LuckFox overlays, the files of
-  `images/luckfox-aura/overlay`, the `gige-bridge` program, the RAUC keyring and the release label.
+  `images/luckfox-aura/overlay`, the `gige-bridge` program, the RAUC keyring, the release label and the build time.
   The SDK copies it in each build, after the packaging step that writes some files itself, for
   example `S21appinit`. It is one folder, because the SDK skips `RK_POST_OVERLAY` when it has more
   than one name;
@@ -230,10 +230,10 @@ def append_block(
 
 
 def stage_overlay(
-    overlays: Path, names: str, ours: Path, bridge: Path, keyring: Path, label: str
+    overlays: Path, names: str, ours: Path, bridge: Path, keyring: Path, label: str, build: str
 ) -> None:
     """Make the one overlay that the SDK copies last: the LuckFox overlays, then `ours`, the
-    program, the keyring and the release label."""
+    program, the keyring, the release label and the build time."""
     sources = [overlays / name for name in names.split()]
     for source in sources:
         if not source.is_dir():
@@ -248,7 +248,7 @@ def stage_overlay(
     shutil.copyfile(bridge, program)
     program.chmod(0o755)
     shutil.copyfile(keyring, dest / "etc" / "rauc" / "keyring.pem")
-    (dest / "etc" / "skellyvision-release").write_text(label + "\n")
+    (dest / "etc" / "skellyvision-release").write_text(f"{label}\n{build}\n")
 
 
 def _defconfig_paths(sdk: Path, name: str) -> list[Path]:
@@ -314,6 +314,7 @@ def prepare(
     bridge: Path,
     keyring: Path,
     label: str,
+    build: str,
     base_name: str,
     kernel_parts: Path = Path("kernel"),
 ) -> Path:
@@ -338,6 +339,7 @@ def prepare(
         bridge,
         keyring,
         label,
+        build,
     )
     make_root_the_owner(sdk / SQUASHFS_SCRIPT)
 
@@ -392,6 +394,9 @@ def main(argv: list[str] | None = None) -> int:
         "--label", required=True, help="the release label, for example 0.1.0+gabc1234"
     )
     parser.add_argument(
+        "--build-time", required=True, help="for example 20261229T201500Z, in UTC"
+    )
+    parser.add_argument(
         "--base-config",
         required=True,
         help="the file name of the LuckFox BoardConfig to start from",
@@ -404,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
             args.bridge,
             args.keyring,
             args.label,
+            args.build_time,
             args.base_config,
             args.kernel_parts,
         )

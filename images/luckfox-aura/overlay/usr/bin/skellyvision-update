@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+"""Finds, installs and tests the updates of a SkellyVision device.
+
+Usage: skellyvision-update status|now|run
+
+- status  shows the version, the source of the updates and the last failure.
+- now     looks for an update now, and installs it at once. It does not wait for 30 minutes with no
+          receiver, and it tries a build again that failed. It never interrupts a receiver.
+- run     is the service. S99skellyvision-update starts it.
+
+The service looks 10 minutes after the start and then each day. After an error it looks each hour. It
+installs an update when no receiver had control of the bridge for 30 minutes.
+
+The source has two files: update.json and bundle.raucb. The file /userdata/update/source holds a web
+address, or `local`. With `local`, the device asks with a broadcast, and tools/serve_updates.py on a
+computer of the same network answers. The source is not trusted: the signature of the bundle is.
+
+A new version is on trial until the cameras that sent frames before the update send frames again, and
+the source of the updates answers. S98rauc-mark-good does not mark it good. When the cameras do not
+come back in 5 minutes, the device goes back to the old version. When this program does not get that
+far, S03watchdog resets the board, and U-Boot goes back after 6 starts.
+
+Files in /userdata/update:
+- source    the source of the updates, when it is not the source of the image
+- off       when this file is there, the device does not look for updates by itself
+- trial     the update that is on trial
+- failed    the builds that failed, one on each line. The device does not try them again by itself.
+- failure   the last failure, in words
+"""
+
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+import re
+import select
+import shlex
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+import tomllib
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(os.environ.get("SKELLYVISION_ROOT", "/"))  # For tests.
+DATA = ROOT / "userdata/update"
+OFF, TRIAL, FAILED, FAILURE = (DATA / n for n in ("off", "trial", "failed", "failure"))
+BUNDLE = DATA / "bundle.raucb"
+SOURCES = (DATA / "source", ROOT / "usr/share/skellyvision-update/source")
+CONFIGS = (ROOT / "userdata/bridge.toml", ROOT / "usr/share/gige-bridge/default.toml")
+RELEASE = ROOT / "etc/skellyvision-release"
+STARTED = ROOT / "run/start-up-done"  # S03watchdog resets the board when it is not there in time.
+STATE = ROOT / "run/skellyvision-update.state"
+NOW = ROOT / "run/skellyvision-update.now"
+BRIDGE_SCRIPT = str(ROOT / "etc/init.d/S60gige-bridge")
+
+POLL = 10
+FIRST_LOOK, DAY, HOUR = 600, 86400, 3600
+IDLE = 1800  # No receiver for this time before an install.
+CAMERA_LIMIT = 300  # The time for the cameras to come back after an update.
+MAX_BUNDLE = 1 << 30
+SPARE = 50 << 20  # Free space that a download leaves.
+
+PORT = 8477
+QUESTION, ANSWER = b"skellyvision-update?", b"skellyvision-update!"
+
+VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?(?:\+[0-9A-Za-z.-]+)?")
+BUILD = re.compile(r"\d{8}T\d{6}Z")
+
+
+class UpdateError(Exception):
+    """The update is bad. The device does not try it again by itself."""
+
+
+class Busy(Exception):
+    """A receiver has control of the bridge."""
+
+
+# What a bad network, a bad source or a bridge that does not run can cause.
+ERRORS = (OSError, ValueError, KeyError, TypeError, http.client.HTTPException)
+
+
+def say(text):
+    """Write to the log, and keep the text for `status`."""
+    print(text, flush=True)
+    STATE.write_text(text + "\n")
+
+
+def read(path):
+    try:
+        return path.read_text(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def write(path, text):
+    """Replace a file in one step, so that a power loss leaves the old or the new contents."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_name(path.name + ".new")
+    with new.open("w") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    new.replace(path)
+    if hasattr(os, "sync"):
+        os.sync()
+
+
+def call(*command, timeout=60):
+    """Run a program. Return its exit code and its output."""
+    # The MPP library of LuckFox can be in /oem/usr/lib, as in S60gige-bridge.
+    env = {**os.environ, "LD_LIBRARY_PATH": "/oem/usr/lib"}
+    try:
+        done = subprocess.run(
+            command, env=env, timeout=timeout, text=True, errors="replace",
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, str(error)
+    return done.returncode, done.stdout
+
+
+# Versions
+
+
+def order(update):
+    """The sort key of an update: the version number, then the build time."""
+    version, build = update
+    match = VERSION.fullmatch(version)
+    if not match or not (build == "" or BUILD.fullmatch(build)):
+        raise ValueError(f"bad version or build time: {version!r} {build!r}")
+    major, minor, patch, stage, number = match.groups()
+    # alpha, beta and rc are before the release, and in the sequence of the alphabet.
+    return int(major), int(minor), int(patch), stage or "z", int(number or 0), build
+
+
+def installed():
+    """The label and the build time of the running image."""
+    label, _, build = read(RELEASE).partition("\n")
+    return label, build
+
+
+def name(update):
+    return " ".join(update)
+
+
+# The bridge, over GVCP
+
+
+class Bridge:
+    CCP, CONTROL, ACCESS_DENIED = 0x0A00, 2, 0x8006
+    SOURCE_COUNT, SOURCE_BASE, SOURCE_STRIDE = 0x10040, 0x20000, 0x1000
+    CAMERA_STATUS, FRAMES_SENT_LOW = 0x3C, 0x4C
+    READY = (1, 2)  # Ready, Streaming
+
+    def __init__(self):
+        config = next((c for c in CONFIGS if c.is_file()), None)
+        try:
+            values = tomllib.loads(config.read_text()) if config else {}
+        except (OSError, ValueError):
+            values = {}
+        host, port = values.get("gvcp_bind"), values.get("gvcp_port")
+        # The bridge ignores a bad value too, and uses the default.
+        try:
+            host = str(ipaddress.IPv4Address(str(host)))
+        except ValueError:
+            host = "0.0.0.0"
+        if type(port) is not int or not 0 < port < 65536:
+            port = 3956
+        self.address = ("127.0.0.1" if host == "0.0.0.0" else host, port)
+        self.id = 0
+
+    def ask(self, command, *words):
+        """Send a register command. Return the status and the payload of the answer."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(1)
+            sock.connect(self.address)
+            for _ in range(3):
+                self.id = self.id % 0xFFFF + 1
+                data = struct.pack(f">{len(words)}I", *words)
+                sock.send(struct.pack(">BBHHH", 0x42, 1, command, len(data), self.id) + data)
+                try:
+                    answer = sock.recv(1024)
+                except TimeoutError:
+                    continue
+                status, ack, _, number = struct.unpack(">HHHH", answer[:8])
+                if (ack, number) == (command + 1, self.id):
+                    return status, answer[8:]
+        raise TimeoutError("the bridge does not answer")
+
+    def register(self, address):
+        status, data = self.ask(0x80, address)
+        if status:
+            raise Busy if status == self.ACCESS_DENIED else OSError(f"GVCP status {status:#x}")
+        return struct.unpack(">I", data[:4])[0]
+
+    def controlled(self):
+        """Whether a receiver has control. A bridge that does not answer has no receiver."""
+        try:
+            return self.register(self.CCP) != 0
+        except Busy:
+            return True
+        except OSError:
+            return False
+
+    def take(self):
+        """Take control, so that no receiver can take it. The bridge gives it to one program only."""
+        if self.ask(0x82, self.CCP, self.CONTROL)[0]:
+            raise Busy
+
+    def camera_register(self, channel, offset):
+        return self.register(self.SOURCE_BASE + channel * self.SOURCE_STRIDE + offset)
+
+    def sent_frames(self, channels):
+        """Whether each channel sent frames since the start of the bridge, to any receiver."""
+        return all(self.camera_register(i, self.FRAMES_SENT_LOW) for i in channels)
+
+    def cameras(self):
+        """Return the channels that send frames. This takes control for some seconds."""
+        ready = [
+            i
+            for i in range(self.register(self.SOURCE_COUNT))
+            if self.camera_register(i, self.CAMERA_STATUS) in self.READY
+        ]
+        if not ready:
+            return []
+        code, output = call(
+            *["gige-bridge", "rx", "--device", "{}:{}".format(*self.address), "--seconds", "5"],
+            *["--sources", ",".join(map(str, ready))],
+        )
+        for line in reversed(output.splitlines()):
+            if line.startswith("{") and "summary" in (summary := json.loads(line)):
+                return [s["stream"] for s in summary["streams"] if s["frames"]]
+        if self.controlled():
+            raise Busy
+        print(f"gige-bridge rx failed with code {code}: {output[-500:]}", flush=True)
+        return []
+
+
+# The source of the updates
+
+
+def broadcast_targets():
+    """Each network interface with the broadcast address."""
+    return [(name, "255.255.255.255") for _, name in socket.if_nameindex() if name != "lo"]
+
+
+def find_computer():
+    """Ask on each interface for a computer with updates. Return its web address."""
+    socks = {}
+    try:
+        for interface, address in broadcast_targets():
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            socks[sock] = address
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            if interface:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode())
+        for _ in range(3):
+            for sock, address in socks.items():
+                try:
+                    sock.sendto(QUESTION, (address, PORT))
+                except OSError:
+                    continue  # The interface has no address.
+            for sock in select.select(list(socks), [], [], 1)[0]:
+                answer, (host, _) = sock.recvfrom(64)
+                if answer == ANSWER:
+                    return f"http://{host}:{PORT}"
+    finally:
+        for sock in socks:
+            sock.close()
+    raise OSError("no computer on the network has updates")
+
+
+def source():
+    return next(filter(None, map(read, SOURCES)), "local")
+
+
+def look():
+    """Return the web address, the update and the SHA-256 and the size of the bundle."""
+    base = find_computer() if source() == "local" else source().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        raise OSError(f"bad source {base!r}")
+    with urllib.request.urlopen(f"{base}/update.json", timeout=20) as answer:
+        offer = json.loads(answer.read(10000))
+    update = (str(offer["version"]), str(offer["build"]))
+    order(update)
+    return base, update, str(offer["sha256"]), int(offer["size"])
+
+
+def download(base, sha256, size, bridge):
+    """Put the bundle in BUNDLE. Stop when a receiver takes control: the network is then its own."""
+    # shortcut: a stopped download starts again from zero, use Range when a source is slow.
+    BUNDLE.unlink(missing_ok=True)
+    if not 0 < size <= MAX_BUNDLE:
+        raise OSError(f"bad size {size}")
+    if shutil.disk_usage(DATA).free < size + SPARE:
+        raise OSError(f"no space for {size >> 20} MB on /userdata")
+    digest, left = hashlib.sha256(), size
+    try:
+        with (
+            urllib.request.urlopen(f"{base}/bundle.raucb", timeout=20) as answer,
+            BUNDLE.open("wb") as file,
+        ):
+            while left and (data := answer.read(min(left, 1 << 22))):
+                file.write(data)
+                digest.update(data)
+                left -= len(data)
+                if bridge.controlled():
+                    raise Busy
+        if left or digest.hexdigest() != sha256:
+            raise OSError("the download is not complete, or it is not the file of update.json")
+    except BaseException:
+        BUNDLE.unlink(missing_ok=True)
+        raise
+
+
+def check_signature(update):
+    """RAUC checks the signature. The version and the build time in the bundle are signed too."""
+    code, output = call("rauc", "info", "--output-format=shell", str(BUNDLE), timeout=300)
+    if code:
+        raise UpdateError(f"RAUC refuses the bundle: {output[-500:]}")
+    values = dict(w.split("=", 1) for w in shlex.split(output) if "=" in w)
+    signed = (values.get("RAUC_MF_VERSION", ""), values.get("RAUC_MF_BUILD", ""))
+    if signed != update:
+        raise UpdateError(f"the bundle is {name(signed)}, not {name(update)}")
+
+
+# Install and trial
+
+
+def failed(update, reason):
+    """Record that a build failed."""
+    lines = [line for line in read(FAILED).splitlines() if line != name(update)]
+    write(FAILED, "\n".join([*lines, name(update)]) + "\n")
+    text = f"The update to {name(update)} failed: {reason}"
+    write(FAILURE, text + "\n")
+    say(text)
+
+
+def restart():
+    call("reboot")
+    time.sleep(120)
+    call("reboot", "-f")
+    time.sleep(120)
+    raise OSError("the device does not restart")
+
+
+def install(update, bridge):
+    """Write the bundle to the other slot and restart into it. Raise Busy when a receiver has
+    control."""
+    trial = {"update": update, "bridge": True, "cameras": [], "installed": False}
+    try:
+        trial["cameras"] = bridge.cameras()
+        bridge.take()
+    except OSError:
+        trial["bridge"] = False  # It did not work before, so the update need not repair it.
+    say(f"Install {name(update)}. Channels with frames: {trial['cameras']}")
+    # This is before the install. RAUC selects the new slot, and a power loss can come after that.
+    write(TRIAL, json.dumps(trial))
+    call(BRIDGE_SCRIPT, "stop")
+    try:
+        start = time.monotonic()
+        code, output = call("rauc", "install", str(BUNDLE), timeout=1800)
+        BUNDLE.unlink(missing_ok=True)
+        if code:
+            TRIAL.unlink()
+            raise UpdateError(f"RAUC cannot install it: {output[-500:]}")
+        write(TRIAL, json.dumps({**trial, "installed": True}))
+    except BaseException:
+        call(BRIDGE_SCRIPT, "start")
+        raise
+    say(f"Installed {name(update)} in {time.monotonic() - start:.0f} s. The device restarts")
+    restart()
+
+
+def mark_good():
+    code, output = call("rauc", "status", "mark-good", "booted")
+    if code:
+        raise OSError(f"cannot mark the slot good: {output[-500:]}")
+
+
+def works(trial, bridge):
+    """Whether all that worked before the update works now."""
+    try:
+        if bridge.controlled():
+            if bridge.sent_frames(trial["cameras"]):
+                return True
+            raise Busy
+        return set(trial["cameras"]) <= set(bridge.cameras())
+    except OSError:
+        return not trial["bridge"]
+
+
+def settle_trial(bridge):
+    """End the trial of an update: keep this version, or go back to the old one."""
+    if not TRIAL.exists():
+        return
+    try:
+        trial = json.loads(read(TRIAL))
+        update = tuple(trial["update"])
+    except (ValueError, KeyError, TypeError):
+        trial, update = {}, None
+    if update != installed():
+        # The device runs the old version. With no complete install, the supply went off during it.
+        if trial.get("installed"):
+            failed(update, trial.get("reason", "the new version did not complete its start-up"))
+        TRIAL.unlink()
+        try:
+            mark_good()
+        except OSError as error:
+            say(str(error))  # The old version was good before, so U-Boot starts it again.
+        return
+    say(f"{name(update)} is on trial")
+    limit = time.monotonic() + CAMERA_LIMIT
+    while True:
+        try:
+            if works(trial, bridge):
+                break
+        except Busy:
+            STARTED.touch()  # A receiver has control, so the bridge works. Wait for it to end.
+            limit = time.monotonic() + CAMERA_LIMIT
+        if time.monotonic() > limit:
+            say("The cameras did not come back. The device goes back to the old version")
+            write(TRIAL, json.dumps({**trial, "reason": "the cameras did not send frames again"}))
+            call("rauc", "status", "mark-bad", "booted")
+            restart()
+        time.sleep(POLL)
+    STARTED.touch()
+    say(f"{name(update)} works. The trial ends when the source of the updates answers")
+    while True:
+        try:
+            look()
+            break
+        except ERRORS:
+            time.sleep(60)
+    mark_good()
+    TRIAL.unlink()
+    FAILURE.unlink(missing_ok=True)
+    say(f"Updated to {name(update)}")
+
+
+def fetch(asked, bridge):
+    """Look for an update and download it. Return it, or None."""
+    if bridge.controlled():
+        raise Busy
+    base, update, sha256, size = look()
+    if order(update) <= order(installed()):
+        say(f"No update: the source has {name(update)}")
+        return None
+    if not asked and name(update) in read(FAILED).splitlines():
+        say(f"No update: {name(update)} failed before")
+        return None
+    say(f"Download {name(update)}")
+    download(base, sha256, size, bridge)
+    try:
+        check_signature(update)
+    except UpdateError as error:
+        BUNDLE.unlink()
+        failed(update, error)
+        return None
+    return update
+
+
+def run():
+    """The service."""
+    DATA.mkdir(parents=True, exist_ok=True)
+    NOW.unlink(missing_ok=True)
+    BUNDLE.unlink(missing_ok=True)
+    bridge = Bridge()
+    settle_trial(bridge)
+    STARTED.touch()
+    say("Wait for the time to look for an update")
+    idle_since = time.monotonic()
+    next_look = idle_since + FIRST_LOOK
+    ready = None  # A bundle that waits for a time with no receiver.
+    while True:
+        time.sleep(POLL)
+        now = time.monotonic()
+        if bridge.controlled():
+            idle_since = now
+        asked = NOW.exists()
+        NOW.unlink(missing_ok=True)
+        if not asked and OFF.exists():
+            continue
+        try:
+            if asked or now >= next_look:
+                ready = fetch(asked, bridge)
+                next_look = now + DAY
+                if ready and not asked:
+                    say(f"{name(ready)} waits for {IDLE // 60} minutes with no receiver")
+            if ready and (asked or now - idle_since >= IDLE):
+                install(ready, bridge)
+        except Busy:
+            if asked:
+                say("A receiver has control of the bridge. Stop it, and try again")
+        except UpdateError as error:
+            failed(ready, error)
+            ready = None
+        except ERRORS as error:
+            say(f"Cannot get an update: {error}")
+            next_look = now + HOUR
+
+
+def status():
+    print(f"Version:   {name(installed())}")
+    print(f"Source:    {source()}")
+    print(f"Automatic: {'off' if OFF.exists() else 'on'}")
+    print(f"On trial:  {'yes' if TRIAL.exists() else 'no'}")
+    print(f"State:     {read(STATE) or 'the service does not run'}")
+    if text := read(FAILURE):
+        print(text)
+
+
+def main(arguments):
+    if arguments == ["run"]:
+        run()
+    elif arguments == ["status"]:
+        status()
+    elif arguments == ["now"]:
+        NOW.touch()
+        print("The service looks for an update. See: skellyvision-update status")
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

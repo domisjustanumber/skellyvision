@@ -32,6 +32,7 @@ These entries are `accepted`.
 | [4W2G](entries/4W2G-a-new-aura-streams-with-no-login.md) | A new Aura streams with a default config in the image; two channels are for the CSI connectors and two take a USB camera on any port | accepted |
 | [QVN7](entries/QVN7-the-user-adds-the-parts-with-no-licence.md) | The Aura image holds only the parts on a list, each with a licence; the user can add the Wi-Fi firmware; the archives hold the licence texts | accepted |
 | [ZQB8](entries/ZQB8-ptp-as-an-option-next-to-the-timestamp-latch.md) | PTP is an option next to the timestamp latch, off by default; an Aura can be the PTP master; the latch always runs | accepted |
+| [GMB2](entries/GMB2-the-aura-installs-its-own-updates.md) | The Aura finds, installs and tests its own updates, and goes back when the cameras stop; SSH takes a key only | accepted |
 | [XH7J](entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md) | The Aura image sets the receive delay of its Ethernet driver to 33 µs; the latch then agrees with PTP to 4 µs, not 84 µs | accepted |
 | [Y0SC](entries/Y0SC-ci-builds-the-aura-image-with-the-local-tool.md) | CI builds the LuckFox Aura image with `tools/build_aura_image.py`, the tool of a local build; a change of a tool of the build starts the job | accepted |
 

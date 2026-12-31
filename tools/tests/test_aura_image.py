@@ -153,7 +153,7 @@ def _prepare(tmp_path: Path, certificate: str, label: str) -> Path:
     bridge.write_bytes(b"\x7fELF")
     keyring.write_text(certificate)
     return ai.prepare(
-        tmp_path / "sdk", IMAGE_DIR, bridge, keyring, label, BASE_NAME, KERNEL_PARTS
+        tmp_path / "sdk", IMAGE_DIR, bridge, keyring, label, "20261229T201500Z", BASE_NAME, KERNEL_PARTS
     )
 
 
@@ -200,7 +200,7 @@ def test_the_last_overlay_has_the_files_of_this_build(tmp_path: Path) -> None:
         overlay = board.parent / "overlay" / ai.POST_OVERLAY
         ring = overlay / "etc" / "rauc" / "keyring.pem"
         assert ring.read_text() == f"certificate of the {build} build"
-        assert (overlay / "etc" / "skellyvision-release").read_text() == f"{build}\n"
+        assert (overlay / "etc" / "skellyvision-release").read_text() == f"{build}\n20261229T201500Z\n"
         assert (overlay / "usr" / "bin" / "gige-bridge").read_bytes() == b"\x7fELF"
         assert os.access(overlay / "usr" / "bin" / "gige-bridge", os.X_OK)
         script = "etc/init.d/S21appinit"
@@ -217,7 +217,7 @@ def test_the_last_overlay_has_the_files_of_this_build(tmp_path: Path) -> None:
 def test_a_missing_luckfox_overlay_stops_the_tool(tmp_path: Path) -> None:
     with pytest.raises(ai.PrepareError, match="overlay-gone"):
         ai.stage_overlay(
-            tmp_path, "overlay-gone", IMAGE_DIR / "overlay", tmp_path, tmp_path, "x"
+            tmp_path, "overlay-gone", IMAGE_DIR / "overlay", tmp_path, tmp_path, "x", "y"
         )
 
 
@@ -634,6 +634,7 @@ def _watchdog(shell: list[str], action: str, tmp_path: Path, uptime: int) -> Non
         "WATCHDOG_UPTIME": str(tmp_path / "uptime"),
         "WATCHDOG_PIDFILE": str(tmp_path / "pid"),
         "WATCHDOG_INTERVAL": "0.05",
+        "WATCHDOG_TRIAL": str(tmp_path / "trial"),
     }
     subprocess.run([*shell, str(WATCHDOG_SCRIPT), action], env=env, check=True, timeout=10)
 
@@ -674,9 +675,58 @@ def test_watchdog_is_not_fed_after_the_limit_of_the_start_up(
     assert b"V" not in _fed(tmp_path)
 
 
+@pytest.mark.usefixtures("ends_loop")
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_the_limit_is_longer_while_an_update_is_on_trial(shell: list[str], tmp_path: Path) -> None:
+    (tmp_path / "trial").touch()
+    _watchdog(shell, "start", tmp_path, uptime=599)
+    _wait_for(lambda: len(_fed(tmp_path)) >= 4)
+    (tmp_path / "new").write_text("600.00 10.00\n")
+    (tmp_path / "new").replace(tmp_path / "uptime")
+    time.sleep(0.3)
+    fed = _fed(tmp_path)
+    time.sleep(0.5)
+    assert _fed(tmp_path) == fed
+
+
+@pytest.mark.parametrize("on_trial", [False, True])
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_an_update_on_trial_is_not_marked_good(
+    shell: list[str], tmp_path: Path, on_trial: bool
+) -> None:
+    trial, done, calls = tmp_path / "trial", tmp_path / "done", tmp_path / "calls"
+    if on_trial:
+        trial.touch()
+    rauc = tmp_path / "rauc"
+    rauc.write_text(f'#!/bin/sh\necho "$@" >>"{calls}"\n')
+    rauc.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "START_UP_TRIAL": str(trial),
+        "START_UP_DONE": str(done),
+    }
+    script = INIT_DIR / "S98rauc-mark-good"
+    subprocess.run([*shell, str(script), "start"], env=env, check=True, timeout=10)
+    assert done.exists() == calls.exists() == (not on_trial)
+
+
 def test_the_start_up_tells_the_watchdog_that_it_is_complete() -> None:
     assert ":-/run/start-up-done}" in WATCHDOG_SCRIPT.read_text()
-    assert ": >/run/start-up-done" in (INIT_DIR / "S98rauc-mark-good").read_text()
+    assert ":-/run/start-up-done}" in (INIT_DIR / "S98rauc-mark-good").read_text()
+    update = (IMAGE_DIR / "overlay/usr/bin/skellyvision-update").read_text(encoding="utf-8")
+    assert 'STARTED = ROOT / "run/start-up-done"' in update and 'DATA = ROOT / "userdata/update"' in update
+    for name in ("S03watchdog", "S98rauc-mark-good"):
+        assert ":-/userdata/update/trial}" in (INIT_DIR / name).read_text()
+
+
+def test_the_network_has_no_login_with_a_password() -> None:
+    """adbd has no password. sshd takes its options before the file on /userdata."""
+    rules = (IMAGE_DIR / "overlay/etc/iptables.conf").read_text().splitlines()
+    assert "-A INPUT ! -i lo -p tcp -m tcp --dport 5555 -j DROP" in rules and rules[-1] == "COMMIT"
+    sshd = (INIT_DIR / "S50sshd").read_text()
+    for option in ("PasswordAuthentication=no", "KbdInteractiveAuthentication=no"):
+        assert f"-o {option}" in sshd
 
 
 @pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
