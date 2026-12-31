@@ -8,16 +8,18 @@ work=/mnt/aura
 git config --global --add safe.directory '*'
 rm -rf "$work/repo"
 git clone -q /src "$work/repo"
-# The key is in /out/keys, so that it stays when the volume is deleted.
+# The keys are in /out/keys, so that they stay when the volume is deleted.
 if [ -f /out/keys/key.pem ]; then
 	mkdir -p -m 700 "$work/keys"
+	rm -f "$work"/keys/*.pem
 	cp /out/keys/key.pem /out/keys/cert.pem "$work/keys/"
+	if [ -f /out/keys/root.pem ]; then cp /out/keys/root.pem "$work/keys/"; fi
 	chmod 600 "$work/keys/key.pem"
 fi
 cd "$work/repo"
 python3 tools/build_aura_image.py --work "$work" "$@"
 mkdir -p /out/keys
-[ -f /out/keys/key.pem ] || cp "$work/keys/key.pem" "$work/keys/cert.pem" /out/keys/
+[ -f /out/keys/key.pem ] || cp "$work"/keys/*.pem /out/keys/
 cp -r "$work/out/." /out/
 rm -rf "$work/out"
 echo "The files are in the folder aura-out, next to the repository."

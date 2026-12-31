@@ -1,0 +1,1 @@
+The updates of the LuckFox Aura image have two levels of signing keys. A device trusts a root key that stays offline, so a new signing key needs no change on the devices. To make the keys, run `tools/make_signing_keys.py`

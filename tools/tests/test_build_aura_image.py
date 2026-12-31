@@ -80,7 +80,9 @@ def test_a_change_of_a_tool_of_the_build_starts_the_ci_job() -> None:
     paths = re.search(r"paths=\(([^)]*)\)", WORKFLOW)
     assert paths
     source = Path(bai.__file__).read_text(encoding="utf-8")
-    used = {n for n in re.findall(r"\w+\.py\b", source) if (ROOT / "tools" / n).is_file()}
+    imports = [f"{n}.py" for n in re.findall(r"^(?:from|import) (\w+)", source, re.MULTILINE)]
+    names = re.findall(r"\w+\.py\b", source) + imports
+    used = {n for n in names if (ROOT / "tools" / n).is_file()}
     assert {"build_aura_image.py", "aura_image.py", "check_image_rootfs.py"} <= used
     assert {f"tools/{n}" for n in used} <= set(paths[1].split())
 
