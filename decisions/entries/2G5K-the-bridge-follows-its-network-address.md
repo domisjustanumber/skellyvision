@@ -32,3 +32,9 @@
 Before the change, on 2026-12-31: an Aura on a network switch answered on its DHCP address, and the discovery answer and
 the register of the current address had the link-local address. A receiver stopped with "claim control: timeout" in 2 of
 2 tries.
+
+After the change, on the same day and the same network:
+
+- The discovery answer has the DHCP address, and a receiver gets the three streams.
+- A script took the DHCP address from the interface and gave it a link-local address. Then the old address came back.
+  The bridge started again after each of the two changes.

@@ -48,7 +48,7 @@ These entries wait for a decision of the user. Section is the section or area of
 
 | # | Decision | Section | Status |
 |---|----------|---------|--------|
-| [2G5K](entries/2G5K-the-bridge-follows-its-network-address.md) | The bridge starts again when its network address changes and no application has control | spec section 9 | proposed |
+| [2G5K](entries/2G5K-the-bridge-follows-its-network-address.md) | The bridge starts again when its network address changes and no application has control | none | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).

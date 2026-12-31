@@ -33,3 +33,14 @@ implementation). It is not absorbed: no normative document covers the image of t
   U-Boot and a new partition table, thus a full flash over USB. An update cannot repair a bad U-Boot.
 - **Wait for the next update.** It writes the bad slot and not the good one, so it is safe too. But the device has no
   second version until then.
+
+## Evidence
+
+One test on a LuckFox Aura on 2026-12-31, on a network with a switch and a router. No person gave a command to the device.
+
+1. The Aura got a test version with a bridge that cannot start. It found the version on the network, waited 30 minutes
+   with no receiver, and installed it in slot B.
+2. The cameras sent no frames for 5 minutes. The Aura started the version in slot A again.
+3. After 10 s it copied its version to slot B. The copy and its check took 8 s.
+4. The two system slots were equal in their 10211 blocks of 4096 bytes, and the two boot slots were equal in full.
+5. The Aura then started from the filled slot B. The version was correct, the bridge started, and SSH took the key.
