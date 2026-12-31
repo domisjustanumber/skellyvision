@@ -39,6 +39,7 @@ These entries are `accepted`.
 | [A1P4](entries/A1P4-the-aura-image-has-its-own-kernel-source.md) | The Aura image has the Rockchip kernel with the kernel.org fixes to 6.1.197 and four protections, not the kernel of the SDK | accepted |
 | [Y043](entries/Y043-the-bridge-does-not-run-as-root.md) | On the Aura, the bridge runs as its own user with no rights of root, and writes only in `/userdata/gige-bridge` | accepted |
 | [4VX1](entries/4VX1-the-aura-image-has-mpp-1-1-0.md) | The Aura image has the encoder library MPP 1.1.0 from Rockchip, not 1.0.11 of the SDK | accepted |
+| [D6VP](entries/D6VP-the-aura-fills-a-slot-with-no-good-version.md) | After a failed update, the Aura copies its running version to the other slot, so that it has two good versions again | accepted |
 
 ### Proposed
 

@@ -248,7 +248,8 @@ The device finds, installs and tests a new version by itself
 ([ADR-GMB2](../../decisions/entries/GMB2-the-aura-installs-its-own-updates.md)). It looks 10 minutes after its start and
 then each day. It installs an update when no receiver had control of the bridge for 30 minutes. The new version must
 send frames from the same cameras. If it does not do this in 5 minutes, the device goes back to the old version, and it
-does not try that build again.
+does not try that build again. Then it copies the old version to the other slot, so that it has two good versions again
+([ADR-D6VP](../../decisions/entries/D6VP-the-aura-fills-a-slot-with-no-good-version.md)).
 
 On the device:
 

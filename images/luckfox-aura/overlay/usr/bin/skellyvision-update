@@ -20,6 +20,9 @@ the source of the updates answers. S98rauc-mark-good does not mark it good. When
 come back in 5 minutes, the device goes back to the old version. When this program does not get that
 far, S03watchdog resets the board, and U-Boot goes back after 6 starts.
 
+When the other slot has no good version, for example after a return, the service copies the running
+version to it. So the device has two good versions again.
+
 Files in /userdata/update:
 - source    the source of the updates, when it is not the source of the image
 - off       when this file is there, the device does not look for updates by itself
@@ -57,6 +60,8 @@ STARTED = ROOT / "run/start-up-done"  # S03watchdog resets the board when it is 
 STATE = ROOT / "run/skellyvision-update.state"
 NOW = ROOT / "run/skellyvision-update.now"
 BRIDGE_SCRIPT = str(ROOT / "etc/init.d/S60gige-bridge")
+AB_STATE = str(ROOT / "usr/lib/rauc/rockchip-ab")
+PARTITIONS = ROOT / "dev/block/by-name"
 
 POLL = 10
 FIRST_LOOK, DAY, HOUR = 600, 86400, 3600
@@ -383,6 +388,60 @@ def mark_good():
         raise OSError(f"cannot mark the slot good: {output[-500:]}")
 
 
+def ab_state(*command):
+    """Read or change the A/B state of U-Boot. Return the last line of the output."""
+    code, output = call(AB_STATE, *command)
+    if code:
+        raise OSError(f"rockchip-ab {' '.join(command)}: {output[-500:]}")
+    return (output.splitlines() or [""])[-1]
+
+
+def copy_partition(source, target):
+    """Copy a partition, and read the copy back from the memory chip."""
+    with source.open("rb") as old, target.open("r+b") as new:
+        head = old.read(48)
+        # The root partition is 1.5 GB, and its squashfs is much smaller. Its header has the size.
+        size = struct.unpack("<Q", head[40:])[0] if head[:4] == b"hsqs" else old.seek(0, 2)
+        size = -(-size // 4096) * 4096
+
+        def blocks(file):
+            file.seek(0)
+            for start in range(0, size, 1 << 22):
+                yield file.read(min(1 << 22, size - start))
+
+        written, read_back = hashlib.sha256(), hashlib.sha256()
+        for block in blocks(old):
+            written.update(block)
+            new.write(block)
+        new.flush()
+        os.fsync(new.fileno())
+        if hasattr(os, "posix_fadvise"):  # The next read must come from the chip, not from memory.
+            os.posix_fadvise(new.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        for block in blocks(new):
+            read_back.update(block)
+        if written.digest() != read_back.digest():
+            raise OSError(f"the copy in {target.name} is not equal to {source.name}")
+
+
+def refill():
+    """Copy the running version to the other slot, when that slot has no good version."""
+    running = ab_state("get-current")
+    other = "B" if running == "A" else "A"
+    # A slot that a person filled with `rauc install` is the primary slot until the next start.
+    if ab_state("get-primary") != running or ab_state("get-state", other) == "good":
+        return
+    say(f"Slot {other} has no good version. Copy the running version to it")
+    for part in ("boot", "system"):
+        copy_partition(
+            PARTITIONS / f"{part}_{running.lower()}", PARTITIONS / f"{part}_{other.lower()}"
+        )
+    # A power loss between these steps does no harm: the two slots have the same version.
+    for slot in (other, running):
+        ab_state("set-primary", slot)
+        ab_state("set-state", slot, "good")
+    say(f"Slot {other} has the running version")
+
+
 def works(trial, bridge):
     """Whether all that worked before the update works now."""
     try:
@@ -477,11 +536,18 @@ def run():
     idle_since = time.monotonic()
     next_look = idle_since + FIRST_LOOK
     ready = None  # A bundle that waits for a time with no receiver.
+    checked = False  # Whether the other slot has a good version. A copy waits for a receiver to end.
     while True:
         time.sleep(POLL)
         now = time.monotonic()
         if bridge.controlled():
             idle_since = now
+        elif not checked:
+            checked = True
+            try:
+                refill()
+            except OSError as error:
+                say(f"Cannot fill the other slot: {error}")
         asked = NOW.exists()
         NOW.unlink(missing_ok=True)
         if not asked and OFF.exists():

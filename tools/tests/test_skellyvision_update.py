@@ -105,6 +105,7 @@ def up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
 
     module.real_look, module.real_download = module.look, module.download
     module.look, module.download = look, download
+    module.real_refill, module.refill = module.refill, lambda: None
     return module
 
 
@@ -305,6 +306,95 @@ def test_a_bridge_that_did_not_work_before_does_not_stop_an_update(up: types.Mod
     up.RELEASE.write_text("\n".join(NEW) + "\n")
     up.settle_trial(up.bridge)
     assert up.rauc.calls[-1] == "rauc status mark-good booted"
+
+
+# The other slot
+
+
+class AbState:
+    """The A/B state of U-Boot: the priority and the state of each slot."""
+
+    def __init__(self, module: types.ModuleType, running: str, **states: str) -> None:
+        self.running, self.primary, self.states = running, running, states
+        self.partitions = module.PARTITIONS
+        self.partitions.mkdir(parents=True)
+        squashfs = b"hsqs" + bytes(36) + struct.pack("<Q", 5000) + b"r" * 5000
+        for slot in "ab":
+            good = slot == running.lower()
+            (self.partitions / f"boot_{slot}").write_bytes((b"k" if good else b"x") * 9000)
+            (self.partitions / f"system_{slot}").write_bytes(
+                squashfs.ljust(20000, b"\0") if good else b"x" * 20000
+            )
+
+    def __call__(self, program: str, command: str, slot: str = "", state: str = "") -> tuple:
+        assert Path(program).name == "rockchip-ab"
+        if command == "get-current":
+            return 0, f"{self.running}\n"
+        if command == "get-primary":
+            return 0, f"a warning\n{self.primary}\n"
+        if command == "get-state":
+            return 0, f"{self.states[slot]}\n"
+        if command == "set-primary":
+            self.primary, self.states[slot] = slot, "bad"
+        else:
+            self.states[slot] = state
+        return 0, ""
+
+
+@pytest.mark.parametrize(("running", "other"), ["AB", "BA"])
+def test_a_slot_with_no_good_version_gets_the_running_one(
+    up: types.ModuleType, running: str, other: str
+) -> None:
+    up.call = ab = AbState(up, running, **{running: "good", other: "bad"})
+    up.real_refill()
+    old, new = (ab.partitions / f"system_{slot.lower()}" for slot in (running, other))
+    # The size in the squashfs header is 5000 bytes, thus two blocks of 4096.
+    assert new.read_bytes() == old.read_bytes()[:8192] + b"x" * (20000 - 8192)
+    boot = [(ab.partitions / f"boot_{slot}").read_bytes() for slot in "ab"]
+    assert boot[0][:9000] == boot[1][:9000] == b"k" * 9000
+    assert ab.primary == running and ab.states == {"A": "good", "B": "good"}
+
+
+@pytest.mark.parametrize(("primary", "state"), [("A", "good"), ("B", "bad")])
+def test_a_good_slot_and_a_manual_install_stay(
+    up: types.ModuleType, primary: str, state: str
+) -> None:
+    up.call = ab = AbState(up, "A", A="good", B=state)
+    ab.primary = primary
+    up.real_refill()
+    assert (ab.partitions / "boot_b").read_bytes() == b"x" * 9000 and ab.states["B"] == state
+
+
+def test_a_copy_that_is_not_equal_is_not_marked_good(
+    up: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    up.call = ab = AbState(up, "A", A="good", B="bad")
+
+    def fsync(_: int) -> None:  # The memory chip changes a byte.
+        with (ab.partitions / "boot_b").open("r+b") as file:
+            file.write(b"!")
+
+    monkeypatch.setattr(up.os, "fsync", fsync)
+    with pytest.raises(OSError, match="not equal"):
+        up.real_refill()
+    assert ab.states["B"] == "bad" and ab.primary == "A"
+
+
+def test_the_copy_waits_for_a_receiver_and_an_error_does_not_stop_the_service(
+    up: types.ModuleType,
+) -> None:
+    copies = []
+
+    def refill() -> None:
+        copies.append(up.now)
+        raise OSError("no such slot")
+
+    def each() -> None:
+        up.bridge.receiver = up.now < 500
+
+    up.refill, up.offer, up.bridge.receiver = refill, OLD, True
+    _run_until(up, 90000, each)
+    assert copies == [500]
 
 
 # The network: servers of this test only, on ports of the system
