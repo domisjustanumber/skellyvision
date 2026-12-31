@@ -300,6 +300,21 @@ def test_backend_empty_misc_reads_as_the_uboot_default(misc: Misc) -> None:
     assert result.stdout.strip() == "A"
 
 
+@pytest.mark.parametrize(
+    ("option", "slot"),
+    [("android_slotsufix=_a", "A"), ("android_slotsufix=_b", "B"), ("quiet", "")],
+)
+def test_backend_names_the_booted_slot(
+    misc: Misc, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, slot: str
+) -> None:
+    command_line = tmp_path / "cmdline"
+    command_line.write_text(f"mode=normal  {option} rw root=/dev/mmcblk0p7\n")
+    monkeypatch.setenv("RAUC_AB_CMDLINE", str(command_line))
+    result = misc.run("get-current")
+    assert result.stdout.strip() == slot
+    assert (result.returncode == 0) == bool(slot)
+
+
 def test_backend_install_then_good_boot(misc: Misc) -> None:
     misc.write(_block((15, 0, 1), (14, 0, 1)))
     assert misc.run("set-primary", "B").returncode == 0

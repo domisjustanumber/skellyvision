@@ -1,0 +1,3 @@
+# This file replaces the one of eudev, which gives a network interface a name from its MAC address.
+# The Ethernet port of the LuckFox Aura must stay eth0, and the Wi-Fi wlan0: the config of the bridge
+# names the interface.
