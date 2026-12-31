@@ -76,8 +76,8 @@ REQUIRED_FILES = [
 ]
 
 
-# Files outside /oem that `leave-out.sh` and `aura_image.py` leave out: parts with no licence, and old
-# copies that hide the ones of Buildroot.
+# Files outside /oem that must not be in the image: parts with no licence, and copies that hide the file
+# that the image needs.
 LEFT_OUT = [
     "usr/bin/rkwifi_server",
     "usr/lib/librkwifibt.so",
@@ -86,6 +86,7 @@ LEFT_OUT = [
     "lib/libz.so.1",
     "lib/libcrypto.so.1.1",
     "usr/lib/libc.so.6",
+    "bin/setpriv",
 ]
 
 

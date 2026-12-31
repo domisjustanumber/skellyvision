@@ -17,3 +17,5 @@ CONFIG_FEATURE_TOPMEM=y
 CONFIG_FEATURE_SHOW_THREADS=y
 CONFIG_FEATURE_MOUNT_HELPERS=y
 CONFIG_FEATURE_MOUNT_LABEL=y
+# S60gige-bridge needs the setpriv of util-linux. The one of BusyBox has no --reuid, and comes first in PATH.
+# CONFIG_SETPRIV is not set
