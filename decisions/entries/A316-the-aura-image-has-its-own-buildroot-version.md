@@ -14,6 +14,8 @@ long-term version 2027.02, and fewer programs. The details are of the implementa
 5. `buildroot.config` turns off the packages of the LuckFox list that the bridge does not need, for example Bluetooth,
    the hotspot programs, FFmpeg, git and the Python libraries. A new package needs a use.
 6. `wpa_supplicant`, `v4l2-ctl` and the ext4 tools come from Buildroot.
+7. An empty udev rule in the overlay keeps the interface name `eth0`. The udev of the new Buildroot gives other names.
+8. A change of `buildroot.config`, `busybox.fragment` or `users.txt` builds the root file system from the start.
 
 ## Reason
 
@@ -23,6 +25,20 @@ long-term version 2027.02, and fewer programs. The details are of the implementa
   OpenSSL 1.1 and `wpa_supplicant` 2.6 of the SDK. An update of Buildroot alone does not correct this.
 - A list of files that stay is safer than a list of files that go: a new SDK cannot add a file with no decision.
 - A program that is not there needs no security fix.
+
+## Evidence
+
+Measured on 2026-12-30 on a LuckFox Aura with the image `0.1.0+ga2f1c7c` (Buildroot 2026.11, kernel and encoder library
+of the SDK). The update file is 49 MB. It was 96 MB before.
+
+- The image `0.1.0+gf60b029` did not have the rule of step 7. The Ethernet port got a different name, and the bridge
+  did not start. The updater went back to the image before it after 5 minutes.
+- The image `0.1.0+ga2f1c7c` came through the updater in 46 s, and its trial passed. SSH took the key and refused a
+  password.
+- Two CSI cameras with H.264 (OV9281 at 120 fps, IMX219 at 30 fps) and a USB camera (120 fps) streamed for one hour to
+  `4NGP-stream-receive.py`: 971 691 frames. The Aura dropped no frame. The receiver dropped 661 frames, while the
+  computer did builds. The temperature at the end was 59 °C. One run.
+- In a run of 25 s before it, the Aura dropped 12 frames of the USB camera. A run of 25 s after that had no such loss.
 
 ## Consequences
 
