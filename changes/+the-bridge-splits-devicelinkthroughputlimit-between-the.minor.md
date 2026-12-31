@@ -1,0 +1,1 @@
+The bridge splits `DeviceLinkThroughputLimit` between the streams by the rate that each one needs, and not into equal parts. A camera with large frames no longer loses frames while the limit has room. The read-only feature `BridgeThroughputSplitByNeed` shows it

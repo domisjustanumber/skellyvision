@@ -29,6 +29,8 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 - Give a warning at the start of the bridge and in `check-net` when fq has a `flow_limit` below the packets
   of a frame ([ADR-VDC0](entries/VDC0-frames-of-more-than-100-packets-need-a-flow-limit.md)).
+- Measure the split of the throughput limit on an Aura, with three cameras and a limit of 300 Mbit/s or less
+  ([ADR-DQG1](entries/DQG1-the-streams-share-the-throughput-limit-by-need.md)).
 
 ## Clock sync
 

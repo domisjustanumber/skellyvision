@@ -1,6 +1,8 @@
 # 2G5K — The bridge starts again when its network address changes
 
-**Status:** proposed, 2026-12-31 (the agent, after the first use of a LuckFox Aura on a network with a router).
+**Status:** accepted, 2026-12-31 (user, with the word to merge; the agent proposed it after the first use of a LuckFox Aura on a
+network with a router).
+Absorbed into [`specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug`](../../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug), 2026-12-31 (#9).
 
 ## Decision
 
