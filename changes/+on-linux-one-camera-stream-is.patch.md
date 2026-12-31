@@ -1,0 +1,1 @@
+On Linux, one camera stream is no longer limited to about 270 Mbit/s on a small board such as the LuckFox Aura: the bridge gives short groups of packets to the kernel, and three streams together reach about 850 Mbit/s of images

@@ -5,7 +5,8 @@
 //! the part of the throughput limit that [`split_limit`] gives the stream. A token bucket gives each packet a send time.
 //! When the egress interface uses the fq qdisc, the bridge gives the packets of a frame to the
 //! kernel with these times (`SO_TXTIME`), and fq sends each one at its time. Otherwise the bridge
-//! sleeps until each time. Windows has no kernel pacing, so there the bridge always sleeps.
+//! sleeps until each time. On Linux, a short group of data packets has one time and goes to the
+//! kernel in one call ([`send_group`]), because one call for each packet fills a core of a small board. Windows has no kernel pacing, so there the bridge always sleeps.
 //! GevSCPD adds a gap after each packet.
 //!
 //! The bridge does not use `SO_MAX_PACING_RATE`. For a UDP socket, Linux only lowers the rate of
@@ -109,7 +110,7 @@ pub fn split_limit(needs: &[u64], limit: u64) -> Vec<u64> {
     parts
 }
 
-/// Lets [`send_at`] give a send time to each datagram of the socket (`SO_TXTIME`).
+/// Lets [`send_group`] give a send time to the datagrams of the socket (`SO_TXTIME`).
 #[cfg(target_os = "linux")]
 pub fn enable_send_times(socket: &UdpSocket) -> io::Result<()> {
     use std::os::fd::AsRawFd;
@@ -134,45 +135,83 @@ pub fn enable_send_times(socket: &UdpSocket) -> io::Result<()> {
     }
 }
 
-/// Gives one datagram to the kernel now. The fq qdisc sends it at `at_ns` of `CLOCK_MONOTONIC`.
-/// The socket needs [`enable_send_times`].
+/// The most bytes of data packets that go to the kernel in one call: 0.1 ms at 1 Gbit/s. It is the
+/// longest burst of a stream, the same as the short burst of the token bucket.
 #[cfg(target_os = "linux")]
-pub fn send_at(
+const GROUP_BYTES: usize = 12_000;
+
+/// How many datagrams of `len` bytes go to the kernel in one call. One where the system has no
+/// `UDP_SEGMENT`.
+pub fn group_len(len: usize) -> usize {
+    #[cfg(target_os = "linux")]
+    return (GROUP_BYTES / len.max(1)).max(1);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = len;
+        1
+    }
+}
+
+/// Gives datagrams to the kernel in one call (`UDP_SEGMENT`). All have the same length, and only the
+/// last one can be shorter. With `at_ns`, the fq qdisc sends the first one at that time of
+/// `CLOCK_MONOTONIC` and the others directly after it. That needs [`enable_send_times`].
+#[cfg(target_os = "linux")]
+pub fn send_group(
     socket: &UdpSocket,
-    data: &[u8],
+    datagrams: &[Vec<u8>],
     dest: SocketAddrV4,
-    at_ns: u64,
-) -> io::Result<usize> {
+    at_ns: Option<u64>,
+) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    const LEN: u32 = std::mem::size_of::<u64>() as u32;
+    const TIME: u32 = std::mem::size_of::<u64>() as u32;
+    const SIZE: u32 = std::mem::size_of::<u16>() as u32;
     let addr = socket2::SockAddr::from(dest);
-    let mut iov = libc::iovec {
-        iov_base: data.as_ptr() as *mut libc::c_void,
-        iov_len: data.len(),
-    };
-    // u64 items keep the alignment of cmsghdr. CMSG_SPACE of 8 bytes is at most 24.
-    let mut control = [0u64; 4];
+    let mut iov: Vec<libc::iovec> = datagrams
+        .iter()
+        .map(|d| libc::iovec {
+            iov_base: d.as_ptr() as *mut libc::c_void,
+            iov_len: d.len(),
+        })
+        .collect();
+    // u64 items keep the alignment of cmsghdr. CMSG_SPACE of at most 8 bytes is at most 24.
+    let mut control = [0u64; 6];
     // SAFETY: msghdr is plain data. Each pointer in it is live until sendmsg returns, and the
-    // control buffer has room for one header with a u64.
+    // control buffer has room for the two headers with their values.
     let r = unsafe {
         let mut msg: libc::msghdr = std::mem::zeroed();
         msg.msg_name = addr.as_ptr() as *mut libc::c_void;
         msg.msg_namelen = addr.len();
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
+        msg.msg_iov = iov.as_mut_ptr();
+        msg.msg_iovlen = iov.len() as _;
         msg.msg_control = control.as_mut_ptr() as *mut libc::c_void;
-        msg.msg_controllen = libc::CMSG_SPACE(LEN) as _;
-        let c = libc::CMSG_FIRSTHDR(&msg);
-        (*c).cmsg_level = libc::SOL_SOCKET;
-        (*c).cmsg_type = libc::SCM_TXTIME;
-        (*c).cmsg_len = libc::CMSG_LEN(LEN) as _;
-        (libc::CMSG_DATA(c) as *mut u64).write_unaligned(at_ns);
+        msg.msg_controllen = std::mem::size_of_val(&control) as _;
+        let mut c = libc::CMSG_FIRSTHDR(&msg);
+        let mut used = 0;
+        if let Some(at) = at_ns {
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_TXTIME;
+            (*c).cmsg_len = libc::CMSG_LEN(TIME) as _;
+            (libc::CMSG_DATA(c) as *mut u64).write_unaligned(at);
+            used += libc::CMSG_SPACE(TIME);
+            c = libc::CMSG_NXTHDR(&msg, c);
+        }
+        if datagrams.len() > 1 {
+            (*c).cmsg_level = libc::SOL_UDP;
+            (*c).cmsg_type = libc::UDP_SEGMENT;
+            (*c).cmsg_len = libc::CMSG_LEN(SIZE) as _;
+            (libc::CMSG_DATA(c) as *mut u16).write_unaligned(datagrams[0].len() as u16);
+            used += libc::CMSG_SPACE(SIZE);
+        }
+        msg.msg_controllen = used as _;
+        if used == 0 {
+            msg.msg_control = std::ptr::null_mut();
+        }
         libc::sendmsg(socket.as_raw_fd(), &msg, 0)
     };
     if r < 0 {
         Err(io::Error::last_os_error())
     } else {
-        Ok(r as usize)
+        Ok(())
     }
 }
 
@@ -185,15 +224,18 @@ pub fn enable_send_times(_socket: &UdpSocket) -> io::Result<()> {
     ))
 }
 
-/// Other systems have no send times: the datagram goes now.
+/// Other systems have no send times and no groups: each datagram goes now.
 #[cfg(not(target_os = "linux"))]
-pub fn send_at(
+pub fn send_group(
     socket: &UdpSocket,
-    data: &[u8],
+    datagrams: &[Vec<u8>],
     dest: SocketAddrV4,
-    _at_ns: u64,
-) -> io::Result<usize> {
-    socket.send_to(data, dest)
+    _at_ns: Option<u64>,
+) -> io::Result<()> {
+    for d in datagrams {
+        socket.send_to(d, dest)?;
+    }
+    Ok(())
 }
 
 /// Whether kernel pacing can work on this system: Linux only.
@@ -410,7 +452,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_datagram_with_a_send_time_arrives() {
+    fn a_group_with_a_send_time_arrives_as_its_datagrams() {
         use std::net::{Ipv4Addr, SocketAddr};
         let to = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         to.set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -420,11 +462,27 @@ mod tests {
         };
         let from = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         enable_send_times(&from).unwrap();
-        let at = crate::clock::monotonic_ns() + 1_000_000;
-        assert_eq!(send_at(&from, b"with a time", dest, at).unwrap(), 11);
-        let mut buf = [0u8; 64];
-        let n = to.recv(&mut buf).unwrap();
-        assert_eq!(&buf[..n], b"with a time");
+        let group: Vec<Vec<u8>> = [(1, 1472), (2, 1472), (3, 1472), (4, 30)]
+            .map(|(v, n)| vec![v; n])
+            .to_vec();
+        let mut buf = [0u8; 2000];
+        for at in [None, Some(crate::clock::monotonic_ns() + 1_000_000)] {
+            for part in [&group[..], &group[3..]] {
+                send_group(&from, part, dest, at).unwrap();
+                for d in part {
+                    let n = to.recv(&mut buf).unwrap();
+                    assert_eq!(&buf[..n], &d[..]);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_is_a_burst_of_a_tenth_of_a_millisecond() {
+        assert_eq!(group_len(1472), 8);
+        assert_eq!(group_len(8972), 1);
+        assert_eq!(group_len(548), 21);
     }
 
     #[test]
