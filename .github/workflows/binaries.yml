@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  RUST_TOOLCHAIN: "1.100.1"
+  RUST_TOOLCHAIN: "1.101.0"
   CARGO_TERM_COLOR: always
   # The release profile keeps line tables for local profiling. The published programs drop them.
   CARGO_PROFILE_RELEASE_STRIP: debuginfo
@@ -71,7 +71,8 @@ jobs:
         run: |
           paths=(
             images/luckfox-aura kernel .github/workflows/binaries.yml
-            tools/build_aura_image.py tools/aura_image.py tools/fetch_drive_file.py
+            tools/build_aura_image.py tools/aura_image.py tools/aura_kernel.py
+            tools/fetch_drive_file.py
             tools/check_image_config.py tools/check_image_rootfs.py
           )
           build=false

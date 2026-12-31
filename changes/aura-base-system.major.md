@@ -1,0 +1,1 @@
+The LuckFox Aura image has the newest base system (Buildroot 2026.11), with newer OpenSSL, OpenSSH, zlib and Wi-Fi login programs. It has no Bluetooth, and no longer has the programs that the bridge does not use, for example FFmpeg, git, curl and a debugger. It does not mount a USB disk by itself.

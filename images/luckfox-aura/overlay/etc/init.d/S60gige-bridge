@@ -7,14 +7,19 @@
 # This script always exits with 0: the start-up must get to S98rauc-mark-good.
 # It must run after S45fq-pacing, because the bridge reads the qdisc one time, at its start.
 #
-# BRIDGE_CONFIG, BRIDGE_DEFAULT, BRIDGE_PROGRAM and BRIDGE_PIDFILE change the paths, and BRIDGE_WAIT
-# the seconds between two starts, for tests.
+# The bridge runs as the user gige-bridge, with no rights of root. It can write only in its own folder,
+# /userdata/gige-bridge.
+#
+# BRIDGE_CONFIG, BRIDGE_DEFAULT, BRIDGE_PROGRAM, BRIDGE_PIDFILE and BRIDGE_STATE change the paths,
+# BRIDGE_WAIT the seconds between two starts, and an empty BRIDGE_USER keeps the user, for tests.
 
 CONFIG="${BRIDGE_CONFIG:-/userdata/bridge.toml}"
 [ -f "$CONFIG" ] || CONFIG="${BRIDGE_DEFAULT:-/usr/share/gige-bridge/default.toml}"
 PROGRAM="${BRIDGE_PROGRAM:-/usr/bin/gige-bridge}"
 PIDFILE="${BRIDGE_PIDFILE:-/var/run/gige-bridge.pid}"
 WAIT="${BRIDGE_WAIT:-5}"
+STATE="${BRIDGE_STATE:-/userdata/gige-bridge}"
+RUN_AS="${BRIDGE_USER-gige-bridge}"
 # The MPP library of LuckFox can be in /oem/usr/lib.
 export LD_LIBRARY_PATH="/oem/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
@@ -22,9 +27,14 @@ export LD_LIBRARY_PATH="/oem/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # starts a background program with INT ignored.
 supervise() {
 	child=
+	set --
+	if [ -n "$RUN_AS" ]; then
+		set -- setpriv --reuid "$RUN_AS" --regid "$RUN_AS" --init-groups --inh-caps=-all \
+			--bounding-set=-all --no-new-privs
+	fi
 	trap '[ -n "$child" ] && kill -TERM "$child" 2>/dev/null; wait; exit 0' TERM
 	while :; do
-		"$PROGRAM" run -c "$CONFIG" &
+		"$@" "$PROGRAM" run -c "$CONFIG" &
 		child=$!
 		wait "$child"
 		echo "gige-bridge stopped with code $?. It starts again in $WAIT s."
@@ -46,6 +56,12 @@ start() {
 	if running; then
 		echo "gige-bridge: already started"
 		return
+	fi
+	if [ -n "$RUN_AS" ]; then
+		mkdir -p "$STATE"
+		chown "$RUN_AS:$RUN_AS" "$STATE"
+		# Only root and the bridge can read the config. The one of the image is read-only.
+		[ ! -w "$CONFIG" ] || { chgrp "$RUN_AS" "$CONFIG" && chmod 640 "$CONFIG"; }
 	fi
 	if [ -n "$BRIDGE_LOG" ]; then
 		(

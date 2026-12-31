@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import json
 import re
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 
 ROOT = Path(bai.__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github" / "workflows" / "binaries.yml").read_text()
-OLD = {"all": "a", "sdk": "s", "kernel": "k", "rootfs": "r"}
+OLD = {"all": "a", "sdk": "s", "kernel": "k", "media": "m", "rootfs": "r"}
 
 
 @pytest.mark.parametrize(
@@ -19,9 +20,10 @@ OLD = {"all": "a", "sdk": "s", "kernel": "k", "rootfs": "r"}
     [
         (None, {}, ["all"]),
         (OLD, {}, ["firmware"]),
-        (OLD, {"kernel": "x"}, ["kernel", "firmware"]),
+        (OLD, {"kernel": "x"}, ["driver", "firmware"]),
         (OLD, {"rootfs": "x"}, ["rootfs", "firmware"]),
-        (OLD, {"kernel": "x", "rootfs": "x"}, ["kernel", "rootfs", "firmware"]),
+        (OLD, {"media": "x"}, ["media", "firmware"]),
+        (OLD, {"kernel": "x", "rootfs": "x"}, ["driver", "rootfs", "firmware"]),
         (OLD, {"all": "x", "kernel": "x"}, ["all"]),
         (OLD, {"sdk": "x"}, ["all"]),
         ({}, {}, ["all"]),
@@ -156,6 +158,23 @@ def test_a_wrong_sdk_archive_stops_the_build(tmp_path: Path) -> None:
     assert not (tmp_path / "sdk").exists()
 
 
+def test_a_wrong_buildroot_archive_stops_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "sysdrv/tools/board/buildroot"
+    folder.mkdir(parents=True)
+    source = tmp_path / "download"
+    source.write_bytes(b"not Buildroot")
+    monkeypatch.setattr(bai, "BUILDROOT_URL", source.as_uri())
+    builder = bai.Builder(tmp_path, tmp_path, "x", "20261229T201500Z")
+    with pytest.raises(bai.BuildError, match="SHA-256"):
+        builder.get_buildroot(tmp_path)
+    assert not (folder / f"{bai.BUILDROOT}.tar.gz").exists()
+    monkeypatch.setattr(bai, "BUILDROOT_SHA256", bai.file_sha256(source))
+    builder.get_buildroot(tmp_path)
+    assert (folder / f"{bai.BUILDROOT}.tar.gz").read_bytes() == b"not Buildroot"
+
+
 def test_a_windows_folder_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not bai.ignores_case(tmp_path)
     assert list(tmp_path.iterdir()) == []
@@ -191,3 +210,28 @@ def test_the_windows_command_uses_the_container_and_its_volume() -> None:
     dockerfile = (ROOT / folder / "Dockerfile").read_text()
     assert f"-v aura-build:{bai.MOUNT} " in command
     assert "AURA_VOLUME=aura-build" in dockerfile
+
+
+def test_a_driver_for_a_different_kernel_is_wrong(tmp_path: Path) -> None:
+    folder = tmp_path / "oem" / "usr" / "ko"
+    folder.mkdir(parents=True)
+    (folder / "new.ko").write_bytes(b"\0vermagic=6.1.197 SMP mod_unload aarch64\0")
+    (folder / "old.ko").write_bytes(b"\0vermagic=6.1.141 SMP mod_unload aarch64\0")
+    assert bai.wrong_drivers(tmp_path, "6.1.197") == ["old.ko"]
+
+
+@pytest.mark.parametrize(("part", "deleted"), [("rootfs", True), ("kernel", False)])
+def test_a_changed_root_file_system_starts_with_no_old_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, part: str, deleted: bool
+) -> None:
+    sdk = tmp_path / "sdk"
+    (sdk / "output/image").mkdir(parents=True)
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "built.json").write_text(json.dumps(bai.part_hashes(ROOT) | {part: "old"}))
+    commands = []
+    builder = bai.Builder(tmp_path, tmp_path, "x", "20261229T201500Z")
+    monkeypatch.setattr(builder, "container", lambda *command, **_: commands.append(command))
+    builder.build(sdk, full=False)
+    removed = [command[-1].name for command in commands if command[0] == "rm"]
+    assert removed == (["output"] if deleted else [])
+    assert "build.sh" in str(commands[1 if deleted else 0])

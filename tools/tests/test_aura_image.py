@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import time
 import tomllib
 import zlib
@@ -139,6 +140,9 @@ def _fake_sdk(root: Path) -> Path:
     (luckfox / "init.d").mkdir(parents=True)
     (luckfox / "shadow").write_text("the file of LuckFox\n")
     (luckfox / "init.d" / "S21appinit").write_text("the script of LuckFox\n")
+    for name in ai.LUCKFOX_LEFT_OUT:
+        (luckfox.parent / name).parent.mkdir(parents=True)
+        (luckfox.parent / name).write_text("an old file of LuckFox\n")
     squashfs = sdk / ai.SQUASHFS_SCRIPT
     squashfs.parent.mkdir(parents=True)
     squashfs.write_text("mksquashfs $src $dst -noappend -comp xz\n")
@@ -209,6 +213,7 @@ def test_the_last_overlay_has_the_files_of_this_build(tmp_path: Path) -> None:
         assert os.access(last, os.X_OK)
         shadow = overlay / "etc" / "shadow"
         assert shadow.read_text() == "the file of LuckFox\n"
+        assert not [n for n in ai.LUCKFOX_LEFT_OUT if (overlay / n).exists()]
         assert (sdk / ai.SQUASHFS_SCRIPT).read_text() == (
             "mksquashfs $src $dst -noappend -all-root -comp xz\n"
         )
@@ -293,6 +298,21 @@ def test_backend_empty_misc_reads_as_the_uboot_default(misc: Misc) -> None:
     result = misc.run("get-primary")
     assert result.returncode == 0
     assert result.stdout.strip() == "A"
+
+
+@pytest.mark.parametrize(
+    ("option", "slot"),
+    [("android_slotsufix=_a", "A"), ("android_slotsufix=_b", "B"), ("quiet", "")],
+)
+def test_backend_names_the_booted_slot(
+    misc: Misc, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, slot: str
+) -> None:
+    command_line = tmp_path / "cmdline"
+    command_line.write_text(f"mode=normal  {option} rw root=/dev/mmcblk0p7\n")
+    monkeypatch.setenv("RAUC_AB_CMDLINE", str(command_line))
+    result = misc.run("get-current")
+    assert result.stdout.strip() == slot
+    assert (result.returncode == 0) == bool(slot)
 
 
 def test_backend_install_then_good_boot(misc: Misc) -> None:
@@ -412,6 +432,8 @@ def _bridge_env(tmp_path: Path, program: str) -> dict[str, str]:
         "BRIDGE_PIDFILE": str(tmp_path / "pid"),
         "BRIDGE_LOG": str(tmp_path / "log"),
         "BRIDGE_WAIT": "0.1",
+        "BRIDGE_STATE": str(tmp_path / "state"),
+        "BRIDGE_USER": "",
     }
 
 
@@ -482,6 +504,32 @@ def test_bridge_uses_the_default_config_only_without_a_config_of_the_user(
         _bridge(shell, "stop", env)
         assert calls.read_text() == f"run -c {tmp_path / name}\n"
         calls.unlink()
+
+
+@pytest.mark.usefixtures("ends_loop")
+@pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
+def test_bridge_runs_as_its_own_user(shell: list[str], tmp_path: Path) -> None:
+    if shell[0] == "busybox":
+        pytest.skip("the busybox of a computer can run its own setpriv, not the fake one")
+    env = _bridge_env(tmp_path, "sleep 5") | {"BRIDGE_USER": "gige-bridge"}
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name, end in {"setpriv": 'exec "$BRIDGE_PROGRAM" done', "chown": "", "chgrp": ""}.items():
+        (tools / name).write_text(f'#!/bin/sh\necho "{name} $*" >>"{tmp_path}/rights"\n{end}\n')
+        (tools / name).chmod(0o755)
+    env["PATH"] = f"{tools}{os.pathsep}{env['PATH']}"
+    config = tmp_path / "bridge.toml"
+    config.touch()
+    _bridge(shell, "start", env)
+    _wait_for((tmp_path / "calls").exists)
+    _bridge(shell, "stop", env)
+    state = tmp_path / "state"
+    assert state.is_dir()
+    owner, group, start = (tmp_path / "rights").read_text().splitlines()
+    assert owner == f"chown gige-bridge:gige-bridge {state}"
+    assert group == f"chgrp gige-bridge {config}"
+    assert start.startswith("setpriv --reuid gige-bridge --regid gige-bridge --init-groups")
+    assert start.endswith(f"--no-new-privs {env['BRIDGE_PROGRAM']} run -c {config}")
 
 
 @pytest.mark.usefixtures("ends_loop")
@@ -570,7 +618,7 @@ def test_wifi_starts_only_with_each_firmware_file(shell: list[str], tmp_path: Pa
         assert name in (tmp_path / "said").read_text()
         (firmware / name).write_text("firmware")
     loaded = _start_modules(shell, tmp_path)
-    assert loaded[0] == "kmpp.ko" and loaded[-2:] == ["skwbt.ko", "wpa"]
+    assert loaded[0] == "kmpp.ko" and loaded[-2:] == ["swt6621s_wifi.ko", "wpa"]
     kept = (IMAGE_DIR / "oem-files.txt").read_text().split()
     assert {f"usr/ko/{m}" for m in loaded[:-1]} == {f for f in kept if f.endswith(".ko")}
     assert (tmp_path / "run" / "SWT6621S_NV_SDIO.bin").read_text() == "firmware"
@@ -603,10 +651,19 @@ def test_only_the_files_of_the_list_stay(tmp_path: Path) -> None:
         "RK_PROJECT_PACKAGE_ROOTFS_DIR": tmp_path / "root",
         "RK_PROJECT_PACKAGE_USERDATA_DIR": tmp_path / "userdata",
         "RK_PROJECT_PATH_MEDIA": tmp_path / "media",
+        "SDK_ROOT_DIR": tmp_path / "sdk",
     }
+    version = ai.parse_exports((IMAGE_DIR / "board.mk").read_text())["BUILDROOT_VER"]
+    images = tmp_path / "sdk/sysdrv/source/buildroot" / version / "output/images"
+    images.mkdir(parents=True)
+    (tmp_path / "libz.so.1").write_text("new")
+    with tarfile.open(images / "rootfs.tar", "w") as tar:
+        tar.add(tmp_path / "libz.so.1", "./usr/lib/libz.so.1")
     gone = ["oem/usr/lib/librknnrt.so", "oem/usr/share/a file.json", "root/usr/bin/rkwifi_server"]
+    gone += ["root/lib/libz.so.1", "root/usr/bin/wpa_supplicant"]
     gone += ["root/oem/usr/lib/librockit.so", "userdata/test.sh", "media/install_to_userdata/test.sh"]
-    stay = [*(f"oem/{f}" for f in kept), "root/usr/bin/wpa_supplicant"]
+    from_sdk = (IMAGE_DIR / "sdk-files.txt").read_text().split()
+    stay = [*(f"oem/{f}" for f in kept), *(f"root/{f}" for f in from_sdk)]
     for name in [*gone, *stay]:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).touch()
@@ -614,8 +671,10 @@ def test_only_the_files_of_the_list_stay(tmp_path: Path) -> None:
     link = dirs["RK_PROJECT_PACKAGE_OEM_DIR"] / "usr/lib/librga.so"
     link.symlink_to("librga.so.2")
     script = board / ai.parse_exports((IMAGE_DIR / "board.mk").read_text())["RK_PRE_BUILD_OEM_SCRIPT"]
-    env = {**os.environ, **{k: str(v) for k, v in dirs.items()}}
+    env = {**os.environ, **{k: str(v) for k, v in dirs.items()}, "BUILDROOT_VER": version}
     subprocess.run(["bash", str(script)], env=env, check=True)
+    assert (tmp_path / "root/usr/lib/libz.so.1").read_text() == "new"
+    assert (tmp_path / "root/oem").is_dir() and (tmp_path / "root/userdata").is_dir()
     assert [f for f in gone if (tmp_path / f).exists()] == []
     assert [f for f in stay if not (tmp_path / f).exists()] == []
     assert not link.is_symlink()

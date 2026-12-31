@@ -71,6 +71,20 @@ The driver must also be built into the kernel.
 4. Build the image, then run `gige-bridge record --csi-video /dev/videoN --frames 30 --out DIR`
    on the Aura. `media-ctl -p` shows which video node is `stream_cif_mipi_id0`.
 
+## The kernel source
+
+The image does not use the kernel source of the SDK. `tools/aura_kernel.py` makes the source: the Rockchip kernel
+(6.1.172) with the later fixes of kernel.org, now to 6.1.197
+([ADR-A1P4](../decisions/entries/A1P4-the-aura-image-has-its-own-kernel-source.md)). `update/clashes.patch` holds the
+files where the two clash, and `update/wifi-driver.patch` changes the Wi-Fi driver of the SDK for the new kernel.
+
+To take a newer version:
+
+1. Set the commit IDs in `tools/aura_kernel.py`.
+2. Do the steps of `merge()` by hand, and correct each clash in a file that the Aura uses.
+3. Write the difference to the Rockchip files in `update/clashes.patch`, and the ID of the new tree in `TREE`.
+4. Build the image, and test it on an Aura.
+
 ## Later parts
 
 The port of the VEYE `mvcam` driver (build step 3), the GMAX4002M (step 4) and the boot-time

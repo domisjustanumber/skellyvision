@@ -1,6 +1,8 @@
 # KEH1 — A frame that is larger than the frames before it sets its own send rate
 
-**Status:** proposed, 2026-12-29 (measurement of the loss at a sudden change of brightness).
+**Status:** accepted, 2026-12-31 (user, with the word to merge; the agent proposed it on 2026-12-29 after a
+measurement of the loss at a sudden change of brightness).
+Absorbed into [`specs/phase1-bridge.md#8-network-and-pacing`](../../specs/phase1-bridge.md#8-network-and-pacing), 2026-12-31 (#9).
 
 ## Decision
 

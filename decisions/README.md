@@ -35,6 +35,11 @@ These entries are `accepted`.
 | [GMB2](entries/GMB2-the-aura-installs-its-own-updates.md) | The Aura finds, installs and tests its own updates, and goes back when the cameras stop; SSH takes a key only | accepted |
 | [XH7J](entries/XH7J-receive-delay-of-the-aura-ethernet-driver.md) | The Aura image sets the receive delay of its Ethernet driver to 33 µs; the latch then agrees with PTP to 4 µs, not 84 µs | accepted |
 | [Y0SC](entries/Y0SC-ci-builds-the-aura-image-with-the-local-tool.md) | CI builds the LuckFox Aura image with `tools/build_aura_image.py`, the tool of a local build; a change of a tool of the build starts the job | accepted |
+| [A316](entries/A316-the-aura-image-has-its-own-buildroot-version.md) | The Aura image has Buildroot 2026.11, with only a short list of SDK files; programs that the bridge does not need are gone | accepted |
+| [A1P4](entries/A1P4-the-aura-image-has-its-own-kernel-source.md) | The Aura image has the Rockchip kernel with the kernel.org fixes to 6.1.197 and four protections, not the kernel of the SDK | accepted |
+| [Y043](entries/Y043-the-bridge-does-not-run-as-root.md) | On the Aura, the bridge runs as its own user with no rights of root, and writes only in `/userdata/gige-bridge` | accepted |
+| [4VX1](entries/4VX1-the-aura-image-has-mpp-1-1-0.md) | The Aura image has the encoder library MPP 1.1.0 from Rockchip, not 1.0.11 of the SDK | accepted |
+| [D6VP](entries/D6VP-the-aura-fills-a-slot-with-no-good-version.md) | After a failed update, the Aura copies its running version to the other slot, so that it has two good versions again | accepted |
 
 ### Proposed
 
@@ -43,7 +48,6 @@ These entries wait for a decision of the user. Section is the section or area of
 
 | # | Decision | Section | Status |
 |---|----------|---------|--------|
-| [KEH1](entries/KEH1-a-large-frame-sets-its-own-send-rate.md) | A frame that is larger than the frames before it sets its own send rate | none | proposed |
 
 The entries that are `rejected`, `superseded by XXXX`, `absorbed into <path>#<anchor>`,
 `evidence; used by XXXX`, `evidence; replaced by XXXX` or `done` are in [historical.md](historical.md).

@@ -12,9 +12,8 @@
 # tries_remaining on each boot of a slot that has no successful_boot. When it gets to 0, U-Boot
 # boots the other slot. This script reads and writes that block for RAUC.
 #
-# RAUC calls: get-primary | set-primary <A|B> | get-state <A|B> | set-state <A|B> <good|bad>
-# RAUC finds the booted slot itself, from root= of the kernel command line.
-# RAUC_AB_MISC changes the misc device, for tests.
+# RAUC calls: get-current | get-primary | set-primary <A|B> | get-state <A|B> | set-state <A|B> <good|bad>
+# RAUC_AB_MISC changes the misc device, and RAUC_AB_CMDLINE the kernel command line, for tests.
 
 set -eu
 
@@ -113,6 +112,14 @@ bootable() {
 
 cmd="${1:-}"
 case "$cmd" in
+get-current)
+	# U-Boot writes the name of the option with one f.
+	case " $(cat "${RAUC_AB_CMDLINE:-/proc/cmdline}") " in
+	*" android_slotsufix=_a "*) echo A ;;
+	*" android_slotsufix=_b "*) echo B ;;
+	*) die "the kernel command line names no slot" ;;
+	esac
+	;;
 get-primary)
 	load
 	if bootable A && { ! bootable B || [ "$(get A 0)" -ge "$(get B 0)" ]; }; then
@@ -167,6 +174,6 @@ set-state)
 	store
 	;;
 *)
-	die "usage: $0 get-primary | set-primary <A|B> | get-state <A|B> | set-state <A|B> <good|bad>"
+	die "usage: $0 get-current | get-primary | set-primary <A|B> | get-state <A|B> | set-state <A|B> <good|bad>"
 	;;
 esac

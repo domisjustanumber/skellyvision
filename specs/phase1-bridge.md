@@ -218,7 +218,7 @@ Nice to have:
   - After each frame, the bridge waits for the send time of the last packet, so late frames stay in the queue of the bridge and not in the kernel.
   - Without fq, or when SO\_TXTIME fails, the bridge gives a warning and paces in userspace with the same token bucket.
   - The bridge checks for fq at start-up and warns if it is missing. Setting fq needs root, which belongs in the deployment notes.
-  - Pacing rate = a high percentile of recent frame sizes ÷ (0.7 × frame interval), capped by the stream's part of the throughput limit.
+  - Pacing rate = the frame size ÷ (0.7 × frame interval), capped by the stream's part of the throughput limit. The frame size is the larger of two sizes: a high percentile of the recent frame sizes, and the size of the frame that the stream sends now ([ADR-KEH1](../decisions/entries/KEH1-a-large-frame-sets-its-own-send-rate.md)).
 - On Windows, pacing is in userspace only, because Windows has no equal of SO\_TXTIME with fq ([ADR-2XDX](../decisions/entries/2XDX-windows-target-and-capture-modules.md)). The user adds a firewall rule for UDP 3956.
 - GevSCPD is honoured as an extra inter-packet gap on top of the pacing rate. The gap is part of the send time.
 - DeviceLinkThroughputLimit defaults to 900 Mbit/s. The bridge splits it between the active streams by the rate that each one needs ([ADR-DQG1](../decisions/entries/DQG1-the-streams-share-the-throughput-limit-by-need.md)). The need of a stream is its pacing rate without a limit.
@@ -277,6 +277,12 @@ Missing at the start ([ADR-8S6F](../decisions/entries/8S6F-a-missing-camera-keep
 - The bridge looks for the missing camera each second. When the camera appears, the bridge starts again to use it, because the XML is built at start-up. It does this only when no application has control.
 - For the entries with `usb = "any"`, the bridge looks for new USB cameras each second while no application has control. When the change lasts 3 s, it starts again.
 - The bridge does not look for a missing CSI camera, because the kernel finds a CSI sensor only when the board starts.
+
+Change of the network address ([ADR-2G5K](../decisions/entries/2G5K-the-bridge-follows-its-network-address.md)):
+
+- The bridge compares the address, the mask and the gateway of its network interface with its registers each second.
+- When they are different for 3 s and no application has control, the bridge starts again. Then the registers have the new address, and the bridge sends the streams from it.
+- An interface with no address, for example with no cable, is not a change.
 
 Hot-plug:
 

@@ -26,15 +26,23 @@ import subprocess
 import sys
 import time
 import tomllib
+import urllib.request
 from pathlib import Path
 
-from aura_image import BOARD_CONFIG_NAME, PrepareError, find_sdk_root
+from aura_image import BOARD_CONFIG_NAME, PrepareError, find_sdk_root, parse_exports
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE_DIR = Path("images/luckfox-aura")
+BUILDROOT = parse_exports((ROOT / IMAGE_DIR / "board.mk").read_text())["BUILDROOT_VER"]
 # The same values as in the CI job. A test compares them.
 SDK_DRIVE_ID = "19QvPh0-wcTvsfIQ-_w8BF8mWZaa7mDas"
 SDK_SHA256 = "b9a95edbd9b17efef477509926874b498549e9df2712a2bcd6bb60d6b3283b2c"
+# The archive of the Buildroot version in board.mk. The SHA-256 is in its signed .sign file.
+BUILDROOT_URL = "https://buildroot.org/downloads/{}.tar.gz"
+BUILDROOT_SHA256 = "8e8004747786d7462516c84b710aec7190a0ca2a91d41253cb13413b4a08aaef"
+# The encoder library, version 1.1.0. The SDK has 1.0.11.
+MPP_URL = "https://github.com/rockchip-linux/mpp"
+MPP_COMMIT = "c08762ebfadeb4e986d2fed993bc7a54862d3ebe"
 BASE_CONFIG = "BoardConfig-EMMC-RK801-Luckfox_Aura-Buildroot.mk"
 TARGET = "aarch64-unknown-linux-gnu"
 GLIBC = "2.31"
@@ -48,8 +56,8 @@ LATER_BUILD_GB = 10
 # The files that each part of the image is made from. A change in `all` builds all parts again.
 PARTS = {
     "all": ["board.mk", "uboot-ab.config", "build-container", "../../tools/aura_image.py"],
-    "kernel": ["kernel.config", "../../kernel"],
-    "rootfs": ["buildroot.config"],
+    "kernel": ["kernel.config", "../../kernel", "../../tools/aura_kernel.py"],
+    "rootfs": ["buildroot.config", "busybox.fragment", "users.txt"],
 }
 REQUIRED_FILES = [
     "sbin/tc",
@@ -58,13 +66,28 @@ REQUIRED_FILES = [
     "etc/init.d/S45fq-pacing",
     "etc/init.d/S60gige-bridge",
     "usr/bin/gige-bridge",
+    "usr/bin/setpriv",
     "usr/bin/python3",
     "usr/sbin/iptables-restore",
+    "etc/init.d/S20linkmount",
+    "etc/init.d/S50usbdevice",
+    "usr/bin/adbd",
+    "usr/sbin/wpa_supplicant",
 ]
 
 
-# Files outside /oem that `leave-out.sh` removes.
-LEFT_OUT = ["usr/bin/rkwifi_server", "usr/lib/librkwifibt.so", "rockchip_test"]
+# Files outside /oem that must not be in the image: parts with no licence, and copies that hide the file
+# that the image needs.
+LEFT_OUT = [
+    "usr/bin/rkwifi_server",
+    "usr/lib/librkwifibt.so",
+    "rockchip_test",
+    "usr/bin/wpa_supplicant",
+    "lib/libz.so.1",
+    "lib/libcrypto.so.1.1",
+    "usr/lib/libc.so.6",
+    "bin/setpriv",
+]
 
 
 class BuildError(Exception):
@@ -99,19 +122,21 @@ def hash_paths(paths: list[Path]) -> str:
 
 
 def part_hashes(root: Path) -> dict[str, str]:
-    """Return the hash of the files of each part, and of the SDK."""
+    """Return the hash of the files of each part, and the versions of the SDK and the encoder library."""
     hashes = {
         part: hash_paths([(root / IMAGE_DIR / name).resolve() for name in names])
         for part, names in PARTS.items()
     }
-    return hashes | {"sdk": SDK_SHA256}
+    return hashes | {"sdk": SDK_SHA256, "media": MPP_COMMIT}
 
 
 def build_steps(old: dict[str, str] | None, new: dict[str, str]) -> list[str]:
     """Return the `build.sh` commands that bring a build with the hashes `old` to `new`."""
     if old is None or any(old.get(k) != new[k] for k in ("all", "sdk")):
         return ["all"]
-    changed = [part for part in ("kernel", "rootfs") if old.get(part) != new[part]]
+    # `driver` builds the kernel and the drivers of the SDK. A driver loads only in its own kernel.
+    steps = {"kernel": "driver", "media": "media", "rootfs": "rootfs"}
+    changed = [step for part, step in steps.items() if old.get(part) != new[part]]
     # `firmware` packs the root file system, with the overlay and the program, in each build.
     return [*changed, "firmware"]
 
@@ -157,6 +182,12 @@ def extra_files(listing: str, oem: list[str]) -> list[str]:
         if (name.startswith("oem/") and name not in allowed)
         or any(name == f or name.startswith(f"{f}/") for f in LEFT_OUT)
     )
+
+
+def wrong_drivers(root: Path, release: str) -> list[str]:
+    """Return the drivers of the extracted image that the kernel `release` does not load."""
+    mark = f"vermagic={release} ".encode()
+    return sorted(p.name for p in root.rglob("*.ko") if mark not in p.read_bytes())
 
 
 def file_sha256(path: Path) -> str:
@@ -269,6 +300,41 @@ class Builder:
             done.touch()
         return find_sdk_root(sdk)
 
+    def get_buildroot(self, sdk: Path) -> None:
+        """Put the archive of the Buildroot version in the SDK. The SDK extracts it."""
+        archive = sdk / "sysdrv/tools/board/buildroot" / f"{BUILDROOT}.tar.gz"
+        if archive.is_file() and file_sha256(archive) == BUILDROOT_SHA256:
+            return
+        say(f"Download {BUILDROOT}")
+        part = archive.with_suffix(".part")
+        try:
+            with urllib.request.urlopen(BUILDROOT_URL.format(BUILDROOT), timeout=60) as source:
+                with part.open("wb") as out:
+                    shutil.copyfileobj(source, out)
+        except OSError as error:
+            raise BuildError(f"no download of {BUILDROOT}: {error}") from None
+        if file_sha256(part) != BUILDROOT_SHA256:
+            raise BuildError(f"{part} does not have the SHA-256 of {BUILDROOT}")
+        part.replace(archive)
+
+    def get_kernel(self, sdk: Path) -> None:
+        """Put the kernel of this image in the SDK, when it is not there."""
+        command = ["python3", "tools/aura_kernel.py", "--sdk", self.inside(sdk), "--work", MOUNT]
+        self.logged("kernel-source", *command, cwd=Path("/repo"))
+
+    def get_mpp(self, sdk: Path) -> None:
+        """Put the source of the encoder library in the SDK, when it is not there."""
+        mark = sdk / "media/mpp/.skellyvision-mpp"
+        if mark.is_file() and mark.read_text() == MPP_COMMIT:
+            return
+        # The SDK builds the library only when `out` is not there.
+        script = (
+            "rm -rf mpp out build; git init -q mpp; cd mpp; "
+            f"git fetch -q --depth=1 {MPP_URL} {MPP_COMMIT}; git checkout -q FETCH_HEAD"
+        )
+        self.logged("mpp-source", "bash", "-euc", script, cwd=self.inside(mark.parent))
+        mark.write_text(MPP_COMMIT)
+
     def prepare(self, sdk: Path, bridge: Path) -> None:
         say("Prepare the SDK")
         program = self.work / "gige-bridge"
@@ -301,6 +367,11 @@ class Builder:
         old = json.loads(stamp.read_text()) if stamp.is_file() and not full else None
         steps = build_steps(old, new)
         stamp.unlink(missing_ok=True)
+        if "rootfs" in steps:
+            # Buildroot does not build a package again when its options change, and it keeps the files
+            # of a package that is no longer there.
+            output = sdk / "sysdrv/source/buildroot" / BUILDROOT / "output"
+            self.container("rm", "-rf", self.inside(output))
         for step in steps:
             self.logged(f"build-{step}", "nice", "./build.sh", step, cwd=self.inside(sdk))
         # A zero misc partition clears the A/B state that an earlier image left on the device.
@@ -326,7 +397,7 @@ class Builder:
     def check(self, sdk: Path) -> None:
         say("Check the image")
         source, image = sdk / "sysdrv/source", ROOT / IMAGE_DIR
-        buildroot = next((source / "buildroot").glob("buildroot-*/.config"), "no-config")
+        buildroot = source / "buildroot" / BUILDROOT / ".config"
         uboot = next((source / "uboot").glob("*/.config"), "no-config")
         kernel = source / "objs_kernel/.config"
         config = [sys.executable, ROOT / "tools/check_image_config.py"]
@@ -355,14 +426,17 @@ class Builder:
         self.container(*unpack, stdout=subprocess.DEVNULL)
         tool = ROOT / "tools/check_image_rootfs.py"
         run([sys.executable, tool, owners, files, image / "overlay"])
+        release = (source / "objs_kernel/include/config/kernel.release").read_text().strip()
+        if wrong := wrong_drivers(files, release):
+            raise BuildError(f"not made for the kernel {release}: {', '.join(wrong)}")
         if stale := self.stale_files(files):
             raise BuildError(f"the image does not have the {' and the '.join(stale)} of this build")
         shutil.rmtree(files)
 
     def package(self, sdk: Path) -> Path:
         say("Sign the bundle")
-        rauc = next((p for p in (sdk / "sysdrv").rglob("host/bin/rauc") if p.is_file()), None)
-        if rauc is None:
+        rauc = sdk / "sysdrv/source/buildroot" / BUILDROOT / "output/host/bin/rauc"
+        if not rauc.is_file():
             raise BuildError("the SDK has no rauc program")
         images, folder = sdk / "output/image", self.work / "bundle"
         bundle = self.work / "bundle.raucb"
@@ -476,6 +550,9 @@ def main(argv: list[str] | None = None) -> int:
         builder.make_container()
         builder.make_keys()
         sdk = builder.get_sdk()
+        builder.get_buildroot(sdk)
+        builder.get_kernel(sdk)
+        builder.get_mpp(sdk)
         builder.prepare(sdk, bridge)
         builder.build(sdk, args.full)
         builder.check(sdk)
