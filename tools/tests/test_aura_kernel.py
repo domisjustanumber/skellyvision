@@ -22,6 +22,7 @@ def _commit(repo: Path, files: dict[str, str]) -> str:
     for name, text in files.items():
         (repo / name).write_text(text, newline="\n")
         _git(repo, "add", "-f", name)
+        (repo / name).unlink()  # A new git does not merge over a file that is not tracked.
     return _git(repo, "commit-tree", _git(repo, "write-tree"), "-m", "x")
 
 

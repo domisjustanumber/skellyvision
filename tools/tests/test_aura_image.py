@@ -509,6 +509,8 @@ def test_bridge_uses_the_default_config_only_without_a_config_of_the_user(
 @pytest.mark.usefixtures("ends_loop")
 @pytest.mark.parametrize("shell", SHELLS, ids=[" ".join(s) for s in SHELLS])
 def test_bridge_runs_as_its_own_user(shell: list[str], tmp_path: Path) -> None:
+    if shell[0] == "busybox":
+        pytest.skip("the busybox of a computer can run its own setpriv, not the fake one")
     env = _bridge_env(tmp_path, "sleep 5") | {"BRIDGE_USER": "gige-bridge"}
     tools = tmp_path / "tools"
     tools.mkdir()
