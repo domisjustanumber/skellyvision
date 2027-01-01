@@ -78,7 +78,7 @@ from CSI cameras. Neither is in scope now, but do not design them out.
   - GevTimestampTickFrequency, which is 1,000,000,000 (1 tick = 1 ns).
   - TimestampLatch, TimestampLatchValue and TimestampReset. The bridge also publishes the older
     names GevTimestampControlLatch and GevTimestampValue.
-- Throughput: DeviceLinkThroughputLimit (default 900 Mbit/s, for all streams together).
+- Throughput: DeviceLinkThroughputLimit (default 950 Mbit/s, for all streams together).
 - Chunks: ChunkModeActive, ChunkSelector, ChunkEnable, ChunkTimestamp, ChunkExposureTime,
   ChunkGain, and the custom ChunkBridgeTimestampSource.
 - Bridge statistics for each source (custom, read-only): measured bitrate, frames captured, frames

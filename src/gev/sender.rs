@@ -27,6 +27,10 @@ use crate::encode::h264::{SpsInfo, sps_info};
 use crate::frame::{Frame, FrameQueue, PayloadKind, SourceStats};
 use crate::ptp::DeviceClock;
 
+/// How long before the last packet of a frame the bridge takes the next frame and prepares its
+/// packets. A frame of 240 kB takes approximately 0.5 ms on a small board.
+const PREPARE_NS: u64 = 2_000_000;
+
 /// The settings of one channel, copied from the device for each frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
@@ -39,6 +43,8 @@ pub struct Snapshot {
     pub pixel_format: u32,
     pub clock: DeviceClock,
     pub fps: f64,
+    /// The throughput limit of the device in bits per second. `None` when it is off.
+    pub throughput_limit: Option<u32>,
 }
 
 impl Snapshot {
@@ -55,6 +61,9 @@ impl Snapshot {
             pixel_format: s.pixel_format,
             clock: state.clock,
             fps: s.fps,
+            throughput_limit: state
+                .throughput_limit_on
+                .then_some(state.throughput_limit_bps),
         }
     }
 }
@@ -358,8 +367,19 @@ impl Channel {
         let mut last_sps = None;
         let mut window_start = monotonic_ns();
         let mut window_bytes = 0u64;
+        // The send time of the last packet of the frame before, while the stream still holds its rate.
+        let mut sending_until: Option<u64> = None;
         while !self.stop.load(Ordering::Relaxed) {
-            let Some(frame) = self.queue.pop(Duration::from_millis(20)) else {
+            // The kernel can still hold the last packets. Wait for them, so that late frames stay
+            // in the queue of the bridge, which drops the old ones. Only the preparation of the next
+            // frame starts before that, because the link would be idle during it.
+            let mut wait = Duration::from_millis(20);
+            if let Some(end) = sending_until {
+                sleep_until_ns(end.saturating_sub(PREPARE_NS));
+                wait = Duration::from_nanos(end.saturating_sub(monotonic_ns()));
+            }
+            let Some(frame) = self.queue.pop(wait) else {
+                self.end_sending(&state, &mut sending_until);
                 self.update_bitrate(&mut window_start, &mut window_bytes, 0);
                 continue;
             };
@@ -405,6 +425,7 @@ impl Channel {
             // A frame that is larger than the frames before it must not go at their rate: the next
             // frames would wait too long, and the queue would drop them.
             let need = target_rate(sizes.p90().unwrap_or(wire).max(wire), snap.fps);
+            self.end_sending(&state, &mut sending_until);
             let Some(rate) = self.take_rate(&state, need) else {
                 continue;
             };
@@ -420,7 +441,7 @@ impl Channel {
             let size = data.first().map_or(1, |d| d.len());
             // A gap after each packet (GevSCPD) needs packets that go alone.
             let len = if groups && snap.packet_delay_ticks == 0 {
-                group_len(size)
+                group_len(size, snap.throughput_limit)
             } else {
                 1
             };
@@ -439,16 +460,22 @@ impl Channel {
                 sent += send_retrying(&self.socket, group, dest, at, &mut groups);
                 last_time = at.unwrap_or(0);
             }
-            // The kernel can still hold the last packets. Wait for them, so that late frames stay
-            // in the queue of the bridge, which drops the old ones.
-            sleep_until_ns(last_time);
-            state.lock().unwrap().release_rate(self.index);
-            let done = monotonic_ns();
+            sending_until = Some(last_time);
+            let done = last_time.max(monotonic_ns());
             self.stats.packets_sent.fetch_add(sent, Ordering::Relaxed);
             self.stats.frames_sent.fetch_add(1, Ordering::Relaxed);
             self.stats
                 .add_latency(done.saturating_sub(frame.arrival_ns));
             self.update_bitrate(&mut window_start, &mut window_bytes, wire as u64);
+        }
+        self.end_sending(&state, &mut sending_until);
+    }
+
+    /// Waits for the last packet of the frame before, and gives its send rate back.
+    fn end_sending(&self, state: &Mutex<DeviceState>, sending_until: &mut Option<u64>) {
+        if let Some(end) = sending_until.take() {
+            sleep_until_ns(end);
+            state.lock().unwrap().release_rate(self.index);
         }
     }
 
