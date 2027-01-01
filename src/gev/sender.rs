@@ -23,7 +23,7 @@ use super::pacing::{
 };
 use super::regs::{DeviceState, chunk};
 use crate::clock::{monotonic_ns, sleep_until_ns};
-use crate::encode::h264::sps_info;
+use crate::encode::h264::{SpsInfo, sps_info};
 use crate::frame::{Frame, FrameQueue, PayloadKind, SourceStats};
 use crate::ptp::DeviceClock;
 
@@ -72,11 +72,18 @@ pub struct BuiltPayload {
 /// Builds the payload of a frame: the frame bytes alone, or a chunk payload with the frame
 /// bytes as the first chunk. A JPEG frame uses payload type JPEG, and an H.264 frame payload
 /// type H.264 with the leader fields of its SPS (spec `phase2-csi.md`, section 4).
-pub fn build_payload(frame: &Frame, snap: &Snapshot) -> BuiltPayload {
+///
+/// `last_sps` holds the last SPS of the stream: with a GOP above 1, only the key frames have one.
+pub fn build_payload(
+    frame: &Frame,
+    snap: &Snapshot,
+    last_sps: &mut Option<SpsInfo>,
+) -> BuiltPayload {
     let (base_type, data_chunk_id, h264) = match frame.kind {
         PayloadKind::Jpeg => (PAYLOAD_TYPE_JPEG, chunk::ID_JPEG, None),
         PayloadKind::H264 => {
-            let info = sps_info(&frame.data);
+            *last_sps = sps_info(&frame.data).or(*last_sps);
+            let info = *last_sps;
             (
                 PAYLOAD_TYPE_H264,
                 chunk::ID_H264,
@@ -348,6 +355,7 @@ impl Channel {
         let mut last_block_id: u64 = 0;
         let mut base: u64 = 0;
         let mut last_seq: Option<u64> = None;
+        let mut last_sps = None;
         let mut window_start = monotonic_ns();
         let mut window_bytes = 0u64;
         while !self.stop.load(Ordering::Relaxed) {
@@ -379,7 +387,7 @@ impl Channel {
             let block_id = base + frame.sequence + 1;
             last_block_id = block_id;
 
-            let built = build_payload(&frame, &snap);
+            let built = build_payload(&frame, &snap, &mut last_sps);
             let spec = BlockSpec {
                 block_id,
                 packet_size: snap.packet_size,
@@ -608,7 +616,7 @@ mod tests {
         s.chunk_mode_active = true;
         s.clock = DeviceClock::monotonic_from(1000);
         let snap = Snapshot::read(&s, 0);
-        let b = build_payload(&frame(3, 101), &snap);
+        let b = build_payload(&frame(3, 101), &snap, &mut None);
         let (p, t, layout) = (b.payload, b.payload_type, b.chunk_layout_id);
         assert!(b.h264.is_none());
         assert_eq!(t, 0x4006);
@@ -626,7 +634,7 @@ mod tests {
         );
         assert_eq!(c[4], (chunk::ID_TIMESTAMP_SOURCE, &[0u8, 0, 0, 0][..]));
         s.chunk_mode_active = false;
-        let b = build_payload(&frame(3, 101), &Snapshot::read(&s, 0));
+        let b = build_payload(&frame(3, 101), &Snapshot::read(&s, 0), &mut None);
         assert_eq!((b.payload.len(), b.payload_type), (101, 0x0006));
     }
 
@@ -640,7 +648,7 @@ mod tests {
         f.data = vec![
             0, 0, 0, 1, 0x67, 100, 0x00, 40, 0xA0, 0, 0, 0, 1, 0x68, 0xEE, 0, 0, 0, 1, 0x65, 0x88,
         ];
-        let b = build_payload(&f, &Snapshot::read(&s, 0));
+        let b = build_payload(&f, &Snapshot::read(&s, 0), &mut None);
         assert_eq!(b.payload_type, 0x4008);
         let h = b.h264.unwrap();
         assert_eq!((h.profile_idc, h.level_idc), (100, 40));
@@ -648,8 +656,25 @@ mod tests {
         assert_eq!(c[0].0, chunk::ID_H264);
         assert_eq!(&c[0].1[..f.data.len()], &f.data[..]);
         s.chunk_mode_active = false;
-        let b = build_payload(&f, &Snapshot::read(&s, 0));
+        let b = build_payload(&f, &Snapshot::read(&s, 0), &mut None);
         assert_eq!((b.payload, b.payload_type), (f.data, 0x0008));
+    }
+
+    #[test]
+    fn h264_frame_with_no_sps_has_the_leader_fields_of_the_last_key_frame() {
+        let snap = Snapshot::read(&sample_state(1), 0);
+        let mut key = frame(1, 16);
+        key.kind = PayloadKind::H264;
+        key.data = vec![
+            0, 0, 0, 1, 0x67, 100, 0x00, 40, 0xA0, 0, 0, 0, 1, 0x65, 0x88,
+        ];
+        let mut other = frame(2, 16);
+        other.kind = PayloadKind::H264;
+        other.data = vec![0, 0, 0, 1, 0x41, 0x9A];
+        let mut last = None;
+        let first = build_payload(&key, &snap, &mut last).h264.unwrap();
+        assert_eq!((first.profile_idc, first.level_idc), (100, 40));
+        assert_eq!(build_payload(&other, &snap, &mut last).h264, Some(first));
     }
 
     /// Receives every datagram that arrives within `ms`.
