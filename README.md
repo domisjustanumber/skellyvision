@@ -7,8 +7,8 @@ receivers such as SkellyCam.
 
 Status: the Phase 1 bridge code is written. The tests pass on recorded JPEG files. The
 first 10-minute runs with two cameras on the LuckFox Aura lost no frame
-([ADR-R2Y4](decisions/entries/R2Y4-first-10-minute-runs-on-the-luckfox-aura.md)). Windows, large
-frames and the absolute timestamp accuracy are not tested yet.
+([ADR-R2Y4](decisions/entries/R2Y4-first-10-minute-runs-on-the-luckfox-aura.md)). Large frames from a USB
+camera and the absolute timestamp accuracy are not tested yet.
 
 Phase 2 adds MIPI CSI cameras on the Aura. The bridge encodes their frames to all-intra H.264 on
 the hardware encoder ([Phase 2 spec](specs/phase2-csi.md)). Build step 1 is written: the encode
