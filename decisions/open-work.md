@@ -11,8 +11,6 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## LuckFox Aura image
 
-- Before the first release: the user makes the release keys with `tools/make_signing_keys.py`
-  ([ADR-9PHF](entries/9PHF-two-levels-of-keys-sign-the-aura-updates.md)).
 - Before the first release ([ADR-QVN7](entries/QVN7-the-user-adds-the-parts-with-no-licence.md)): make the
   source files of the release.
 - Ask SeekWave or LuckFox for a licence of the Wi-Fi firmware. With it, the image can hold the firmware
@@ -28,8 +26,6 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 - Give a warning at the start of the bridge and in `check-net` when fq has a `flow_limit` below the packets
   of a frame ([ADR-VDC0](entries/VDC0-frames-of-more-than-100-packets-need-a-flow-limit.md)).
-- Measure the split of the throughput limit on an Aura, with three cameras and a limit of 300 Mbit/s or less
-  ([ADR-DQG1](entries/DQG1-the-streams-share-the-throughput-limit-by-need.md)).
 
 ## Clock sync
 
@@ -51,11 +47,9 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 ## Hardware tests
 
-- Do the 10-minute runs on the LuckFox Aura again with large JPEG frames: a bright scene with much
-  detail. The first runs had a median of 25 to 59 kB for each frame
-  ([ADR-R2Y4](entries/R2Y4-first-10-minute-runs-on-the-luckfox-aura.md)).
-- Do these runs again with the custom image and kernel pacing (`fq`). The first runs used the stock
-  image and userspace pacing ([ADR-R2Y4](entries/R2Y4-first-10-minute-runs-on-the-luckfox-aura.md)).
+- Do a 10-minute run on the LuckFox Aura with USB cameras that send large JPEG frames: a bright scene
+  with much detail. The run with large frames used files and not USB cameras
+  ([ADR-WBF9](entries/WBF9-four-streams-with-large-images-for-10-minutes.md)).
 - Measure the offset of the OV9281 and of the AR0234 with the LED test (spec section 11, test 4). No
   run has measured the error of the timestamps against the true start of exposure
   ([ADR-R2Y4](entries/R2Y4-first-10-minute-runs-on-the-luckfox-aura.md)).
@@ -66,5 +60,4 @@ task. Delete an item when its work is done. The PR that closes an item records t
 
 - Check the other facts of
   section 12 of the spec.
-- Add H.264 block assembly to the viva-genicam fork.
 - Build steps 2b, 3, 4 and 5 of the spec.
