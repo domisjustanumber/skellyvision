@@ -1,6 +1,7 @@
 # 3Z78 — The bridge refuses automatic exposure for a CSI camera
 
-**Status:** proposed, 2027-01-01 (agent, after two dark recordings of the user).
+**Status:** accepted, 2027-01-01 (user; the agent proposed it after two dark recordings of the user). Absorbed into
+[`specs/phase1-bridge.md#6-timing`](../../specs/phase1-bridge.md#6-timing), 2027-01-01 (at landing).
 
 ## Decision
 
