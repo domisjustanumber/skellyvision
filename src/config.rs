@@ -459,7 +459,7 @@ fn default_gvcp_port() -> u16 {
     GVCP_PORT
 }
 fn default_limit() -> u32 {
-    900
+    950
 }
 fn default_resend_frames() -> usize {
     4
@@ -650,7 +650,7 @@ replay_rates = [60.0]
         );
         assert_eq!(c.problems, [""; 0]);
         assert_eq!(c.gvcp_port, 3956);
-        assert_eq!(c.throughput_limit_mbps, 900);
+        assert_eq!(c.throughput_limit_mbps, 950);
         assert_eq!(c.queue_frames, 2);
         assert_eq!(c.pacing, PacingMode::Auto);
         assert_eq!(c.cameras[0].channel, 0);

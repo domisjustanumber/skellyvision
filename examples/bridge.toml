@@ -10,7 +10,7 @@ interface = "eth0"
 gvcp_bind = "0.0.0.0"
 # Optional settings, with their default values:
 # gvcp_port = 3956
-# throughput_limit_mbps = 900
+# throughput_limit_mbps = 950
 # queue_frames = 2
 # resend_frames = 4
 # pacing = "auto"        # "auto", "fq", "userspace" or "off" (tests only)
