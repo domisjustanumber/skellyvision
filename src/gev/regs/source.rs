@@ -288,7 +288,8 @@ impl SourceRegs {
             feat::EXPOSURE_AUTO => {
                 self.exposure_auto = match v {
                     0 => false,
-                    2 => true,
+                    // A source that encodes is a CSI camera, and its driver has no automatic exposure.
+                    2 if self.payload == PayloadKind::Jpeg => true,
                     _ => return Err(status::INVALID_PARAMETER),
                 };
                 Ok(vec![Effect::ApplyControls(src)])
