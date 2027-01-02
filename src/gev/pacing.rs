@@ -142,12 +142,19 @@ const GROUP_BYTES: usize = 12_000;
 
 /// How many datagrams of `len` bytes go to the kernel in one call. One where the system has no
 /// `UDP_SEGMENT`.
-pub fn group_len(len: usize) -> usize {
+///
+/// A group takes at most 0.1 ms of the throughput limit (bits per second). So the bursts of many
+/// devices that share the port of one receiver stay small together: each one has a low limit then.
+pub fn group_len(len: usize, throughput_limit: Option<u32>) -> usize {
     #[cfg(target_os = "linux")]
-    return (GROUP_BYTES / len.max(1)).max(1);
+    {
+        let of_limit =
+            throughput_limit.map_or(GROUP_BYTES, |l| (l as u64 * 12 / 1_000_000) as usize);
+        (GROUP_BYTES.min(of_limit) / len.max(1)).max(1)
+    }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = len;
+        let _ = (len, throughput_limit);
         1
     }
 }
@@ -480,9 +487,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_group_is_a_burst_of_a_tenth_of_a_millisecond() {
-        assert_eq!(group_len(1472), 8);
-        assert_eq!(group_len(8972), 1);
-        assert_eq!(group_len(548), 21);
+        assert_eq!(group_len(1472, None), 8);
+        assert_eq!(group_len(8972, None), 1);
+        assert_eq!(group_len(548, None), 21);
+        // Ten devices that share a port of 1 Gbit/s must not send long bursts.
+        assert_eq!(group_len(1472, Some(1_000_000_000)), 8);
+        assert_eq!(group_len(1472, Some(300_000_000)), 2);
+        assert_eq!(group_len(1472, Some(90_000_000)), 1);
     }
 
     #[test]
