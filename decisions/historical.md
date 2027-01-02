@@ -11,6 +11,7 @@ the reason for a decision. The [index](README.md) has the Active and Proposed en
 
 | # | Decision | Status |
 |---|----------|--------|
+| [3Z78](entries/3Z78-a-csi-camera-refuses-automatic-exposure.md) | The bridge refuses automatic exposure for a CSI camera | absorbed into [`specs/phase1-bridge.md#6-timing`](../specs/phase1-bridge.md#6-timing) |
 | [F37E](entries/F37E-the-bridge-fills-a-link-and-keeps-its-bursts-in-its-part.md) | The bridge prepares a frame while the one before goes out; a group is at most 0.1 ms of the throughput limit, which is 950 Mbit/s by default | absorbed into [`specs/phase1-bridge.md#8-network-and-pacing`](../specs/phase1-bridge.md#8-network-and-pacing) |
 | [0NDG](entries/0NDG-short-groups-of-packets-go-out-in-one-call.md) | On Linux, the bridge gives groups of at most 8 packets to the kernel in one call, with one send time | absorbed into [`specs/phase1-bridge.md#8-network-and-pacing`](../specs/phase1-bridge.md#8-network-and-pacing) |
 | [2G5K](entries/2G5K-the-bridge-follows-its-network-address.md) | The bridge starts again when its network address changes and no application has control | absorbed into [`specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug`](../specs/phase1-bridge.md#9-frame-handling-config-and-hot-plug) |

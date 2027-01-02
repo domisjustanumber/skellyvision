@@ -156,8 +156,14 @@ fn source_regs(cfg: &CameraConfig, info: &CameraInfo) -> Result<SourceRegs> {
         info.gain_range,
         cfg.pixel_format,
     );
-    s.exposure_auto = cfg.exposure_auto;
     s.payload = info.payload;
+    s.exposure_auto = cfg.exposure_auto && info.payload == PayloadKind::Jpeg;
+    if cfg.exposure_auto && !s.exposure_auto {
+        log::warn!(
+            "channel {}: a CSI camera has no automatic exposure; using exposure_us",
+            cfg.channel
+        );
+    }
     s.encoder = cfg.encoder_settings;
     s.exposure_steps = info.exposure_steps_us.clone();
     Ok(s)

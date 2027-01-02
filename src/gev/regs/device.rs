@@ -1112,6 +1112,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_source_that_encodes_refuses_automatic_exposure() {
+        let mut s = sample_state(2);
+        s.sources[1].payload = PayloadKind::H264;
+        let auto = |i: u32| feat::SOURCE_BASE + i * feat::SOURCE_STRIDE + feat::EXPOSURE_AUTO;
+        assert!(s.write_u32(auto(0), 2, 0).is_ok());
+        assert_eq!(s.write_u32(auto(1), 2, 0), Err(status::INVALID_PARAMETER));
+        assert!(s.write_u32(auto(1), 0, 0).is_ok());
+        assert_eq!(
+            (s.sources[0].exposure_auto, s.sources[1].exposure_auto),
+            (true, false)
+        );
+    }
+
+    #[test]
     fn latch_and_reset_use_the_given_clock() {
         let mut s = sample_state(1);
         s.write_u32(

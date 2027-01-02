@@ -147,7 +147,7 @@ Exposure control:
   - The bridge sets exposure\_dynamic\_framerate to 0. It sets backlight\_compensation to 0 in manual exposure, and to the default of the camera in auto exposure.
   - The capture queue has 8 buffers.
 - On Windows, exposure is a power of 2 in seconds. ExposureTime moves to the nearest step of the camera, and the feature and ChunkExposureTime report the value in use.
-- Auto exposure stays available, but its frames report the last commanded value and flag it.
+- Auto exposure stays available for a USB camera, but its frames report the last commanded value and flag it. A CSI camera and a Y8 replay have none: the bridge refuses ExposureAuto Continuous for such a source, and ignores `exposure_auto` in the config with a warning ([ADR-3Z78](../decisions/entries/3Z78-a-csi-camera-refuses-automatic-exposure.md)).
 
 ### LED test tool (in Phase 1)
 
